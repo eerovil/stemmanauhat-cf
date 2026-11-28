@@ -899,13 +899,8 @@ function onPointerUp(event: PointerEvent) {
               @click="changeZoom(1)">+</button>
           </div>
         </div>
-        <!-- The song's score as a file (#142): MusicXML, which MuseScore opens. Whoever may open
-             the song may download it, as the player already fetches the same file. -->
-        <a class="download" :href="song.base + 'score.musicxml'" :download="`${song.title}.musicxml`"
-          data-testid="download-score">{{ t.downloadScore }}</a>
-        <div class="mode-hint">{{ t.downloadScoreHint }}</div>
         <!-- Lisäasetukset (#117): closed until tapped. Muut stemmat for every song; on a sung song
-             also the singing's balance by pitch and each sung part's volume. -->
+             also the singing's balance by pitch and each sung part's volume; last, the score download. -->
         <details class="advanced">
           <summary>{{ t.advanced }}</summary>
           <div v-if="mode !== 'solo'" class="others-row">
@@ -937,6 +932,11 @@ function onPointerUp(event: PointerEvent) {
               <span class="others-value">{{ Math.round((volumes[i] ?? 1) * 100) }} %</span>
             </div>
           </template>
+          <!-- The song's score as a file (#142), under Lisäasetukset (Eero): MusicXML, which MuseScore opens. Whoever may open
+               the song may download it, as the player already fetches the same file. -->
+          <a class="download" :href="song.base + 'score.musicxml'" :download="`${song.title}.musicxml`"
+            data-testid="download-score">{{ t.downloadScore }}</a>
+          <div class="mode-hint">{{ t.downloadScoreHint }}</div>
         </details>
         <template v-if="canFlag">
           <div class="divider"></div>
