@@ -899,6 +899,11 @@ function onPointerUp(event: PointerEvent) {
               @click="changeZoom(1)">+</button>
           </div>
         </div>
+        <!-- The song's score as a file (#142): MusicXML, which MuseScore opens. Whoever may open
+             the song may download it, as the player already fetches the same file. -->
+        <a class="download" :href="song.base + 'score.musicxml'" :download="`${song.title}.musicxml`"
+          data-testid="download-score">{{ t.downloadScore }}</a>
+        <div class="mode-hint">{{ t.downloadScoreHint }}</div>
         <!-- Lisäasetukset (#117): closed until tapped. Muut stemmat for every song; on a sung song
              also the singing's balance by pitch and each sung part's volume. -->
         <details class="advanced">

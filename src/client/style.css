@@ -244,6 +244,7 @@ footer { margin-top: 1.5rem; }
 /* ---------- Player: Ilmoita virheestä (#41) ---------- */
 .sheet .flags { list-style: none; margin: 0 0 10px; padding: 8px 12px; border-radius: 12px; background: #fdf1e7;
   color: #7a3a0e; font-size: 13.5px; display: grid; gap: 4px; }
+.sheet .download { display: flex; align-items: center; min-height: 46px; font-size: 15px; color: var(--accent); text-decoration: none; }
 .sheet .flag-open { display: block; width: 100%; min-height: 46px; text-align: left; font-size: 15px; color: var(--accent); }
 .flag-form { max-height: 90vh; overflow-y: auto; }
 .flag-problems { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
