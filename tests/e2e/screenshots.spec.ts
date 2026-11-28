@@ -23,6 +23,8 @@ test("player on a phone: first visit, playing, settings, own staff", async ({ pa
   await page.screenshot({ path: `${dir}/player-phone.png` });
   await page.getByRole("button", { name: "Säädöt" }).click();
   await page.screenshot({ path: `${dir}/player-settings-phone.png` });
+  await page.getByTestId("download-score").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${dir}/player-settings-download-phone.png` });
   await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
   await page.locator(".backdrop").click({ position: { x: 100, y: 100 } });
   await page.waitForTimeout(800);
