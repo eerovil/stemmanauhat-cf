@@ -71,6 +71,8 @@ alone is not a test. Use the AgentDeck job queue for test runs as the poller bri
   (`test-results/shots` included). Check that each file is non-empty before uploading.
 - Set a free `PLAYWRIGHT_PORT` (default 8787) when another checkout holds the default port, and
   still run the test locally. Never leave a new browser test to CI as its first run.
+- When `wrangler d1 execute` in the container times out, query D1 through the Cloudflare HTTP API
+  instead (`POST /accounts/<account>/d1/database/<id>/query`).
 
 ## Building a feature
 
