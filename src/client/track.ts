@@ -4,7 +4,7 @@
  * the player and a failed one is simply lost; nothing is shown to the singer.
  * The worker adds who it was from the session (src/worker/events.ts).
  */
-export type SettingName = "mode" | "others" | "rate" | "staves" | "zoom" | "sound";
+export type SettingName = "mode" | "others" | "rate" | "staves" | "zoom" | "sound" | "loop";
 export type Settings = Record<SettingName, string>;
 
 export interface EventFields {

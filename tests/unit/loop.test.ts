@@ -27,6 +27,21 @@ describe("passesOf", () => {
   });
 });
 
+describe("passesOf with an empty bar", () => {
+  it("counts the rounds of the bars that are kept", () => {
+    // Bar 1 is empty the first time (starts with bar 2), then played on a repeat.
+    const empty = parseTiming({
+      version: 1, measures: 3, duration: 6,
+      points: [[0, 0, 0], [2, 0, 2], [2, 1, 0], [2, 2, 0], [4, 2, 2], [4, 1, 0], [6, 1, 2]],
+    });
+    expect(passesOf(empty)).toEqual([
+      { start: 0, measure: 0, round: 1 },
+      { start: 2, measure: 2, round: 1 },
+      { start: 4, measure: 1, round: 1 },
+    ]);
+  });
+});
+
 describe("the practice loop", () => {
   it("knows which play-through is playing", () => {
     expect(passAt(passes, 0)).toBe(0);

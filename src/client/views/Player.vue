@@ -369,7 +369,7 @@ const playingSound = (): "piano" | "sung" => (playerKind.value === "sung" ? "sun
 function settingsNow(): Settings {
   return {
     mode: mode.value, others: settingValue(others.value), rate: settingValue(rate.value), staves: staffMode.value,
-    zoom: settingValue(zoom.value), sound: playingSound(),
+    zoom: settingValue(zoom.value), sound: playingSound(), loop: loopOn.value ? "on" : "off",
   };
 }
 const listens = new ListenTimer<"piano" | "sung">((id, seconds, played) =>
@@ -707,6 +707,7 @@ function setLoopOn(on: boolean) {
   if (!mixer || !passes.value.length || on === loopOn.value) return;
   if (on && !loop.value) saveLoop(loopFrom(passes.value, mixer.time()));
   loopOn.value = on;
+  noteSetting("loop", () => (on ? "on" : "off"));
   if (on) intoLoop();
 }
 
@@ -771,11 +772,17 @@ async function togglePlay() {
 function jumpTo(barIndex: number) {
   if (!timing || !mixer) return;
   const t = nearest(startsOf(timing, barIndex), mixer.time());
-  if (t !== null) mixer.seek(t);
+  if (t !== null) seek(t);
 }
 
 function seekTo(event: Event) {
-  mixer?.seek(Number((event.target as HTMLInputElement).value));
+  seek(Number((event.target as HTMLInputElement).value));
+}
+
+/** The singer moves the music: a move past the loop's end is not the loop reaching it. */
+function seek(t: number) {
+  mixer?.seek(t);
+  loopBefore = t;
 }
 
 /**
@@ -877,7 +884,7 @@ function seekToNote(event: MouseEvent): boolean {
   const note = score.noteAt(event.clientX - rect.left, event.clientY - rect.top);
   const t = note ? timeOf(timing, note.measure, note.beat, mixer.time()) : null;
   if (t === null) return false;
-  mixer.seek(t);
+  seek(t);
   return true;
 }
 
@@ -913,7 +920,7 @@ function onPointerMove(event: PointerEvent) {
 function onPointerUp(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
-    mixer.seek(drag.t);
+    seek(drag.t);
     if (drag.resume) void mixer.play();
     // Swallow the click that may end a drag, but only that one: browsers do not
     // always send it, and a stale flag would eat the next real tap.

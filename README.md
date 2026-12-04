@@ -111,7 +111,7 @@ To see whether singers find the singing and which settings they use
 (eerovil/eeron-omat-taskit#72), the player sends a few events to `/api/events`:
 opening a song, opening Säädöt, choosing Piano or Laulu, each settings change
 (sliders once, with the value they end on), and every listen of 3 seconds or
-more, with its length, the sound and the six settings it played with. A listen
+more, with its length, the sound and the settings it played with (the practice loop on or off too, #147; older app versions leave it out). A listen
 still playing is saved again each minute. They go to the `events` table in D1
 with the signed-in Google email, or for anyone without one only a random id
 the device keeps; no IP. Admins' own visits are kept, marked, and left out of the

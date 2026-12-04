@@ -7,11 +7,12 @@ export const EVENT_NAMES = ["song_open", "settings_open", "sound_choice", "setti
   // The song list's install notice (#91): shown, dismissed, installed from it, and
   // an open of the installed app (iPhones never say they installed).
   "install_shown", "install_dismiss", "install_accept", "app_open"] as const;
-export const SETTING_NAMES = ["mode", "others", "rate", "staves", "zoom", "sound"] as const;
+/** `loop` (the practice loop, #147) is last: a listen from an app version older than it has no loop. */
+export const SETTING_NAMES = ["mode", "others", "rate", "staves", "zoom", "sound", "loop"] as const;
 export type SettingName = (typeof SETTING_NAMES)[number];
 /** The defaults the admin page measures settings against (Player.vue, player/mix.ts). */
 export const SETTING_DEFAULTS: Record<SettingName, string> = {
-  mode: "focus", others: "0.4", rate: "1", staves: "all", zoom: "1", sound: "piano",
+  mode: "focus", others: "0.4", rate: "1", staves: "all", zoom: "1", sound: "piano", loop: "off",
 };
 export const EVENT_MAX_BYTES = 1024;
 /** A listen shorter than this is a tap on play and pause, not listening. */
@@ -87,15 +88,16 @@ export function parseEvent(text: string): UsageEvent | null {
   return event;
 }
 
-/** The six settings a listen played with, as JSON with only those keys. */
+/** The settings a listen played with, as JSON with only those keys; `loop` may be missing (an older app). */
 function parseSettings(value: unknown): string | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
   const out: Record<string, string> = {};
   for (const key of SETTING_NAMES) {
     const item = v[key];
+    if (key === "loop" && item === undefined) continue;
     if (typeof item !== "string" || !SETTING_VALUE.test(item)) return null;
     out[key] = item;
   }
-  return Object.keys(v).length === SETTING_NAMES.length ? JSON.stringify(out) : null;
+  return Object.keys(v).length === Object.keys(out).length ? JSON.stringify(out) : null;
 }

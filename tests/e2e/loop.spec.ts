@@ -66,9 +66,8 @@ test("a singer loops two bars of a song, the loop is remembered, and turning it 
   await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "2", { timeout: 10_000 });
 });
 
-test("the loop starts over with the screen off, when the page draws no frames (#148)", async ({ page }) => {
-  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
-  await choosePartIfAsked(page, "Tenori");
+/** Loops bars 1–2 of a four-bar song of 2 s bars, plays with no frames drawn for 6.5 s, and sees it still looping. */
+async function loopsWithScreenOff(page: Page) {
   await page.getByRole("button", { name: "Selvä" }).click();
   await page.getByRole("button", { name: "Säädöt" }).click();
   await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
@@ -93,4 +92,20 @@ test("the loop starts over with the screen off, when the page draws no frames (#
   await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
   await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", /^[01]$/);
   expect(new Set(await barsPlayed(page, 3_000))).toEqual(new Set([0, 1]));
+}
+
+test("the loop starts over with the screen off, when the page draws no frames (#148)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await loopsWithScreenOff(page);
+});
+
+test.describe("Firefox on Android (the audio file player)", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0" });
+  test("the loop starts over with the screen off there too", async ({ page }) => {
+    await page.goto("/c/public/esittely");
+    await choosePartIfAsked(page, "Tenori");
+    await expect(page.locator(".dock")).toHaveAttribute("data-player", "file");
+    await loopsWithScreenOff(page);
+  });
 });

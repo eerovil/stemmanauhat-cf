@@ -124,10 +124,14 @@ export function passesOf(timing: Timing): Pass[] {
   const passes: Pass[] = [];
   timing.points.forEach((p, i) => {
     if (!startsPass(timing.points, i)) return;
+    // Two starts at the same moment (an empty bar) keep the later one.
+    const last = passes[passes.length - 1];
+    if (last && last.start >= p[0]) {
+      passes.pop();
+      rounds.set(last.measure, last.round - 1);
+    }
     const round = (rounds.get(p[1]) ?? 0) + 1;
     rounds.set(p[1], round);
-    // Two starts at the same moment (an empty bar) keep the later one.
-    if (passes.length && passes[passes.length - 1]!.start >= p[0]) passes.pop();
     passes.push({ start: p[0], measure: p[1], round });
   });
   return passes;
