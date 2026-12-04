@@ -16,7 +16,8 @@ import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAtX, type ScrollCurve } from "../player/scroll";
-import { barLengths, nearest, parseTiming, positionAt, startsOf, timeOf, type Timing } from "../player/timing";
+import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
+import { checkWait, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import RefusedView from "./Refused.vue";
 
@@ -127,6 +128,22 @@ let heightBefore = 0;
 let laidOutWidth = 0;
 
 const duration = computed(() => song.value?.duration ?? 0);
+
+/**
+ * The practice loop (#147): Säädöt's Kertaus keeps playing a section of whole bars over and
+ * over. The section is remembered for the song on this device; the song always opens with
+ * the loop off, and one tap brings the remembered section back.
+ */
+const passes = ref<Pass[]>([]);
+const loop = ref<Loop | null>(null);
+const loopOn = ref(false);
+/** The loop's start and end in song seconds, while it is on. */
+const loopSpan = computed((): [number, number] | null =>
+  loopOn.value && loop.value ? spanOf(passes.value, loop.value, duration.value) : null);
+/** Sees the music reach the loop's end, past the player's stale reports after a seek. */
+const loopGuard = new LoopGuard();
+/** How many times the loop has started over (on the dock for tests: it changes with no frames drawn). */
+const loopStarts = ref(0);
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 onMounted(async () => {
@@ -178,9 +195,11 @@ onMounted(async () => {
     if (gone) { piano.destroy(); return; }
     timing = parseTiming(timingJson);
     barCount.value = timing.measures;
+    passes.value = passesOf(timing);
+    loop.value = validLoop(memory.loop, passes.value);
     mixer = piano;
     mixer.setMaster(myPart.value);
-    mixer.onEnded = () => { playing.value = false; };
+    mixer.onEnded = onEnded;
     setMode(carried.mode ?? "focus", false);
     if (carried.others !== undefined && carried.mode !== "minus" && carried.mode !== "solo") setOthers(carried.others, false);
     // Before tempo carried, each song kept its own: the first song opened after
@@ -193,7 +212,7 @@ onMounted(async () => {
     lockScreen = new LockScreen({
       play: () => { if (!wantsPlaying()) void togglePlay(); },
       pause: () => { if (wantsPlaying()) void togglePlay(); },
-      seek: (seconds) => { if (mixer) mixer.seek(seconds); else if (handoff) handoff.t = seconds; },
+      seek: (seconds) => { if (mixer) seek(seconds); else if (handoff) handoff.t = seconds; },
       time: () => mixer?.time() ?? handoff?.t ?? 0,
     });
     showSongOnLockScreen();
@@ -234,18 +253,60 @@ async function createPiano(s: Song): Promise<MidiPlayer | FilePlayer> {
 async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer, t: number, resume: boolean) {
   mixer = next;
   mixer.setMaster(myPart.value);
-  mixer.onEnded = () => { playing.value = false; };
+  mixer.onEnded = onEnded;
   setMode(mode.value, false);
   if (mode.value !== "minus" && mode.value !== "solo") setOthers(others.value, false);
   mixer.setRate(rate.value);
-  mixer.seek(t);
+  seek(t);
   if (resume) await mixer.play();
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
   // The lock screen's bar ran on through the load; with the screen off no frame corrects it.
   // `t`, not the player's clock, which may still say 0 straight after the seek (midi.ts).
   lockScreen?.playing(mixer.playing, t);
+  // The old player's loop wake may have gone off while the new one loaded: start one on this player.
+  watchLoop();
 }
+
+/** The song played to its end: a loop that reaches the end (or was left behind) starts over. */
+function onEnded() {
+  const span = loopSpan.value;
+  if (span && mixer) {
+    seek(span[0]);
+    void mixer.play();
+    return;
+  }
+  playing.value = false;
+}
+
+/**
+ * Starts the loop over once the music reaches its end. Called every frame, and on the audio
+ * clock just before the end (`wakeAfter`), since with the screen off no frames are drawn (#148).
+ */
+function checkLoop() {
+  const span = loopSpan.value;
+  if (!span || !mixer?.running || drag?.moved) return;
+  if (loopGuard.reached(mixer.time(), span[1], performance.now(), rate.value)) {
+    seek(span[0]);
+    loopStarts.value++;
+  }
+}
+
+let cancelLoopWake: (() => void) | null = null;
+/** Keeps a loop check waiting on the audio clock while a loop plays, each timed to just before the end. */
+function watchLoop() {
+  cancelLoopWake?.();
+  cancelLoopWake = null;
+  const span = loopSpan.value;
+  if (!span || !mixer?.playing) return;
+  const wait = mixer.running ? checkWait(loopGuard.place(mixer.time()), span[1], rate.value) : LOOP_CHECK_MAX;
+  cancelLoopWake = wakeAfter(wait, mixer.audioContext, () => {
+    cancelLoopWake = null;
+    checkLoop();
+    watchLoop();
+  });
+}
+watch([loopSpan, playing], watchLoop);
 
 /** Counts sung loads, so a load the singer has since cancelled (Piano) is thrown away. */
 let sungLoad = 0;
@@ -289,6 +350,7 @@ onBeforeUnmount(() => {
   leaving();
   window.removeEventListener("pagehide", leaving);
   cancelAnimationFrame(frame);
+  cancelLoopWake?.();
   dockObserver.disconnect();
   window.removeEventListener("resize", onResize);
   mixer?.destroy();
@@ -344,7 +406,7 @@ const playingSound = (): "piano" | "sung" => (playerKind.value === "sung" ? "sun
 function settingsNow(): Settings {
   return {
     mode: mode.value, others: settingValue(others.value), rate: settingValue(rate.value), staves: staffMode.value,
-    zoom: settingValue(zoom.value), sound: playingSound(),
+    zoom: settingValue(zoom.value), sound: playingSound(), loop: loopOn.value ? "on" : "off",
   };
 }
 const listens = new ListenTimer<"piano" | "sung">((id, seconds, played) =>
@@ -410,6 +472,7 @@ function tick(frameTime: number) {
   frame = requestAnimationFrame(tick);
   if (!mixer || !timing || !score) return;
   const late = mixer.running ? ((performance.now() - frameTime) / 1000) * rate.value : 0;
+  checkLoop();
   const t = drag?.moved ? drag.t : smoothClock.read(mixer.time() - late, mixer.running, rate.value, frameTime);
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
@@ -684,6 +747,60 @@ function stepTempo(delta: number) {
   setRate(Math.min(1.5, Math.max(0.5, Math.round((rate.value + delta) * 100) / 100)));
 }
 
+/** Turns the loop on (at the remembered section, else four bars from here) or off. */
+function setLoopOn(on: boolean) {
+  if (!mixer || !passes.value.length || on === loopOn.value) return;
+  if (on && !loop.value) saveLoop(loopFrom(passes.value, mixer.time()));
+  loopOn.value = on;
+  noteSetting("loop", () => (on ? "on" : "off"));
+  if (on) intoLoop();
+}
+
+/** Moves the loop's first or last bar one step. */
+function stepLoop(which: "from" | "to", delta: number) {
+  if (!loop.value) return;
+  saveLoop(moveEnd(loop.value, which, delta, passes.value.length));
+  intoLoop();
+}
+
+/** Puts the loop's first or last bar at the bar playing now. */
+function loopHere(which: "from" | "to") {
+  if (!loop.value || !mixer) return;
+  const here = loopFrom(passes.value, mixer.time()).from;
+  saveLoop(moveEnd(loop.value, which, here - loop.value[which], passes.value.length));
+  intoLoop();
+}
+
+function saveLoop(next: Loop) {
+  loop.value = next;
+  rememberSong(props.choir, props.slug, { loop: next });
+}
+
+/** When the music is outside the loop, it moves to the loop's start. */
+function intoLoop() {
+  const span = loopSpan.value;
+  if (!span || !mixer) return;
+  const t = loopGuard.place(mixer.time());
+  if (t < span[0] - 0.01 || t >= span[1] - 0.05) seek(span[0]);
+  else loopGuard.moved(t, performance.now());
+}
+
+/** "Tahti 12", or "Tahti 12 (2.)" for the second time a repeat plays it. */
+function passLabel(index: number): string {
+  const p = passes.value[index];
+  if (!p) return "";
+  const repeated = passes.value.some((q) => q.measure === p.measure && q.round > 1);
+  return `${t.value.bar} ${p.measure + 1}${repeated ? ` (${p.round}.)` : ""}`;
+}
+
+/** The loop's bars as the dock shows them: "5–8". */
+const loopBars = computed(() => {
+  const l = loop.value;
+  const a = l && passes.value[l.from];
+  const b = l && passes.value[l.to];
+  return a && b ? (l.from === l.to ? `${a.measure + 1}` : `${a.measure + 1}–${b.measure + 1}`) : "";
+});
+
 async function togglePlay() {
   if (!mixer) {
     if (handoff) playing.value = handoff.resume = !handoff.resume;
@@ -691,7 +808,8 @@ async function togglePlay() {
   }
   if (mixer.playing) mixer.pause();
   else {
-    if (duration.value && mixer.time() >= duration.value - 0.05) mixer.seek(0);
+    if (loopSpan.value) intoLoop();
+    else if (duration.value && mixer.time() >= duration.value - 0.05) seek(0);
     // Before anything is awaited: an iPhone starts the silent element only from the tap.
     lockScreen?.playing(true);
     await mixer.play();
@@ -704,13 +822,22 @@ async function togglePlay() {
 function jumpTo(barIndex: number) {
   if (!timing || !mixer) return;
   const t = nearest(startsOf(timing, barIndex), mixer.time());
-  if (t !== null) mixer.seek(t);
+  if (t !== null) seek(t);
 }
 
 function seekTo(event: Event) {
   const t = Number((event.target as HTMLInputElement).value);
-  if (mixer) mixer.seek(t);
+  if (mixer) seek(t);
   else if (handoff) handoff.t = t;
+}
+
+/** Moves the music: a move past the loop's end is not the loop reaching it. */
+function seek(t: number) {
+  mixer?.seek(t);
+  loopGuard.moved(t, performance.now());
+  // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
+  // `t`, not the player's clock, which may still give the old place (midi.ts).
+  lockScreen?.showPosition(t);
 }
 
 /**
@@ -812,7 +939,7 @@ function seekToNote(event: MouseEvent): boolean {
   const note = score.noteAt(event.clientX - rect.left, event.clientY - rect.top);
   const t = note ? timeOf(timing, note.measure, note.beat, mixer.time()) : null;
   if (t === null) return false;
-  mixer.seek(t);
+  seek(t);
   return true;
 }
 
@@ -848,7 +975,7 @@ function onPointerMove(event: PointerEvent) {
 function onPointerUp(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
-    mixer.seek(drag.t);
+    seek(drag.t);
     if (drag.resume) { lockScreen?.playing(true); void mixer.play(); }
     // Swallow the click that may end a drag, but only that one: browsers do not
     // always send it, and a stale flag would eat the next real tap.
@@ -929,6 +1056,28 @@ function onPointerUp(event: PointerEvent) {
             <button type="button" :aria-label="t.faster" :disabled="rate >= 1.5" @click="stepTempo(0.05)">+</button>
           </div>
         </div>
+        <!-- Kertaus (#147): repeat a section of whole bars. The steppers move a bar at a time; a tap
+             on the bar number puts that end at the bar playing now. -->
+        <div class="setting">
+          <span class="row-label">{{ t.loop }}</span>
+          <div class="segmented two" role="group" :aria-label="t.loop">
+            <button type="button" :class="{ on: !loopOn }" :aria-pressed="!loopOn" @click="setLoopOn(false)">{{ t.loopOff }}</button>
+            <button type="button" :class="{ on: loopOn }" :aria-pressed="loopOn" @click="setLoopOn(true)">{{ t.loopOn }}</button>
+          </div>
+        </div>
+        <template v-if="loopOn && loop">
+          <div v-for="end in (['from', 'to'] as const)" :key="end" class="setting">
+            <span class="row-label">{{ end === "from" ? t.loopStart : t.loopEnd }}</span>
+            <div class="stepper" role="group" :aria-label="end === 'from' ? t.loopStart : t.loopEnd">
+              <button type="button" :aria-label="t.barEarlier" :disabled="loop[end] <= 0" @click="stepLoop(end, -1)">−</button>
+              <button type="button" class="value" :aria-label="`${end === 'from' ? t.loopStart : t.loopEnd}: ${t.loopHere}`"
+                :data-testid="`loop-${end}`" @click="loopHere(end)">{{ passLabel(loop[end]) }}</button>
+              <button type="button" :aria-label="t.barLater" :disabled="loop[end] >= passes.length - 1"
+                @click="stepLoop(end, 1)">+</button>
+            </div>
+          </div>
+          <div class="mode-hint">{{ t.loopHint }}</div>
+        </template>
         <div class="divider"></div>
         <div class="section-label">{{ t.score }}</div>
         <div class="setting">
@@ -1000,7 +1149,10 @@ function onPointerUp(event: PointerEvent) {
       </div>
 
       <!-- The dock: the position line on its top edge, then one row. -->
-      <section ref="dock" class="dock" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind">
+      <section ref="dock" class="dock" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
+        :data-loop-starts="loopStarts">
+        <div v-if="loopSpan && duration" class="loop-band" data-testid="loop-band" aria-hidden="true"
+          :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
         <input class="progress" type="range" min="0" :max="duration" step="0.1" :value="now"
           :style="{ '--fill': `${duration ? (now / duration) * 100 : 0}%` }" :aria-label="t.position"
           @input="seekTo" />
@@ -1010,8 +1162,11 @@ function onPointerUp(event: PointerEvent) {
           <div class="info">
             <span class="info-title">{{ song.title }}</span>
             <span v-if="credits(song)" class="info-credits">{{ credits(song) }}</span>
+            <!-- While the loop is on, its bars take the time's place: the dock has no room for both on a phone. -->
             <span class="info-meta">{{ t.bar }} {{ bar }} / {{ barCount }} ·
-              <span data-testid="time">{{ clock(now) }}</span> / {{ clock(duration) }}</span>
+              <button v-if="loopOn" type="button" class="loop-tag" data-testid="loop-tag"
+                :aria-label="`${t.loop}: ${t.bar} ${loopBars}`" @click="sheetOpen = true"><Icon name="loop" :size="13" />{{ loopBars }}</button>
+              <template v-else><span data-testid="time">{{ clock(now) }}</span> / {{ clock(duration) }}</template></span>
             <!-- The voice's terms: credit it wherever its singing plays (AGENTS.md). -->
             <span v-if="switching && sound === 'sung'" class="info-credits sung-loading">{{ t.loadingSinging }}</span>
             <span v-else-if="playerKind === 'sung'" class="info-credits sung-credit">{{ sungCredit(song.parts) }}</span>

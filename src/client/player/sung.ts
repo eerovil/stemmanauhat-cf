@@ -120,6 +120,8 @@ export class SungPlayer {
   /** Each part's own volume on top of the mix, 1 as it is (missing parts: 1). */
   setVolumes(volumes: number[]): void { this.volumes = volumes; this.applyGains(); }
   get playing(): boolean { return this.wanted; }
+  /** The audio clock, for waking the page at a song moment while the screen is off (player/loop.ts). */
+  get audioContext(): AudioContext | null { return this.context; }
   get running(): boolean { return this.wanted && this.context.state === "running"; }
 
   /** Song seconds: the worklet's last word plus the context time since, at the tempo. */

@@ -434,3 +434,21 @@ test("Säädöt's Lisäasetukset open on a sung song (#117)", async ({ page }) =
   await page.locator(".sheet").evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await page.screenshot({ path: `${dir}/advanced-open-bottom-phone.png` });
 });
+
+test("practice loop on a phone: Kertaus in Säädöt and the loop on the dock (#147)", async ({ page }) => {
+  // A narrow phone (390 px, an iPhone's width): the dock's tag and the steppers still fit.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.locator("input.progress").fill("2.5");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await page.getByRole("group", { name: "Loppu" }).getByRole("button", { name: "Tahti aiemmin" }).click();
+  await page.screenshot({ path: `${dir}/player-loop-settings-phone.png` });
+  await page.locator(".backdrop").click({ position: { x: 100, y: 100 } });
+  await page.getByRole("button", { name: "Soita" }).click();
+  await page.waitForTimeout(1500);
+  await page.getByRole("button", { name: "Tauko" }).click();
+  await page.screenshot({ path: `${dir}/player-loop-phone.png` });
+});

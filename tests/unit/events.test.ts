@@ -35,7 +35,7 @@ describe("parseEvent", () => {
     expect(parseEvent(event({ name: "setting", setting: "rate", value: "<b>" }))).toBeNull();
     expect(parseEvent(event({ name: "song_open", note: "x".repeat(1100) }))).toBeNull();
   });
-  it("takes a listen only with its length, its id and all six settings", () => {
+  it("takes a listen only with its length, its id and all its settings", () => {
     const listen = (over: Record<string, unknown>) =>
       parseEvent(event({ name: "listen", value: "piano", seconds: 10, listen: LISTEN, settings: SETTINGS, ...over }));
     expect(listen({})).not.toBeNull();
@@ -45,6 +45,9 @@ describe("parseEvent", () => {
     expect(listen({ listen: "1" })).toBeNull();
     expect(listen({ settings: { ...SETTINGS, rate: undefined } })).toBeNull();
     expect(listen({ settings: { ...SETTINGS, extra: "1" } })).toBeNull();
+    // The practice loop (#147): sent by newer apps, missing from older ones.
+    expect(listen({ settings: { ...SETTINGS, loop: "on" } })).toMatchObject({ settings: JSON.stringify({ ...SETTINGS, loop: "on" }) });
+    expect(listen({ settings: { ...SETTINGS, loop: "On!" } })).toBeNull();
   });
   it("never takes an email from the body", () => {
     expect(parseEvent(event({ name: "song_open", email: "someone@example.com" }))).not.toHaveProperty("email");
