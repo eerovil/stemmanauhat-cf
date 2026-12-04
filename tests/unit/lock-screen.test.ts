@@ -44,12 +44,13 @@ describe("LockScreen", () => {
   }
 
   it("turns the phone's buttons into the player's", () => {
-    const { handlers, calls } = make();
+    const { handlers, calls, positions } = make();
     handlers.get("pause")!({ action: "pause" });
     handlers.get("play")!({ action: "play" });
     handlers.get("seekforward")!({ action: "seekforward" });
     handlers.get("seekbackward")!({ action: "seekbackward", seekOffset: 5 });
     handlers.get("seekto")!({ action: "seekto", seekTime: 500 });
+    expect(positions.at(-1)!.position).toBe(100);
     handlers.get("seekbackward")!({ action: "seekbackward", seekOffset: 1000 });
     expect(calls).toEqual(["pause", "play", `seek ${30 + SKIP_SECONDS}`, `seek ${30 + SKIP_SECONDS - 5}`, "seek 100", "seek 0"]);
   });

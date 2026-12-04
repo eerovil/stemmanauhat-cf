@@ -174,6 +174,8 @@ onMounted(async () => {
       fetch(s.base + "timing.json").then((r) => r.json()),
       createPiano(s),
     ]);
+    // Left while loading: no player, and nothing left on the phone's lock screen.
+    if (gone) { piano.destroy(); return; }
     timing = parseTiming(timingJson);
     barCount.value = timing.measures;
     mixer = piano;
@@ -190,7 +192,8 @@ onMounted(async () => {
     loading.value = false;
     lockScreen = new LockScreen({
       play: () => { if (!mixer?.playing) void togglePlay(); },
-      pause: () => { if (mixer?.playing) void togglePlay(); },
+      // While the piano is rebuilt (singing → piano) there is no player to pause: the new one starts paused.
+      pause: () => { if (mixer?.playing) void togglePlay(); else if (!mixer) pausedWhileSwitching = true; },
       seek: (seconds) => mixer?.seek(seconds),
       time: () => mixer?.time() ?? 0,
     });
@@ -237,7 +240,8 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer, t: number, r
   if (mode.value !== "minus" && mode.value !== "solo") setOthers(others.value, false);
   mixer.setRate(rate.value);
   mixer.seek(t);
-  if (resume) await mixer.play();
+  if (resume && !pausedWhileSwitching) await mixer.play();
+  pausedWhileSwitching = false;
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
 }
@@ -280,6 +284,7 @@ async function loadSung() {
 }
 
 onBeforeUnmount(() => {
+  gone = true;
   leaving();
   window.removeEventListener("pagehide", leaving);
   cancelAnimationFrame(frame);
@@ -307,6 +312,10 @@ watch(playing, (on) => { void keepAwake(on); lockScreen?.playing(on); });
 
 /** The phone's lock screen and notification: the song's name and its play, pause and seek buttons (#148). */
 let lockScreen: LockScreen | null = null;
+/** The lock screen's Pause pressed while the player was being rebuilt. */
+let pausedWhileSwitching = false;
+/** The page was left: a load still under way is thrown away. */
+let gone = false;
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && playing.value) void keepAwake(true);
 });
@@ -817,7 +826,7 @@ function onPointerUp(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
     mixer.seek(drag.t);
-    if (drag.resume) void mixer.play();
+    if (drag.resume) { lockScreen?.playing(true); void mixer.play(); }
     // Swallow the click that may end a drag, but only that one: browsers do not
     // always send it, and a stale flag would eat the next real tap.
     dragJustEnded = true;

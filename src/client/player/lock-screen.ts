@@ -2,8 +2,9 @@
  * Playing on with the screen off, and the phone's own controls (#148).
  *
  * The songs play through Web Audio (the synth or the sung parts), which keeps
- * playing with the screen off on Android Chrome (tested 2026-12-04) and on an
- * iPhone whose page holds a playback audio session (session.ts). Neither
+ * playing with the screen off on Android Chrome (tested 2026-12-04). Safari
+ * keeps it playing on an iPhone whose page holds a playback audio session
+ * (session.ts), going by WebKit's fix in iOS 17.5; not yet tried on one. Neither
  * browser shows a page's Web Audio on the lock screen or in the notification
  * shade, though: they show only a playing media element. So while the song
  * plays a silent looping <audio> plays beside it. It carries no music (the
@@ -125,11 +126,11 @@ export class LockScreen {
   }
 
   /** Where the song is, for the lock screen's progress bar; the phone moves it on by itself. */
-  showPosition(): void {
+  showPosition(at = this.controls.time()): void {
     const session = this.nav.mediaSession;
     if (!session?.setPositionState || !(this.duration > 0)) return;
     try {
-      const position = Math.min(this.duration, Math.max(0, this.controls.time()));
+      const position = Math.min(this.duration, Math.max(0, at));
       session.setPositionState({ duration: this.duration, playbackRate: this.rate, position });
     } catch { /* an older browser's stricter checks: no progress bar */ }
   }
@@ -149,7 +150,9 @@ export class LockScreen {
   }
 
   private seek(seconds: number): void {
-    this.controls.seek(Math.min(Math.max(0, seconds), this.duration || seconds));
-    this.showPosition();
+    const to = Math.min(Math.max(0, seconds), this.duration || seconds);
+    this.controls.seek(to);
+    // The player may report the old place for a moment after a seek (midi.ts).
+    this.showPosition(to);
   }
 }
