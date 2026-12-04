@@ -8,6 +8,7 @@ import Icon from "../components/Icon.vue";
 import { lang, t, words } from "../i18n";
 import { FilePlayer, wantsFilePlayback } from "../player/file-player";
 import { MidiPlayer } from "../player/midi";
+import { LockScreen } from "../player/lock-screen";
 import { DEFAULT_PIVOT, OCTAVE_DB, type Pivot } from "../player/balance";
 import type { SungPlayer } from "../player/sung";
 import { focusOf, keepChoirPart, partLabel, staffOf, startingPart, visibleStaves } from "../player/part";
@@ -187,6 +188,14 @@ onMounted(async () => {
     if (carriedRate) setRate(carriedRate, false);
     else if (oldRate) { setRate(oldRate, false); carrySettings({ rate: oldRate }); }
     loading.value = false;
+    lockScreen = new LockScreen({
+      play: () => { if (!mixer?.playing) void togglePlay(); },
+      pause: () => { if (mixer?.playing) void togglePlay(); },
+      seek: (seconds) => mixer?.seek(seconds),
+      time: () => mixer?.time() ?? 0,
+    });
+    lockScreen.setSong({ title: s.title, credits: credits(s), site: words().siteName }, duration.value);
+    lockScreen.setRate(rate.value);
     track("song_open", where());
     window.addEventListener("pagehide", leaving);
     if (sound.value === "sung" && hasSung.value) void loadSung();
@@ -278,6 +287,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", onResize);
   mixer?.destroy();
   pieces?.destroy();
+  lockScreen?.destroy();
 });
 
 /** The screen stays on while playing: singers sing along without touching the phone. */
@@ -293,7 +303,10 @@ async function keepAwake(on: boolean) {
     }
   } catch { /* not allowed (battery saver, hidden tab): the screen may sleep */ }
 }
-watch(playing, (on) => { void keepAwake(on); });
+watch(playing, (on) => { void keepAwake(on); lockScreen?.playing(on); });
+
+/** The phone's lock screen and notification: the song's name and its play, pause and seek buttons (#148). */
+let lockScreen: LockScreen | null = null;
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && playing.value) void keepAwake(true);
 });
@@ -382,6 +395,8 @@ function tick(frameTime: number) {
   if (shown !== now.value) now.value = shown;
   playing.value = mixer.playing;
   if (mixer.running && frame % 15 === 0) sounding.value = mixer.sounding();
+  // A seek or a drag on the page moves the lock screen's bar too.
+  if (frame % 60 === 0) lockScreen?.showPosition();
   const position = positionAt(timing, t);
   bar.value = position.measure + 1;
   const started = t > 0 || mixer.playing;
@@ -597,6 +612,7 @@ function setRate(value: number, save = true) {
     noteSetting("rate", () => settingValue(rate.value), true);
   }
   mixer?.setRate(value);
+  lockScreen?.setRate(value);
 }
 
 function setBalance(db: number, mid: Pivot) {
@@ -646,6 +662,8 @@ async function togglePlay() {
   if (mixer.playing) mixer.pause();
   else {
     if (duration.value && mixer.time() >= duration.value - 0.05) mixer.seek(0);
+    // Before anything is awaited: an iPhone starts the silent element only from the tap.
+    lockScreen?.playing(true);
     await mixer.play();
   }
   playing.value = mixer.playing;
