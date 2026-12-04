@@ -251,6 +251,8 @@ export interface SongMemory {
   rate?: number;
   /** Säädöt › Lisäasetukset: each sung part's own volume by part name, 1 as it is (eerovil/stemmanauhat-cf#117). */
   volumes?: Record<string, number>;
+  /** Säädöt › Kertaus: the section last looped, as play-throughs of bars (player/loop.ts, eerovil/stemmanauhat-cf#147). */
+  loop?: { from: number; to: number };
 }
 
 export function songMemory(choir: string, slug: string): SongMemory {

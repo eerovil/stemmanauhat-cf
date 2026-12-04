@@ -294,3 +294,9 @@ footer { margin-top: 1.5rem; }
 .advanced[open] summary::after { transform: rotate(90deg); }
 .advanced .row-label { min-width: 6.5em; }
 .advanced .others-value { width: auto; min-width: 40px; white-space: nowrap; }
+
+/* The practice loop (#147): its section shaded on the position line, and its bars in the dock. */
+.dock .loop-band { position: absolute; top: -5px; height: 10px; background: rgba(42, 95, 171, 0.35); border-radius: 5px;
+  pointer-events: none; }
+.dock .loop-tag { display: inline-flex; align-items: center; gap: 3px; padding: 0 7px; vertical-align: middle;
+  border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }

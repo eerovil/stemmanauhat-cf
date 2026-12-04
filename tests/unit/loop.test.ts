@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { checkWait, LOOP_CHECK_MAX, loopFrom, moveEnd, passAt, reachedEnd, spanOf, validLoop } from "../../src/client/player/loop";
+import { parseTiming, passesOf } from "../../src/client/player/timing";
+
+// Bar 0, then bar 1 played twice (a repeat), then bars 2 and 3: 2 s a bar.
+const timing = parseTiming({
+  version: 1, measures: 4, duration: 10,
+  points: [
+    [0, 0, 0], [1, 0, 1], [2, 0, 2],
+    [2, 1, 0], [3, 1, 1], [4, 1, 2],
+    [4, 1, 0], [5, 1, 1], [6, 1, 2],
+    [6, 2, 0], [8, 2, 2],
+    [8, 3, 0], [10, 3, 2],
+  ],
+});
+const passes = passesOf(timing);
+
+describe("passesOf", () => {
+  it("lists each play-through of each bar in play order", () => {
+    expect(passes).toEqual([
+      { start: 0, measure: 0, round: 1 },
+      { start: 2, measure: 1, round: 1 },
+      { start: 4, measure: 1, round: 2 },
+      { start: 6, measure: 2, round: 1 },
+      { start: 8, measure: 3, round: 1 },
+    ]);
+  });
+});
+
+describe("the practice loop", () => {
+  it("knows which play-through is playing", () => {
+    expect(passAt(passes, 0)).toBe(0);
+    expect(passAt(passes, 3.9)).toBe(1);
+    expect(passAt(passes, 4)).toBe(2);
+    expect(passAt(passes, 99)).toBe(4);
+  });
+  it("runs from its first bar's start to where its last bar ends", () => {
+    expect(spanOf(passes, { from: 1, to: 2 }, 10)).toEqual([2, 6]);
+    expect(spanOf(passes, { from: 3, to: 4 }, 10)).toEqual([6, 10]);
+  });
+  it("starts at the bar playing now, four bars long, shorter at the end", () => {
+    expect(loopFrom(passes, 0.5)).toEqual({ from: 0, to: 3 });
+    expect(loopFrom(passes, 7)).toEqual({ from: 3, to: 4 });
+  });
+  it("keeps a remembered loop only while it fits the song", () => {
+    expect(validLoop({ from: 1, to: 3 }, passes)).toEqual({ from: 1, to: 3 });
+    expect(validLoop({ from: 1, to: 5 }, passes)).toBeNull();
+    expect(validLoop({ from: 3, to: 1 }, passes)).toBeNull();
+    expect(validLoop("5-8", passes)).toBeNull();
+    expect(validLoop(undefined, passes)).toBeNull();
+  });
+  it("moves one end a bar at a time, pushing the other along, within the song", () => {
+    expect(moveEnd({ from: 1, to: 2 }, "to", 1, 5)).toEqual({ from: 1, to: 3 });
+    expect(moveEnd({ from: 1, to: 2 }, "from", 2, 5)).toEqual({ from: 3, to: 3 });
+    expect(moveEnd({ from: 1, to: 2 }, "to", -2, 5)).toEqual({ from: 0, to: 0 });
+    expect(moveEnd({ from: 0, to: 4 }, "to", 1, 5)).toEqual({ from: 0, to: 4 });
+  });
+  it("starts over once the music reaches the end, a frame early, and only once", () => {
+    expect(reachedEnd(5.9, 5.98, 6)).toBe(true);
+    expect(reachedEnd(5.5, 5.9, 6)).toBe(false);
+    expect(reachedEnd(5.98, 6.01, 6)).toBe(false);
+    // A seek past the end from outside the loop is not reaching it.
+    expect(reachedEnd(8, 9, 6)).toBe(false);
+  });
+  it("checks again just before the end at the tempo, and at least twice a second", () => {
+    expect(checkWait(5.6, 6, 1)).toBeCloseTo(0.37, 5);
+    expect(checkWait(5.8, 6, 1)).toBeCloseTo(0.17, 5);
+    expect(checkWait(5.8, 6, 0.5)).toBeCloseTo(0.34, 5);
+    expect(checkWait(1, 6, 1)).toBe(LOOP_CHECK_MAX);
+    expect(checkWait(6, 6, 1)).toBe(0.005);
+  });
+});

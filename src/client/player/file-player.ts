@@ -90,6 +90,8 @@ export class FilePlayer {
   setOthers(level: number): void { this.others = level; this.mixLater(); }
   setOwn(on: boolean): void { this.own = on; this.mixLater(); }
   get playing(): boolean { return this.wanted; }
+  /** No audio clock here: an <audio> element plays the file (player/loop.ts then wakes on a timer). */
+  get audioContext(): AudioContext | null { return null; }
   get running(): boolean { return this.wanted && !this.swapping && !this.audio.paused; }
 
   time(): number {

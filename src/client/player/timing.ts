@@ -110,3 +110,25 @@ export function nearest(times: number[], now: number): number | null {
   for (const t of times) if (best === null || Math.abs(t - now) < Math.abs(best - now)) best = t;
   return best;
 }
+
+/** One play-through of a bar: when it starts, which bar (0-based), and which time round (1, 2, …). */
+export interface Pass {
+  start: number;
+  measure: number;
+  round: number;
+}
+
+/** Every bar's play-throughs in play order: the steps a practice loop moves in (#147). */
+export function passesOf(timing: Timing): Pass[] {
+  const rounds = new Map<number, number>();
+  const passes: Pass[] = [];
+  timing.points.forEach((p, i) => {
+    if (!startsPass(timing.points, i)) return;
+    const round = (rounds.get(p[1]) ?? 0) + 1;
+    rounds.set(p[1], round);
+    // Two starts at the same moment (an empty bar) keep the later one.
+    if (passes.length && passes[passes.length - 1]!.start >= p[0]) passes.pop();
+    passes.push({ start: p[0], measure: p[1], round });
+  });
+  return passes;
+}
