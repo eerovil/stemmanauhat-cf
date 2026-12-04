@@ -835,6 +835,9 @@ function seekTo(event: Event) {
 function seek(t: number) {
   mixer?.seek(t);
   loopGuard.moved(t, performance.now());
+  // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
+  // `t`, not the player's clock, which may still give the old place (midi.ts).
+  lockScreen?.showPosition(t);
 }
 
 /**

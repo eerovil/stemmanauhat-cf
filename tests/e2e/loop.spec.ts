@@ -89,13 +89,28 @@ async function loopsWithScreenOff(page: Page, { slower = 0, meanwhile }: { slowe
     window.requestAnimationFrame = (callback) => { if (off) { waiting.push(callback); return 0; } return original(callback); };
     (window as unknown as { screenOn: () => void }).screenOn = () => { off = false; waiting.splice(0).forEach((c) => original(c)); };
   });
+  // The lock screen's progress bar (#148): every place the page gives it, with when.
+  await page.evaluate(() => {
+    const w = window as unknown as { lockPositions: [number, number][] };
+    w.lockPositions = [];
+    const set = navigator.mediaSession.setPositionState.bind(navigator.mediaSession);
+    navigator.mediaSession.setPositionState = (p) => {
+      if (p?.position !== undefined) w.lockPositions.push([p.position, performance.now()]);
+      set(p);
+    };
+  });
   const starts = Number(await page.locator(".dock").getAttribute("data-loop-starts"));
+  const playedAt = await page.evaluate(() => performance.now());
   await page.getByRole("button", { name: "Soita" }).click();
   await meanwhile?.();
   // Without the loop the 8 s song would now be in its third bar or later.
   await page.waitForTimeout(6_500);
   // The loop (4 s, or 5 s slower) started over while no frame was drawn.
   expect(Number(await page.locator(".dock").getAttribute("data-loop-starts"))).toBeGreaterThan(starts);
+  // …and the lock screen's bar was sent back to the loop's start then, not left running on.
+  const rewinds = await page.evaluate((from) => (window as unknown as { lockPositions: [number, number][] }).lockPositions
+    .filter(([position, at]) => at > from + 3_000 && position < 0.5), playedAt);
+  expect(rewinds.length).toBeGreaterThan(0);
   await page.evaluate(() => (window as unknown as { screenOn: () => void }).screenOn());
   await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1", { timeout: 10_000 });
