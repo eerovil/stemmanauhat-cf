@@ -436,6 +436,8 @@ test("Säädöt's Lisäasetukset open on a sung song (#117)", async ({ page }) =
 });
 
 test("practice loop on a phone: Kertaus in Säädöt and the loop on the dock (#147)", async ({ page }) => {
+  // A narrow phone (390 px, an iPhone's width): the dock's tag and the steppers still fit.
+  await page.setViewportSize({ width: 390, height: 844 });
   await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
   await choosePartIfAsked(page, "Tenori");
   await page.getByRole("button", { name: "Selvä" }).click();
