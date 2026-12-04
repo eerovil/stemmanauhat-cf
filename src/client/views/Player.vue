@@ -8,6 +8,7 @@ import Icon from "../components/Icon.vue";
 import { lang, t, words } from "../i18n";
 import { FilePlayer, wantsFilePlayback } from "../player/file-player";
 import { MidiPlayer } from "../player/midi";
+import { LockScreen } from "../player/lock-screen";
 import { DEFAULT_PIVOT, OCTAVE_DB, type Pivot } from "../player/balance";
 import type { SungPlayer } from "../player/sung";
 import { focusOf, keepChoirPart, partLabel, staffOf, startingPart, visibleStaves } from "../player/part";
@@ -173,6 +174,8 @@ onMounted(async () => {
       fetch(s.base + "timing.json").then((r) => r.json()),
       createPiano(s),
     ]);
+    // Left while loading: no player, and nothing left on the phone's lock screen.
+    if (gone) { piano.destroy(); return; }
     timing = parseTiming(timingJson);
     barCount.value = timing.measures;
     mixer = piano;
@@ -187,6 +190,14 @@ onMounted(async () => {
     if (carriedRate) setRate(carriedRate, false);
     else if (oldRate) { setRate(oldRate, false); carrySettings({ rate: oldRate }); }
     loading.value = false;
+    lockScreen = new LockScreen({
+      play: () => { if (!wantsPlaying()) void togglePlay(); },
+      pause: () => { if (wantsPlaying()) void togglePlay(); },
+      seek: (seconds) => { if (mixer) mixer.seek(seconds); else if (handoff) handoff.t = seconds; },
+      time: () => mixer?.time() ?? handoff?.t ?? 0,
+    });
+    showSongOnLockScreen();
+    lockScreen.setRate(rate.value);
     track("song_open", where());
     window.addEventListener("pagehide", leaving);
     if (sound.value === "sung" && hasSung.value) void loadSung();
@@ -231,6 +242,9 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer, t: number, r
   if (resume) await mixer.play();
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
+  // The lock screen's bar ran on through the load; with the screen off no frame corrects it.
+  // `t`, not the player's clock, which may still say 0 straight after the seek (midi.ts).
+  lockScreen?.playing(mixer.playing, t);
 }
 
 /** Counts sung loads, so a load the singer has since cancelled (Piano) is thrown away. */
@@ -271,6 +285,7 @@ async function loadSung() {
 }
 
 onBeforeUnmount(() => {
+  gone = true;
   leaving();
   window.removeEventListener("pagehide", leaving);
   cancelAnimationFrame(frame);
@@ -278,6 +293,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", onResize);
   mixer?.destroy();
   pieces?.destroy();
+  lockScreen?.destroy();
 });
 
 /** The screen stays on while playing: singers sing along without touching the phone. */
@@ -293,7 +309,26 @@ async function keepAwake(on: boolean) {
     }
   } catch { /* not allowed (battery saver, hidden tab): the screen may sleep */ }
 }
-watch(playing, (on) => { void keepAwake(on); });
+watch(playing, (on) => { void keepAwake(on); lockScreen?.playing(on); });
+
+/** The phone's lock screen and notification: the song's name and its play, pause and seek buttons (#148). */
+let lockScreen: LockScreen | null = null;
+/**
+ * While the piano is rebuilt (singing → piano) there is no player: Soita, Tauko and the
+ * lock screen's buttons change what the new one starts with.
+ */
+let handoff: { t: number; resume: boolean } | null = null;
+const wantsPlaying = () => (mixer ? mixer.playing : handoff?.resume ?? false);
+/** The song's name and makers; the singing voice's credit too while it sings (AGENTS.md). */
+function showSongOnLockScreen() {
+  const s = song.value;
+  if (!s || !lockScreen) return;
+  const made = [credits(s), playerKind.value === "sung" ? sungCredit(s.parts) : ""].filter(Boolean).join(" · ");
+  lockScreen.setSong({ title: s.title, credits: made, site: words().siteName }, duration.value);
+}
+watch(playerKind, showSongOnLockScreen);
+/** The page was left: a load still under way is thrown away. */
+let gone = false;
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && playing.value) void keepAwake(true);
 });
@@ -382,6 +417,8 @@ function tick(frameTime: number) {
   if (shown !== now.value) now.value = shown;
   playing.value = mixer.playing;
   if (mixer.running && frame % 15 === 0) sounding.value = mixer.sounding();
+  // A seek or a drag on the page moves the lock screen's bar too.
+  if (frame % 60 === 0) lockScreen?.showPosition();
   const position = positionAt(timing, t);
   bar.value = position.measure + 1;
   const started = t > 0 || mixer.playing;
@@ -597,6 +634,7 @@ function setRate(value: number, save = true) {
     noteSetting("rate", () => settingValue(rate.value), true);
   }
   mixer?.setRate(value);
+  lockScreen?.setRate(value);
 }
 
 function setBalance(db: number, mid: Pivot) {
@@ -629,12 +667,17 @@ async function setSound(next: "piano" | "sung") {
   sungLoad++;
   switching.value = false;
   if (playerKind.value !== "sung") return;
-  const resume = mixer.playing;
-  const t = mixer.time();
+  handoff = { resume: mixer.playing, t: mixer.time() };
+  lockScreen?.showPosition(handoff.t);
   mixer.pause();
   mixer.destroy();
   mixer = null;
-  await takeOver(await createPiano(song.value), t, resume);
+  try {
+    const piano = await createPiano(song.value);
+    await takeOver(piano, handoff.t, handoff.resume);
+  } finally {
+    handoff = null;
+  }
 }
 
 function stepTempo(delta: number) {
@@ -642,10 +685,15 @@ function stepTempo(delta: number) {
 }
 
 async function togglePlay() {
-  if (!mixer) return;
+  if (!mixer) {
+    if (handoff) playing.value = handoff.resume = !handoff.resume;
+    return;
+  }
   if (mixer.playing) mixer.pause();
   else {
     if (duration.value && mixer.time() >= duration.value - 0.05) mixer.seek(0);
+    // Before anything is awaited: an iPhone starts the silent element only from the tap.
+    lockScreen?.playing(true);
     await mixer.play();
   }
   playing.value = mixer.playing;
@@ -660,7 +708,9 @@ function jumpTo(barIndex: number) {
 }
 
 function seekTo(event: Event) {
-  mixer?.seek(Number((event.target as HTMLInputElement).value));
+  const t = Number((event.target as HTMLInputElement).value);
+  if (mixer) mixer.seek(t);
+  else if (handoff) handoff.t = t;
 }
 
 /**
@@ -799,7 +849,7 @@ function onPointerUp(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
     mixer.seek(drag.t);
-    if (drag.resume) void mixer.play();
+    if (drag.resume) { lockScreen?.playing(true); void mixer.play(); }
     // Swallow the click that may end a drag, but only that one: browsers do not
     // always send it, and a stale flag would eat the next real tap.
     dragJustEnded = true;
