@@ -242,6 +242,9 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer, t: number, r
   if (resume) await mixer.play();
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
+  // The lock screen's bar ran on through the load; with the screen off no frame corrects it.
+  // `t`, not the player's clock, which may still say 0 straight after the seek (midi.ts).
+  lockScreen?.playing(mixer.playing, t);
 }
 
 /** Counts sung loads, so a load the singer has since cancelled (Piano) is thrown away. */
@@ -665,6 +668,7 @@ async function setSound(next: "piano" | "sung") {
   switching.value = false;
   if (playerKind.value !== "sung") return;
   handoff = { resume: mixer.playing, t: mixer.time() };
+  lockScreen?.showPosition(handoff.t);
   mixer.pause();
   mixer.destroy();
   mixer = null;

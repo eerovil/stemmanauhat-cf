@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { choosePartIfAsked, gains, signInAs } from "./helpers";
 
-type Win = { pressMedia: (a: string, d?: object) => void; silentPlays?: number };
+type Win = { pressMedia: (a: string, d?: object) => void; silentPlays?: number; positions: number[] };
 
 /** Keeps the handlers the page gives Media Session, so a test can press the phone's buttons. */
 async function instrument(page: Page) {
@@ -11,6 +11,9 @@ async function instrument(page: Page) {
     w.pressMedia = (action, details = {}) => handlers[action]?.({ action: action as MediaSessionAction, ...details });
     const set = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
     navigator.mediaSession.setActionHandler = (action, handler) => { handlers[action] = handler; set(action, handler); };
+    w.positions = [];
+    const position = navigator.mediaSession.setPositionState.bind(navigator.mediaSession);
+    navigator.mediaSession.setPositionState = (p) => { if (p?.position !== undefined) w.positions.push(p.position); position(p); };
     // The silent element that makes the page "a page playing media".
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
@@ -28,6 +31,7 @@ function mediaButtons(page: Page) {
     artist: navigator.mediaSession.metadata?.artist ?? "",
     playback: navigator.mediaSession.playbackState,
     silentPlays: (window as unknown as Win).silentPlays ?? 0,
+    positions: (window as unknown as Win).positions,
   }));
   return { press, state };
 }
@@ -85,11 +89,34 @@ test("the sung parts' voice is credited on the lock screen, and its buttons work
   await press("pause");
   await expect.poll(state).toMatchObject({ playback: "paused" });
   await press("seekto", { seekTime: 4.5 });
+  const before = (await state()).positions.length;
   release();
   await expect(gains(page)).toHaveAttribute("data-player", "midi");
   await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
   await expect(page.locator(".info-meta")).toContainText("Tahti 3 / 4");
   await expect.poll(async () => (await state()).artist).not.toContain("Ääni:");
+  // The new piano tells the lock screen where it is, without waiting for a frame.
+  expect((await state()).positions.slice(before)).toContain(4.5);
   await page.waitForTimeout(500);
   await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+
+  // Playing on through a rebuild (piano → singing → piano): the lock screen gets the place the
+  // new player starts from, and shows it playing.
+  await page.getByRole("button", { name: "Soita" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Laulu" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "sung");
+  let release2 = () => {};
+  const held2 = new Promise<void>((r) => { release2 = r; });
+  await page.unroute("**/score.mid");
+  await page.route("**/score.mid", async (route) => { await held2; await route.continue(); });
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" }).click();
+  await page.waitForTimeout(300);
+  const handed = (await state()).positions.at(-1)!;
+  const at = (await state()).positions.length;
+  release2();
+  await expect(gains(page)).toHaveAttribute("data-player", "midi");
+  await expect.poll(async () => (await state()).positions.slice(at)).toContainEqual(expect.closeTo(handed, 0));
+  await expect.poll(state).toMatchObject({ playback: "playing" });
+  await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
 });

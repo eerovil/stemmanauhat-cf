@@ -109,7 +109,7 @@ export class LockScreen {
    * Called as the song starts and stops. Starting is called from the singer's
    * tap too: an iPhone lets a media element start only from one.
    */
-  playing(on: boolean): void {
+  playing(on: boolean, at?: number): void {
     const session = this.nav.mediaSession;
     if (session) session.playbackState = on ? "playing" : "paused";
     if (on) {
@@ -123,7 +123,7 @@ export class LockScreen {
     } else if (this.audio && !this.audio.paused) {
       this.audio.pause();
     }
-    this.showPosition();
+    this.showPosition(at);
   }
 
   /** Where the song is, for the lock screen's progress bar; the phone moves it on by itself. */
