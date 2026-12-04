@@ -66,10 +66,14 @@ test("a singer loops two bars of a song, the loop is remembered, and turning it 
   await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "2", { timeout: 10_000 });
 });
 
-/** Loops bars 1–2 of a four-bar song of 2 s bars, plays with no frames drawn for 6.5 s, and sees it still looping. */
-async function loopsWithScreenOff(page: Page) {
+/**
+ * Loops bars 1–2 of a four-bar song of 2 s bars, plays with no frames drawn for 6.5 s, and sees it
+ * still looping, with sound. `slower` steps the tempo down first; `meanwhile` runs once it plays.
+ */
+async function loopsWithScreenOff(page: Page, { slower = 0, meanwhile }: { slower?: number; meanwhile?: () => Promise<void> } = {}) {
   await page.getByRole("button", { name: "Selvä" }).click();
   await page.getByRole("button", { name: "Säädöt" }).click();
+  for (let i = 0; i < slower; i++) await page.getByRole("button", { name: "Hitaammin" }).click();
   await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
   const end = page.getByRole("group", { name: "Loppu" });
   await end.getByRole("button", { name: "Tahti aiemmin" }).click();
@@ -85,11 +89,16 @@ async function loopsWithScreenOff(page: Page) {
     window.requestAnimationFrame = (callback) => { if (off) { waiting.push(callback); return 0; } return original(callback); };
     (window as unknown as { screenOn: () => void }).screenOn = () => { off = false; waiting.splice(0).forEach((c) => original(c)); };
   });
+  const starts = Number(await page.locator(".dock").getAttribute("data-loop-starts"));
   await page.getByRole("button", { name: "Soita" }).click();
-  // Without the loop the 8 s song would now be in its fourth bar, and ended a second later.
+  await meanwhile?.();
+  // Without the loop the 8 s song would now be in its third bar or later.
   await page.waitForTimeout(6_500);
+  // The loop (4 s, or 5 s slower) started over while no frame was drawn.
+  expect(Number(await page.locator(".dock").getAttribute("data-loop-starts"))).toBeGreaterThan(starts);
   await page.evaluate(() => (window as unknown as { screenOn: () => void }).screenOn());
   await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1", { timeout: 10_000 });
   await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", /^[01]$/);
   expect(new Set(await barsPlayed(page, 3_000))).toEqual(new Set([0, 1]));
 }
@@ -98,6 +107,76 @@ test("the loop starts over with the screen off, when the page draws no frames (#
   await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
   await choosePartIfAsked(page, "Tenori");
   await loopsWithScreenOff(page);
+});
+
+test("the loop starts over at a slower tempo with the screen off (review of #150)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  // 0.80: bars of 2.5 s, so the 6.5 s would be in the third bar without the loop.
+  await loopsWithScreenOff(page, { slower: 4 });
+});
+
+/** Switches Säädöt's Ääni to `to` and waits for that player to take over. */
+async function switchSound(page: Page, to: "Piano" | "Laulu", player: "midi" | "sung") {
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: to }).click();
+  await expect(page.locator(".dock")).toHaveAttribute("data-player", player, { timeout: 15_000 });
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+}
+
+test.describe("the sung parts", () => {
+  test("the loop starts over with the screen off while the singing plays", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("stemmanauhat:settings", JSON.stringify({ sound: "sung" })));
+    await page.goto("/c/public/laulettu");
+    await choosePartIfAsked(page, "Tenori");
+    await expect(page.locator(".dock")).toHaveAttribute("data-player", "sung");
+    await loopsWithScreenOff(page);
+  });
+
+  test("the loop goes on with the screen off after switching from piano to singing", async ({ page }) => {
+    await page.goto("/c/public/laulettu");
+    await choosePartIfAsked(page, "Tenori");
+    await loopsWithScreenOff(page, { meanwhile: () => switchSound(page, "Laulu", "sung") });
+  });
+
+  test("the loop goes on with the screen off after switching from singing to piano", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("stemmanauhat:settings", JSON.stringify({ sound: "sung" })));
+    await page.goto("/c/public/laulettu");
+    await choosePartIfAsked(page, "Tenori");
+    await expect(page.locator(".dock")).toHaveAttribute("data-player", "sung");
+    await loopsWithScreenOff(page, {
+      meanwhile: async () => {
+        // The piano loads for longer than a loop check waits, so the singing's last check goes off with no player.
+        await page.route("**/score.mid", async (route) => {
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          await route.continue();
+        });
+        await switchSound(page, "Piano", "midi");
+      },
+    });
+  });
+});
+
+test("a seek past the loop's end while it plays goes on from there, not back to the loop (review of #150)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  const end = page.getByRole("group", { name: "Loppu" });
+  await end.getByRole("button", { name: "Tahti aiemmin" }).click();
+  await end.getByRole("button", { name: "Tahti aiemmin" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "1", { timeout: 5_000 });
+  // The singer drags the progress line to 4.5 s, in the third bar, past the loop's two.
+  await page.locator(".dock input.progress").evaluate((input: HTMLInputElement) => {
+    input.value = "4.5";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const seen = await barsPlayed(page, 2_500);
+  expect(seen).toContain(3);
+  expect(seen.slice(seen.indexOf(2))).not.toContain(0);
 });
 
 test.describe("Firefox on Android (the audio file player)", () => {

@@ -16,7 +16,7 @@ import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAtX, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
-import { checkWait, LOOP_CHECK_MAX, loopFrom, moveEnd, reachedEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
+import { checkWait, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import RefusedView from "./Refused.vue";
 
@@ -139,8 +139,10 @@ const loopOn = ref(false);
 /** The loop's start and end in song seconds, while it is on. */
 const loopSpan = computed((): [number, number] | null =>
   loopOn.value && loop.value ? spanOf(passes.value, loop.value, duration.value) : null);
-/** Where the music was at the last frame, to see it reach the loop's end. */
-let loopBefore = 0;
+/** Sees the music reach the loop's end, past the player's stale reports after a seek. */
+const loopGuard = new LoopGuard();
+/** How many times the loop has started over (on the dock for tests: it changes with no frames drawn). */
+const loopStarts = ref(0);
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 onMounted(async () => {
@@ -244,17 +246,19 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer, t: number, r
   setMode(mode.value, false);
   if (mode.value !== "minus" && mode.value !== "solo") setOthers(others.value, false);
   mixer.setRate(rate.value);
-  mixer.seek(t);
+  seek(t);
   if (resume) await mixer.play();
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
+  // The old player's loop wake may have gone off while the new one loaded: start one on this player.
+  watchLoop();
 }
 
 /** The song played to its end: a loop that reaches the end (or was left behind) starts over. */
 function onEnded() {
   const span = loopSpan.value;
   if (span && mixer) {
-    mixer.seek(span[0]);
+    seek(span[0]);
     void mixer.play();
     return;
   }
@@ -268,12 +272,10 @@ function onEnded() {
 function checkLoop() {
   const span = loopSpan.value;
   if (!span || !mixer?.running || drag?.moved) return;
-  const raw = mixer.time();
-  if (reachedEnd(loopBefore, raw, span[1])) {
-    mixer.seek(span[0]);
-    // The synth may report the old place for a moment: wait to see the music back before the end.
-    loopBefore = span[1];
-  } else loopBefore = raw;
+  if (loopGuard.reached(mixer.time(), span[1], performance.now())) {
+    seek(span[0]);
+    loopStarts.value++;
+  }
 }
 
 let cancelLoopWake: (() => void) | null = null;
@@ -283,7 +285,7 @@ function watchLoop() {
   cancelLoopWake = null;
   const span = loopSpan.value;
   if (!span || !mixer?.playing) return;
-  const wait = mixer.running ? checkWait(mixer.time(), span[1], rate.value) : LOOP_CHECK_MAX;
+  const wait = mixer.running ? checkWait(loopGuard.place(mixer.time()), span[1], rate.value) : LOOP_CHECK_MAX;
   cancelLoopWake = wakeAfter(wait, mixer.audioContext, () => {
     cancelLoopWake = null;
     checkLoop();
@@ -735,9 +737,9 @@ function saveLoop(next: Loop) {
 function intoLoop() {
   const span = loopSpan.value;
   if (!span || !mixer) return;
-  const t = mixer.time();
-  if (t < span[0] - 0.01 || t >= span[1] - 0.05) mixer.seek(span[0]);
-  loopBefore = mixer.time();
+  const t = loopGuard.place(mixer.time());
+  if (t < span[0] - 0.01 || t >= span[1] - 0.05) seek(span[0]);
+  else loopGuard.moved(t, performance.now());
 }
 
 /** "Tahti 12", or "Tahti 12 (2.)" for the second time a repeat plays it. */
@@ -761,7 +763,7 @@ async function togglePlay() {
   if (mixer.playing) mixer.pause();
   else {
     if (loopSpan.value) intoLoop();
-    else if (duration.value && mixer.time() >= duration.value - 0.05) mixer.seek(0);
+    else if (duration.value && mixer.time() >= duration.value - 0.05) seek(0);
     await mixer.play();
   }
   playing.value = mixer.playing;
@@ -779,10 +781,10 @@ function seekTo(event: Event) {
   seek(Number((event.target as HTMLInputElement).value));
 }
 
-/** The singer moves the music: a move past the loop's end is not the loop reaching it. */
+/** Moves the music: a move past the loop's end is not the loop reaching it. */
 function seek(t: number) {
   mixer?.seek(t);
-  loopBefore = t;
+  loopGuard.moved(t, performance.now());
 }
 
 /**
@@ -1094,7 +1096,8 @@ function onPointerUp(event: PointerEvent) {
       </div>
 
       <!-- The dock: the position line on its top edge, then one row. -->
-      <section ref="dock" class="dock" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind">
+      <section ref="dock" class="dock" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
+        :data-loop-starts="loopStarts">
         <div v-if="loopSpan && duration" class="loop-band" data-testid="loop-band" aria-hidden="true"
           :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
         <input class="progress" type="range" min="0" :max="duration" step="0.1" :value="now"

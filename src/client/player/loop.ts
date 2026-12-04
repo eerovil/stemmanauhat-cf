@@ -98,7 +98,52 @@ export function wakeAfter(seconds: number, context: AudioContext | null, wake: (
   return () => { done = true; cancel(); };
 }
 
-/** How long to wait before the next loop check: until just before the end, at the tempo, and never long. */
+/**
+ * How long to wait before the next loop check: until just before the end, at the tempo, and
+ * never long. Music already past the end (moved there by the singer) has no start-over due.
+ */
 export function checkWait(now: number, end: number, rate: number): number {
-  return Math.min(LOOP_CHECK_MAX, Math.max(0.005, (end - LOOP_EARLY - now) / rate));
+  const left = end - LOOP_EARLY - now;
+  return left <= 0 ? LOOP_CHECK_MAX : Math.min(LOOP_CHECK_MAX, Math.max(0.005, left / rate));
+}
+
+/** A player reports a seek's new place within this much of it (later as the music plays on). */
+const SEEK_SEEN_AHEAD = 2;
+/** After this long a seek counts as done even if the player never reported its place. */
+const SEEK_PATIENCE_MS = 1000;
+
+/**
+ * Sees the music reach the loop's end. A player may report its old place for a moment after a
+ * seek (midi.ts plays on the audio thread), so a seek — the singer's or the loop's own — stands
+ * until the player reports a place near it; a stale place in between is never taken as the
+ * music crossing the end.
+ */
+export class LoopGuard {
+  private before = 0;
+  private target: number | null = null;
+  private since = 0;
+
+  /** The music was moved to `t` seconds. */
+  moved(t: number, nowMs: number): void {
+    this.before = t;
+    this.target = t;
+    this.since = nowMs;
+  }
+
+  /** Where the music is to plan the next check from: a seek not yet reported counts as done. */
+  place(raw: number): number {
+    return this.target ?? raw;
+  }
+
+  /** Whether the music, reported at `raw`, has reached the loop's `end` and should start over. */
+  reached(raw: number, end: number, nowMs: number): boolean {
+    if (this.target !== null) {
+      const seen = raw >= this.target - 0.05 && raw <= this.target + SEEK_SEEN_AHEAD;
+      if (!seen && nowMs - this.since < SEEK_PATIENCE_MS) return false;
+      this.target = null;
+    }
+    const wrap = reachedEnd(this.before, raw, end);
+    this.before = raw;
+    return wrap;
+  }
 }
