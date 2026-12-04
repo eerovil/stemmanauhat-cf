@@ -10,8 +10,9 @@
  * plays a silent looping <audio> plays beside it. It carries no music (the
  * one-clock rule in AGENTS.md stands: the song never plays through an element);
  * it makes the page "a page playing media", which gives the lock-screen
- * controls and, on iPhones before Safari 17.5, keeps the audio session alive
- * with the screen locked.
+ * controls, and is meant to keep the audio session alive with the screen locked
+ * on iPhones before Safari 17.5 (not yet tried on an iPhone, nor in the
+ * installed app).
  *
  * Media Session then names the song and turns the phone's play, pause and seek
  * buttons into the player's own.

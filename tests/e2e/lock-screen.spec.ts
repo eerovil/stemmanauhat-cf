@@ -1,5 +1,36 @@
-import { expect, test } from "@playwright/test";
-import { choosePartIfAsked, signInAs } from "./helpers";
+import { expect, type Page, test } from "@playwright/test";
+import { choosePartIfAsked, gains, signInAs } from "./helpers";
+
+type Win = { pressMedia: (a: string, d?: object) => void; silentPlays?: number };
+
+/** Keeps the handlers the page gives Media Session, so a test can press the phone's buttons. */
+async function instrument(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as Win;
+    const handlers: Record<string, MediaSessionActionHandler | null> = {};
+    w.pressMedia = (action, details = {}) => handlers[action]?.({ action: action as MediaSessionAction, ...details });
+    const set = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+    navigator.mediaSession.setActionHandler = (action, handler) => { handlers[action] = handler; set(action, handler); };
+    // The silent element that makes the page "a page playing media".
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (this.loop) w.silentPlays = (w.silentPlays ?? 0) + 1;
+      return play.call(this);
+    };
+  });
+}
+
+function mediaButtons(page: Page) {
+  const press = (action: string, details: object = {}) =>
+    page.evaluate(([a, d]) => (window as unknown as Win).pressMedia(a, d), [action, details] as const);
+  const state = () => page.evaluate(() => ({
+    title: navigator.mediaSession.metadata?.title,
+    artist: navigator.mediaSession.metadata?.artist ?? "",
+    playback: navigator.mediaSession.playbackState,
+    silentPlays: (window as unknown as Win).silentPlays ?? 0,
+  }));
+  return { press, state };
+}
 
 /**
  * The phone's lock screen and notification (#148): the song's name, and the
@@ -7,32 +38,10 @@ import { choosePartIfAsked, signInAs } from "./helpers";
  * pressed here by calling the handlers the page gave Media Session.
  */
 test("the lock screen names the song and its buttons play, pause and seek", async ({ page }) => {
-  await page.addInitScript(() => {
-    const handlers: Record<string, MediaSessionActionHandler | null> = {};
-    (window as unknown as { pressMedia: (a: string, d?: object) => void }).pressMedia =
-      (action, details = {}) => handlers[action]?.({ action: action as MediaSessionAction, ...details });
-    const set = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
-    navigator.mediaSession.setActionHandler = (action, handler) => { handlers[action] = handler; set(action, handler); };
-    // The silent element that makes the page "a page playing media".
-    const play = HTMLMediaElement.prototype.play;
-    HTMLMediaElement.prototype.play = function () {
-      if (this.loop) (window as unknown as { silentPlays: number }).silentPlays =
-        ((window as unknown as { silentPlays?: number }).silentPlays ?? 0) + 1;
-      return play.call(this);
-    };
-  });
+  await instrument(page);
   await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
   await choosePartIfAsked(page, "Tenori");
-  const press = (action: string, details: object = {}) =>
-    page.evaluate(([a, d]) => (window as unknown as { pressMedia: (a: string, d: object) => void }).pressMedia(a, d),
-      [action, details] as const);
-  const state = () => page.evaluate(() => ({
-    title: navigator.mediaSession.metadata?.title,
-    artist: navigator.mediaSession.metadata?.artist,
-    playback: navigator.mediaSession.playbackState,
-    silentPlays: (window as unknown as { silentPlays?: number }).silentPlays ?? 0,
-  }));
-
+  const { press, state } = mediaButtons(page);
   await expect.poll(state).toMatchObject({
     title: "Kokeilulaulu", artist: "säv. Aino Esimerkki · san. Eino Runoniekka · sov. Sulo Sovittaja",
   });
@@ -52,4 +61,35 @@ test("the lock screen names the song and its buttons play, pause and seek", asyn
   await expect.poll(state).toMatchObject({ playback: "playing" });
   // The song plays on from the place the phone chose.
   await expect(page.getByTestId("time")).not.toHaveText(/0:0[0-1]/, { timeout: 10_000 });
+});
+
+test("the sung parts' voice is credited on the lock screen, and its buttons work while the piano is rebuilt", async ({ page }) => {
+  await instrument(page);
+  await page.addInitScript(() => localStorage.setItem("stemmanauhat:settings", JSON.stringify({ sound: "sung" })));
+  await page.goto("/c/public/laulettu");
+  await choosePartIfAsked(page, "Tenori");
+  await expect(gains(page)).toHaveAttribute("data-player", "sung");
+  const { press, state } = mediaButtons(page);
+  await expect.poll(async () => (await state()).artist).toContain("Ääni: REMY");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect.poll(state).toMatchObject({ playback: "playing" });
+
+  // Back to the piano, held up while it loads: the phone's Pause and seek bar still count.
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route("**/score.mid", async (route) => { await held; await route.continue(); });
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await press("pause");
+  await expect.poll(state).toMatchObject({ playback: "paused" });
+  await press("seekto", { seekTime: 4.5 });
+  release();
+  await expect(gains(page)).toHaveAttribute("data-player", "midi");
+  await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+  await expect(page.locator(".info-meta")).toContainText("Tahti 3 / 4");
+  await expect.poll(async () => (await state()).artist).not.toContain("Ääni:");
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
 });

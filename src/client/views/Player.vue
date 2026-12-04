@@ -191,13 +191,12 @@ onMounted(async () => {
     else if (oldRate) { setRate(oldRate, false); carrySettings({ rate: oldRate }); }
     loading.value = false;
     lockScreen = new LockScreen({
-      play: () => { if (!mixer?.playing) void togglePlay(); },
-      // While the piano is rebuilt (singing → piano) there is no player to pause: the new one starts paused.
-      pause: () => { if (mixer?.playing) void togglePlay(); else if (!mixer) pausedWhileSwitching = true; },
-      seek: (seconds) => mixer?.seek(seconds),
-      time: () => mixer?.time() ?? 0,
+      play: () => { if (!wantsPlaying()) void togglePlay(); },
+      pause: () => { if (wantsPlaying()) void togglePlay(); },
+      seek: (seconds) => { if (mixer) mixer.seek(seconds); else if (handoff) handoff.t = seconds; },
+      time: () => mixer?.time() ?? handoff?.t ?? 0,
     });
-    lockScreen.setSong({ title: s.title, credits: credits(s), site: words().siteName }, duration.value);
+    showSongOnLockScreen();
     lockScreen.setRate(rate.value);
     track("song_open", where());
     window.addEventListener("pagehide", leaving);
@@ -240,8 +239,7 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer, t: number, r
   if (mode.value !== "minus" && mode.value !== "solo") setOthers(others.value, false);
   mixer.setRate(rate.value);
   mixer.seek(t);
-  if (resume && !pausedWhileSwitching) await mixer.play();
-  pausedWhileSwitching = false;
+  if (resume) await mixer.play();
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
 }
@@ -312,8 +310,20 @@ watch(playing, (on) => { void keepAwake(on); lockScreen?.playing(on); });
 
 /** The phone's lock screen and notification: the song's name and its play, pause and seek buttons (#148). */
 let lockScreen: LockScreen | null = null;
-/** The lock screen's Pause pressed while the player was being rebuilt. */
-let pausedWhileSwitching = false;
+/**
+ * While the piano is rebuilt (singing → piano) there is no player: Soita, Tauko and the
+ * lock screen's buttons change what the new one starts with.
+ */
+let handoff: { t: number; resume: boolean } | null = null;
+const wantsPlaying = () => (mixer ? mixer.playing : handoff?.resume ?? false);
+/** The song's name and makers; the singing voice's credit too while it sings (AGENTS.md). */
+function showSongOnLockScreen() {
+  const s = song.value;
+  if (!s || !lockScreen) return;
+  const made = [credits(s), playerKind.value === "sung" ? sungCredit(s.parts) : ""].filter(Boolean).join(" · ");
+  lockScreen.setSong({ title: s.title, credits: made, site: words().siteName }, duration.value);
+}
+watch(playerKind, showSongOnLockScreen);
 /** The page was left: a load still under way is thrown away. */
 let gone = false;
 document.addEventListener("visibilitychange", () => {
@@ -654,12 +664,16 @@ async function setSound(next: "piano" | "sung") {
   sungLoad++;
   switching.value = false;
   if (playerKind.value !== "sung") return;
-  const resume = mixer.playing;
-  const t = mixer.time();
+  handoff = { resume: mixer.playing, t: mixer.time() };
   mixer.pause();
   mixer.destroy();
   mixer = null;
-  await takeOver(await createPiano(song.value), t, resume);
+  try {
+    const piano = await createPiano(song.value);
+    await takeOver(piano, handoff.t, handoff.resume);
+  } finally {
+    handoff = null;
+  }
 }
 
 function stepTempo(delta: number) {
@@ -667,7 +681,10 @@ function stepTempo(delta: number) {
 }
 
 async function togglePlay() {
-  if (!mixer) return;
+  if (!mixer) {
+    if (handoff) playing.value = handoff.resume = !handoff.resume;
+    return;
+  }
   if (mixer.playing) mixer.pause();
   else {
     if (duration.value && mixer.time() >= duration.value - 0.05) mixer.seek(0);
@@ -687,7 +704,9 @@ function jumpTo(barIndex: number) {
 }
 
 function seekTo(event: Event) {
-  mixer?.seek(Number((event.target as HTMLInputElement).value));
+  const t = Number((event.target as HTMLInputElement).value);
+  if (mixer) mixer.seek(t);
+  else if (handoff) handoff.t = t;
 }
 
 /**
