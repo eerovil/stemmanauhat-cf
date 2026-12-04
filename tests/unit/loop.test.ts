@@ -94,51 +94,74 @@ describe("the practice loop", () => {
     it("starts the loop over when the music crosses the end", () => {
       const g = new LoopGuard();
       g.moved(2, 0);
-      expect(g.reached(2, 6, 10)).toBe(false);
-      expect(g.reached(5.9, 6, 20)).toBe(false);
-      expect(g.reached(6.01, 6, 30)).toBe(true);
+      expect(g.reached(2, 6, 10, 1)).toBe(false);
+      expect(g.reached(5.9, 6, 20, 1)).toBe(false);
+      expect(g.reached(6.01, 6, 30, 1)).toBe(true);
     });
 
     it("never takes a seek past the end for a crossing, while the player still reports its old place", () => {
       const g = new LoopGuard();
       g.moved(3, 0);
-      g.reached(5, 6, 10);
+      g.reached(5, 6, 10, 1);
       // The singer seeks to 7 s; the synth reports 5.1 s twice before it takes the seek.
       g.moved(7, 100);
-      expect(g.reached(5.1, 6, 110)).toBe(false);
-      expect(g.reached(5.12, 6, 130)).toBe(false);
-      expect(g.reached(7.02, 6, 150)).toBe(false);
-      expect(g.reached(7.5, 6, 650)).toBe(false);
+      expect(g.reached(5.1, 6, 110, 1)).toBe(false);
+      expect(g.reached(5.12, 6, 130, 1)).toBe(false);
+      expect(g.reached(7.02, 6, 150, 1)).toBe(false);
+      expect(g.reached(7.5, 6, 650, 1)).toBe(false);
       expect(g.place(7.5)).toBe(7.5);
     });
 
     it("after its own start-over, waits for the music back at the start before the next", () => {
       const g = new LoopGuard();
       g.moved(2, 0);
-      g.reached(2.01, 6, 5);
-      g.reached(5.9, 6, 10);
-      expect(g.reached(6.0, 6, 20)).toBe(true);
+      g.reached(2.01, 6, 5, 1);
+      g.reached(5.9, 6, 10, 1);
+      expect(g.reached(6.0, 6, 20, 1)).toBe(true);
       g.moved(2, 20);
       expect(g.place(6.01)).toBe(2);
-      expect(g.reached(6.01, 6, 30)).toBe(false);
-      expect(g.reached(2.01, 6, 40)).toBe(false);
-      expect(g.reached(6.0, 6, 4000)).toBe(true);
+      expect(g.reached(6.01, 6, 30, 1)).toBe(false);
+      expect(g.reached(2.01, 6, 40, 1)).toBe(false);
+      expect(g.reached(6.0, 6, 4000, 1)).toBe(true);
+    });
+
+    it("a one-bar loop: the synth's old place at the end, right after the start-over, is not a new crossing (review of #150)", () => {
+      const g = new LoopGuard();
+      g.moved(2, 0);
+      g.reached(2.01, 4, 5, 1);
+      g.reached(3.9, 4, 1900, 1);
+      expect(g.reached(3.98, 4, 1980, 1)).toBe(true);
+      g.moved(2, 1980);
+      // The synth reports the old end twice more before it takes the seek.
+      expect(g.reached(3.98, 4, 1990, 1)).toBe(false);
+      expect(g.reached(3.99, 4, 2000, 1)).toBe(false);
+      expect(g.reached(2.03, 4, 2010, 1)).toBe(false);
+      expect(g.reached(3.98, 4, 3970, 1)).toBe(true);
+    });
+
+    it("a slower tempo allows less progress since the seek", () => {
+      const g = new LoopGuard();
+      g.moved(2, 0);
+      expect(g.reached(2.6, 6, 500, 0.5)).toBe(false);
+      expect(g.place(2.6)).toBe(2);
+      expect(g.reached(2.3, 6, 520, 0.5)).toBe(false);
+      expect(g.place(2.3)).toBe(2.3);
     });
 
     it("plans from the seek's place until the player reports it, and gives up waiting after a second", () => {
       const g = new LoopGuard();
       g.moved(5.5, 0);
       expect(g.place(1)).toBe(5.5);
-      expect(g.reached(1, 6, 500)).toBe(false);
+      expect(g.reached(1, 6, 500, 1)).toBe(false);
       // A seek the player never reports counts as done after a second: the music is where it says.
-      expect(g.reached(1.1, 6, 1100)).toBe(false);
+      expect(g.reached(1.1, 6, 1100, 1)).toBe(false);
       expect(g.place(1.2)).toBe(1.2);
     });
 
     it("a seek into the loop just before the end still starts over once the music crosses it", () => {
       const g = new LoopGuard();
       g.moved(5.9, 0);
-      expect(g.reached(6.2, 6, 600)).toBe(true);
+      expect(g.reached(6.2, 6, 600, 1)).toBe(true);
     });
   });
 });

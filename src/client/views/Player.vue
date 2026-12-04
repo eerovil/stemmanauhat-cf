@@ -286,7 +286,7 @@ function onEnded() {
 function checkLoop() {
   const span = loopSpan.value;
   if (!span || !mixer?.running || drag?.moved) return;
-  if (loopGuard.reached(mixer.time(), span[1], performance.now())) {
+  if (loopGuard.reached(mixer.time(), span[1], performance.now(), rate.value)) {
     seek(span[0]);
     loopStarts.value++;
   }

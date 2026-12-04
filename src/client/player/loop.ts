@@ -107,8 +107,12 @@ export function checkWait(now: number, end: number, rate: number): number {
   return left <= 0 ? LOOP_CHECK_MAX : Math.min(LOOP_CHECK_MAX, Math.max(0.005, left / rate));
 }
 
-/** A player reports a seek's new place within this much of it (later as the music plays on). */
-const SEEK_SEEN_AHEAD = 2;
+/**
+ * A player's first report after a seek may be this far past it, beyond what the time since the
+ * seek allows: the music cannot have got further, so the old place (say the loop's end after a
+ * start-over of a one-bar loop) is never taken for it.
+ */
+const SEEK_SLACK = 0.25;
 /** After this long a seek counts as done even if the player never reported its place. */
 const SEEK_PATIENCE_MS = 1000;
 
@@ -135,10 +139,11 @@ export class LoopGuard {
     return this.target ?? raw;
   }
 
-  /** Whether the music, reported at `raw`, has reached the loop's `end` and should start over. */
-  reached(raw: number, end: number, nowMs: number): boolean {
+  /** Whether the music, reported at `raw` and playing at `rate`, has reached the loop's `end` and should start over. */
+  reached(raw: number, end: number, nowMs: number, rate: number): boolean {
     if (this.target !== null) {
-      const seen = raw >= this.target - 0.05 && raw <= this.target + SEEK_SEEN_AHEAD;
+      const played = ((nowMs - this.since) / 1000) * rate;
+      const seen = raw >= this.target - 0.05 && raw <= this.target + played + SEEK_SLACK;
       if (!seen && nowMs - this.since < SEEK_PATIENCE_MS) return false;
       this.target = null;
     }
