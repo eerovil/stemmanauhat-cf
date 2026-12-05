@@ -501,6 +501,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keyup", onKey);
   if (swipe) window.clearTimeout(swipe.timer);
   window.clearTimeout(pinchSettle);
+  cancelPress();
   mixer?.destroy();
   pieces?.destroy();
   lockScreen?.destroy();
@@ -1281,6 +1282,8 @@ function onPointerMove(event: PointerEvent) {
   if (!drag.moved && Math.abs(dx) < DRAG_THRESHOLD) return;
   if (!drag.moved) {
     drag.moved = true;
+    // A drag is never also a hold: one threshold, so the two cannot both start.
+    cancelPress();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     // The sound waits while the score is dragged and starts again where it is let go.
     drag.resume = mixer.playing;
@@ -1337,7 +1340,11 @@ function startPress(event: PointerEvent) {
   press = { pointer: pointerId, x: clientX, y: clientY, timer: window.setTimeout(() => openPress(clientX, clientY, true), PRESS_MS) };
 }
 function movePress(event: PointerEvent) {
-  if (press && event.pointerId === press.pointer && Math.hypot(event.clientX - press.x, event.clientY - press.y) > DRAG_THRESHOLD) cancelPress();
+  if (press && event.pointerId === press.pointer && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= DRAG_THRESHOLD) cancelPress();
+}
+/** A press let go off the score never reaches its pointerup: leaving the score ends it. */
+function onPointerLeave(event: PointerEvent) {
+  if (press && event.pointerId === press.pointer) cancelPress();
 }
 function cancelPress() {
   if (press) window.clearTimeout(press.timer);
@@ -1367,15 +1374,19 @@ function openPress(x: number, y: number, held: boolean) {
 }
 function closePress() {
   pressMenu.value = null;
-  scrimDown = false;
+  menuDown = false;
 }
 /**
- * A tap beside the menu closes it. The finger that opened it lets go over the backdrop, and
- * that release's click lands there too: only a press that began on the backdrop closes.
+ * The finger that opened the menu lets go over the backdrop or, on a short screen, over an item,
+ * and that release's click lands there: only a press begun on the backdrop or the menu counts.
+ * A tap beside the menu closes it. A keyboard's click (detail 0) has no press and always counts.
  */
-let scrimDown = false;
+let menuDown = false;
 function onScrimClick() {
-  if (scrimDown) closePress();
+  if (menuDown) closePress();
+}
+function onMenuClick(event: MouseEvent) {
+  if (!menuDown && event.detail > 0) event.stopPropagation();
 }
 /** The phone's own long-press menu (copy, save image) never shows on the score; a right click opens ours. */
 function onScoreContextMenu(event: MouseEvent) {
@@ -1458,8 +1469,9 @@ const pressBubbleStyle = computed(() => {
     const top = Math.min(m.bottom + PRESS_GAP, Math.max(PRESS_GAP, floor - PRESS_GAP - PRESS_MIN_ROOM));
     return { left: `${left}px`, width: `${w}px`, top: `${top}px`, maxHeight: `${floor - PRESS_GAP - top}px` };
   }
-  const bottom = Math.max(PRESS_GAP, window.innerHeight - m.top + PRESS_GAP);
-  return { left: `${left}px`, width: `${w}px`, bottom: `${bottom}px`, maxHeight: `${Math.max(PRESS_MIN_ROOM, m.top - 2 * PRESS_GAP)}px` };
+  // Its lower edge: just above the bar, but low enough for PRESS_MIN_ROOM (covering the bar if it must).
+  const edge = Math.max(m.top - PRESS_GAP, Math.min(PRESS_GAP + PRESS_MIN_ROOM, floor - PRESS_GAP));
+  return { left: `${left}px`, width: `${w}px`, bottom: `${window.innerHeight - edge}px`, maxHeight: `${edge - PRESS_GAP}px` };
 });
 </script>
 
@@ -1478,7 +1490,7 @@ const pressBubbleStyle = computed(() => {
       <div v-if="pinching" class="pinch-size" aria-hidden="true">{{ Math.round(zoom * 100) }} %</div>
       <div ref="scrollBox" class="score-scroll" :class="{ 'single-line': singleLine }" data-testid="score-scroll"
         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
-        @pointercancel="onPointerUp" @touchstart.passive="onTouchStart" @touchmove="onTouchMove"
+        @pointercancel="onPointerUp" @pointerleave="onPointerLeave" @touchstart.passive="onTouchStart" @touchmove="onTouchMove"
         @touchend="onTouchEnd" @touchcancel="onTouchEnd" @wheel="onWheel" @gesturestart="onGestureStart"
         @gesturechange="onGestureChange" @gestureend="onGestureEnd" @contextmenu="onScoreContextMenu">
         <div class="score-wrap">
@@ -1502,8 +1514,8 @@ const pressBubbleStyle = computed(() => {
 
       <!-- The bar menu (#158): a finger held on the score opens it by the finger. -->
       <template v-if="pressMenu">
-        <div class="press-scrim" @pointerdown="scrimDown = true" @click="onScrimClick" @contextmenu.prevent="closePress"></div>
-        <div class="press-menu" role="menu" :aria-label="passLabel(pressMenu.pass)" data-testid="press-menu" :style="pressBubbleStyle">
+        <div class="press-scrim" @pointerdown="menuDown = true" @click="onScrimClick" @contextmenu.prevent="closePress"></div>
+        <div class="press-menu" role="menu" @pointerdown="menuDown = true" @click.capture="onMenuClick" :aria-label="passLabel(pressMenu.pass)" data-testid="press-menu" :style="pressBubbleStyle">
           <div class="press-title">{{ passLabel(pressMenu.pass) }}</div>
           <button type="button" role="menuitem" @click="pressLoopFrom(1)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBar }}</button>
           <button v-if="pressBars > 1" type="button" role="menuitem" @click="pressLoopFrom(pressBars)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBarsFrom(pressBars) }}</button>

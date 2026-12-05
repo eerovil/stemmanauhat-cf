@@ -108,3 +108,58 @@ test("Soita tästä tahdista on a bar outside the loop, paused, plays from that 
   await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", String(bar - 1));
   await page.getByRole("button", { name: "Tauko" }).click();
 });
+
+test("a press that moves exactly the drag distance while playing is a drag, not a hold (#160)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+  const at = await onScore(page, 0.5);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 8, at.y);
+  await page.waitForTimeout(700);
+  await expect(page.getByTestId("press-menu")).toHaveCount(0);
+  await page.mouse.up();
+  // Let go, the drag seeks and the music goes on.
+  await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+  await expect(page.getByTestId("press-menu")).toHaveCount(0);
+  await page.getByRole("button", { name: "Tauko" }).click();
+});
+
+test("a press let go off the score opens no menu (#160)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const box = (await page.getByTestId("score-scroll").boundingBox())!;
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, box.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y - 3);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  await expect(page.getByTestId("press-menu")).toHaveCount(0);
+});
+
+for (const share of [0.2, 0.5, 0.9]) {
+  test(`on a short landscape screen the whole menu stays on the screen, held ${share} down the score (#160)`, async ({ page }) => {
+    await page.setViewportSize({ width: 740, height: 300 });
+    await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+    await choosePartIfAsked(page, "Tenori");
+    await page.getByRole("button", { name: "Selvä" }).click();
+    // The visible score: from its top down to the dock, which covers the rest.
+    const box = (await page.getByTestId("score-scroll").boundingBox())!;
+    const dock = (await page.locator(".dock").boundingBox())!;
+    await hold(page, box.x + box.width / 2, box.y + 2 + (dock.y - box.y - 4) * share);
+    const menu = page.getByTestId("press-menu");
+    await expect(menu).toBeVisible();
+    const m = (await menu.boundingBox())!;
+    expect(m.y).toBeGreaterThanOrEqual(0);
+    expect(m.y + m.height).toBeLessThanOrEqual(300);
+    // The finger's release may land on an item: it chooses nothing, and the menu stays open.
+    await expect(page.getByTestId("loop-tag")).toHaveCount(0);
+    await menu.getByRole("menuitem", { name: "Toista tätä tahtia" }).click();
+    await expect(page.getByTestId("loop-tag")).toHaveCount(1);
+  });
+}
