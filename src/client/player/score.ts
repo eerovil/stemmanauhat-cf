@@ -163,9 +163,12 @@ export class Score {
   /**
    * Zooms at once by resizing the drawn score; laying it out again takes about
    * half a second on a real song. The one-line view never needs that. Page lines
-   * do, to re-wrap, so they are laid out again once the clicking stops.
+   * do, to re-wrap, so they are laid out again once the clicking stops. A pinch
+   * passes `relayout` false until the fingers lift: laying out mid-pinch would
+   * replace the drawing the fingers are on, and the browser then sends the rest of
+   * the pinch to a drawing no longer on the page (#151).
    */
-  setZoom(zoom: number): void {
+  setZoom(zoom: number, relayout = true): void {
     this.zoom = zoom;
     this.stretch = zoom / this.renderedZoom;
     const svg = this.drawing();
@@ -176,7 +179,7 @@ export class Score {
     this.version++;
     this.measure();
     window.clearTimeout(this.relayout);
-    if (!this.singleLine) this.relayout = window.setTimeout(() => this.render(), 400);
+    if (!this.singleLine && relayout) this.relayout = window.setTimeout(() => this.render(), 400);
   }
 
   /** Goes up on every layout, so anything measured from the last one knows to measure again. */

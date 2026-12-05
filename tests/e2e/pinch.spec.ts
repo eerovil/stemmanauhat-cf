@@ -19,14 +19,18 @@ async function openSong(page: Page) {
   await expect(page.getByTestId("score").locator("svg").first()).toBeVisible();
 }
 
-/** Two fingers on the score, from `from` px apart to `to`, as a phone sends them. */
-async function pinch(page: Page, from: number, to: number) {
+/**
+ * Two fingers on the score, from `from` px apart to `to`, as a phone sends them;
+ * `hold` ms still halfway, as a singer pausing mid-pinch does.
+ */
+async function pinch(page: Page, from: number, to: number, hold = 0) {
   const cdp = await page.context().newCDPSession(page);
   const box = (await page.getByTestId("score-scroll").boundingBox())!;
   const cx = box.x + box.width / 2, cy = box.y + box.height / 3;
   const fingers = (gap: number) => [{ x: cx - gap / 2, y: cy, id: 1 }, { x: cx + gap / 2, y: cy, id: 2 }];
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(from) });
   for (let i = 1; i <= 8; i++) {
+    if (i === 5 && hold) await page.waitForTimeout(hold);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(from + ((to - from) * i) / 8) });
   }
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -51,7 +55,9 @@ test.describe("pinch zoom (#151)", () => {
     await page.getByRole("button", { name: "Säädöt" }).click();
     await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
     await page.getByRole("button", { name: "Sulje säädöt" }).click();
-    await pinch(page, 200, 20);
+    // Held still past the page lines' re-wrap (400 ms): they wait for the fingers to lift,
+    // or the rest of the pinch would go to a drawing no longer on the page.
+    await pinch(page, 200, 20, 700);
     expect(await scoreSize(page)).toBe(50);
 
     // The −/+ buttons go on from there.

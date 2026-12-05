@@ -594,16 +594,24 @@ function verticalOffset(clientHeight: number): number {
   return Math.min(room, Math.max(0, (span.top + span.bottom) / 2 - boxHeight / 2));
 }
 
-/** Sets the note size, from the −/+ buttons or a pinch. */
-function applyZoom(next: number, settle = true) {
+/** Sets the note size from the −/+ buttons, or, with `final` false, while a pinch goes on. */
+function applyZoom(next: number, final = true) {
   if (Math.abs(next - zoom.value) < 1e-3) return;
   zoom.value = next;
-  score?.setZoom(next);
+  score?.setZoom(next, final);
   lastTop = -1;
-  if (settle) {
-    remembered.setZoom(next);
-    noteSetting("zoom", () => settingValue(zoom.value), true);
-  }
+  if (final) keepZoom();
+}
+/** Remembers the size and notes it for the usage events. */
+function keepZoom() {
+  remembered.setZoom(zoom.value);
+  noteSetting("zoom", () => settingValue(zoom.value), true);
+}
+/** A pinch has ended: lay the page lines out for the size it left, and keep it. */
+function endPinch() {
+  pinching.value = false;
+  score?.setZoom(zoom.value);
+  keepZoom();
 }
 
 /**
@@ -635,9 +643,7 @@ function onTouchMove(event: TouchEvent) {
 function onTouchEnd(event: TouchEvent) {
   if (!pinch || event.touches.length >= 2) return;
   pinch = null;
-  pinching.value = false;
-  remembered.setZoom(zoom.value);
-  noteSetting("zoom", () => settingValue(zoom.value), true);
+  endPinch();
   dragJustEnded = true;
   window.setTimeout(() => { dragJustEnded = false; }, 0);
 }
@@ -652,11 +658,7 @@ function trackpadZoom(next: number) {
   applyZoom(next, false);
   pinching.value = true;
   window.clearTimeout(pinchSettle);
-  pinchSettle = window.setTimeout(() => {
-    pinching.value = false;
-    remembered.setZoom(zoom.value);
-    noteSetting("zoom", () => settingValue(zoom.value), true);
-  }, 300);
+  pinchSettle = window.setTimeout(endPinch, 300);
 }
 
 /**
