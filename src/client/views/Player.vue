@@ -18,7 +18,7 @@ import type { Score } from "../player/score";
 import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAtX, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
-import { checkWait, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
+import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import { typesText } from "../no-zoom";
 import { nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
@@ -776,6 +776,7 @@ function fingerGap(event: TouchEvent): number {
 }
 function onTouchStart(event: TouchEvent) {
   if (event.touches.length !== 2) return;
+  cancelPress();
   // A drag the first finger began gives way to the pinch.
   if (drag) {
     if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
@@ -1091,10 +1092,11 @@ function spacePlays(el: Element): boolean {
   return !el.closest('.sheet, [role="dialog"]');
 }
 function onKey(event: KeyboardEvent) {
+  if (event.key === "Escape" && pressMenu.value) { closePress(); return; }
   if (event.code !== "Space" && event.key !== " ") return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   // With a panel open Space is the panel's, wherever the focus was left.
-  if (sheetOpen.value || askPart.value || flagging.value) return;
+  if (sheetOpen.value || askPart.value || flagging.value || pressMenu.value) return;
   if (event.target instanceof Element && !spacePlays(event.target)) return;
   event.preventDefault();
   if (event.type === "keydown" && !event.repeat) void togglePlay();
@@ -1231,6 +1233,8 @@ function closePanels() {
  * moves there instead. With a panel open it just closes the panel.
  */
 function onScoreClick(event: MouseEvent) {
+  if (pressJustOpened) { pressJustOpened = false; return; }
+  if (pressMenu.value) { closePress(); return; }
   if (dragJustEnded) { dragJustEnded = false; return; }
   if (showHint.value) dismissHint();
   if (sheetOpen.value) { closePanels(); return; }
@@ -1261,13 +1265,15 @@ const DRAG_THRESHOLD = 8;
 
 function onPointerDown(event: PointerEvent) {
   // A new press replaces a drag left by a press let go off the score.
-  if (pinch || !event.isPrimary) return;
+  if (pinch || !event.isPrimary) { cancelPress(); return; }
+  startPress(event);
   if (!singleLine.value || !mixer || !curve) return;
   const t = mixer.time();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
 }
 
 function onPointerMove(event: PointerEvent) {
+  movePress(event);
   if (pinch || !drag || event.pointerId !== drag.pointer || !curve || !mixer) return;
   const dx = event.clientX - drag.startX;
   if (!drag.moved && Math.abs(dx) < DRAG_THRESHOLD) return;
@@ -1282,6 +1288,7 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp(event: PointerEvent) {
+  cancelPress();
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
     seek(drag.t);
@@ -1294,6 +1301,126 @@ function onPointerUp(event: PointerEvent) {
   drag = null;
   scrubPlays.value = null;
 }
+
+/**
+ * The bar menu (#158): a finger held still on the score for PRESS_MS opens a small menu by
+ * it for the bar under it: repeat that bar (or FIRST_LOOP_BARS from it), move the loop's ends
+ * there, play from there, flag it. A right click opens it on a computer. Eero picked the bubble
+ * at the finger over a sheet from the bottom, which covered the bar (2026-12-05).
+ */
+const PRESS_MS = 500;
+const pressMenu = ref<{ x: number; y: number; pass: number } | null>(null);
+let press: { pointer: number; x: number; y: number; timer: number } | null = null;
+/** The menu opened under a finger still held: the click its release may send is not a tap (nor the menu's close). */
+let pressJustOpened = false;
+/** The pressed bar, shaded while the menu is open. */
+const pressBoxes = computed(() => {
+  void layoutVersion.value;
+  const m = pressMenu.value && passes.value[pressMenu.value.pass]?.measure;
+  if (m === undefined || m === null || !score) return [];
+  return score.barBoxes().filter((b) => b.measure === m);
+});
+
+function startPress(event: PointerEvent) {
+  cancelPress();
+  // The click a held release may send comes after its pointerup, in a task of its own, and
+  // may not come at all: the next press ends the wait for it.
+  pressJustOpened = false;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  const { pointerId, clientX, clientY } = event;
+  press = { pointer: pointerId, x: clientX, y: clientY, timer: window.setTimeout(() => openPress(clientX, clientY, true), PRESS_MS) };
+}
+function movePress(event: PointerEvent) {
+  if (press && event.pointerId === press.pointer && Math.hypot(event.clientX - press.x, event.clientY - press.y) > DRAG_THRESHOLD) cancelPress();
+}
+function cancelPress() {
+  if (press) window.clearTimeout(press.timer);
+  press = null;
+}
+function openPress(x: number, y: number, held: boolean) {
+  press = null;
+  if (pinch || handleDrag.value || !mixer || !passes.value.length) return;
+  const at = passAtPoint(x, y, loopFrom(passes.value, mixer.time()).from);
+  if (at === null) return;
+  if (held) {
+    // A one-line drag that never moved is now the press: letting go neither taps nor seeks.
+    drag = null;
+    pressJustOpened = true;
+    navigator.vibrate?.(15);
+  }
+  if (sheetOpen.value) closePanels();
+  if (showHint.value) dismissHint();
+  pressMenu.value = { x, y, pass: at };
+}
+function closePress() {
+  pressMenu.value = null;
+  scrimDown = false;
+}
+/**
+ * A tap beside the menu closes it. The finger that opened it lets go over the backdrop, and
+ * that release's click lands there too: only a press that began on the backdrop closes.
+ */
+let scrimDown = false;
+function onScrimClick() {
+  if (scrimDown) closePress();
+}
+/** The phone's own long-press menu (copy, save image) never shows on the score; a right click opens ours. */
+function onScoreContextMenu(event: MouseEvent) {
+  event.preventDefault();
+  if (!pressMenu.value && !pressJustOpened && !press) openPress(event.clientX, event.clientY, false);
+}
+
+/** Repeats `bars` bars from the pressed one: the loop is on, and the music at its start. */
+function pressLoopFrom(bars: number) {
+  const m = pressMenu.value;
+  closePress();
+  if (!m || !mixer) return;
+  saveLoop({ from: m.pass, to: Math.min(passes.value.length - 1, m.pass + bars - 1) });
+  if (!loopOn.value) {
+    loopOn.value = true;
+    noteSetting("loop", () => "on");
+  }
+  seek(passes.value[m.pass]!.start);
+}
+/** Puts the loop's first or last bar at the pressed bar (the other end moves too if they would cross). */
+function pressLoopEnd(which: "from" | "to") {
+  const m = pressMenu.value;
+  closePress();
+  if (!m || !loop.value) return;
+  saveLoop(moveEnd(loop.value, which, m.pass - loop.value[which], passes.value.length));
+  intoLoop();
+}
+function pressLoopOff() {
+  closePress();
+  setLoopOn(false);
+}
+async function pressPlayFrom() {
+  const m = pressMenu.value;
+  closePress();
+  if (!m || !mixer) return;
+  seek(passes.value[m.pass]!.start);
+  if (!mixer.playing) await togglePlay();
+}
+function pressFlag() {
+  const m = pressMenu.value;
+  closePress();
+  if (!m) return;
+  startFlag();
+  if (flagging.value) flagging.value.bar = String(passes.value[m.pass]!.measure + 1);
+}
+function pressSettings() {
+  closePress();
+  sheetOpen.value = true;
+}
+/** The bubble stays on screen: above the finger, or below it in the top part of the screen. */
+const PRESS_MENU_WIDTH = 248;
+const pressBubbleStyle = computed(() => {
+  const m = pressMenu.value;
+  if (!m) return {};
+  const left = Math.min(Math.max(8, m.x - PRESS_MENU_WIDTH / 2), window.innerWidth - PRESS_MENU_WIDTH - 8);
+  const place = m.y < window.innerHeight * 0.45 ? { top: `${m.y + 24}px` } : { bottom: `${window.innerHeight - m.y + 24}px` };
+  return { left: `${left}px`, width: `${PRESS_MENU_WIDTH}px`, ...place };
+});
 </script>
 
 <template>
@@ -1313,10 +1440,12 @@ function onPointerUp(event: PointerEvent) {
         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
         @pointercancel="onPointerUp" @touchstart.passive="onTouchStart" @touchmove="onTouchMove"
         @touchend="onTouchEnd" @touchcancel="onTouchEnd" @wheel="onWheel" @gesturestart="onGestureStart"
-        @gesturechange="onGestureChange" @gestureend="onGestureEnd">
+        @gesturechange="onGestureChange" @gestureend="onGestureEnd" @contextmenu="onScoreContextMenu">
         <div class="score-wrap">
           <div ref="scoreBox" class="score" data-testid="score" @click="onScoreClick"></div>
           <div ref="loopLayer" class="loop-layer" aria-hidden="true">
+            <div v-for="(b, i) in pressBoxes" :key="`p${i}`" class="press-area"
+              :style="{ transform: `translate(${b.x0}px, ${b.top - AREA_PAD}px)`, width: `${b.x1 - b.x0}px`, height: `${b.bottom - b.top + 2 * AREA_PAD}px` }"></div>
             <div v-for="(b, i) in loopBoxes" :key="i" class="loop-area" data-testid="loop-area"
               :style="{ transform: `translate(${b.x0}px, ${b.top - AREA_PAD}px)`, width: `${b.x1 - b.x0}px`, height: `${b.bottom - b.top + 2 * AREA_PAD}px` }"></div>
             <template v-if="handles">
@@ -1330,12 +1459,32 @@ function onPointerUp(event: PointerEvent) {
         </div>
       </div>
 
+
+      <!-- The bar menu (#158): a finger held on the score opens it by the finger. -->
+      <template v-if="pressMenu">
+        <div class="press-scrim" @pointerdown="scrimDown = true" @click="onScrimClick" @contextmenu.prevent="closePress"></div>
+        <div class="press-menu" role="menu" :aria-label="passLabel(pressMenu.pass)" data-testid="press-menu" :style="pressBubbleStyle">
+          <div class="press-title">{{ passLabel(pressMenu.pass) }}</div>
+          <button type="button" role="menuitem" @click="pressLoopFrom(1)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBar }}</button>
+          <button type="button" role="menuitem" @click="pressLoopFrom(FIRST_LOOP_BARS)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBarsFrom(FIRST_LOOP_BARS) }}</button>
+          <template v-if="loopOn && loop">
+            <button v-if="pressMenu.pass !== loop.from" type="button" role="menuitem" @click="pressLoopEnd('from')"><span class="ico">⇤</span>{{ t.loopStartHere }}</button>
+            <button v-if="pressMenu.pass !== loop.to" type="button" role="menuitem" @click="pressLoopEnd('to')"><span class="ico">⇥</span>{{ t.loopEndHere }}</button>
+            <button type="button" role="menuitem" @click="pressLoopOff"><span class="ico">✕</span>{{ t.loopOffNow }}</button>
+          </template>
+          <button type="button" role="menuitem" @click="pressPlayFrom"><span class="ico">▶</span>{{ t.playFromBar }}</button>
+          <button v-if="canFlag" type="button" role="menuitem" @click="pressFlag"><span class="ico">⚑</span>{{ t.flagBar }}</button>
+          <button type="button" role="menuitem" @click="pressSettings"><span class="ico">⚙</span>{{ t.settings }}…</button>
+        </div>
+      </template>
+
       <!-- A one-time hint: a small card above the dock, like the other sheets. -->
       <div v-if="showHint && !askPart && !sheetOpen && !flagging" class="hint-card" role="note" :style="{ bottom: `${dockHeight + 12}px` }">
         <ul>
           <li v-if="singleLine"><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapPlay }}</span></li>
           <li v-else><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapMove }}</span></li>
           <li v-if="singleLine"><Icon name="scroll" :size="20" /><span><b>{{ t.dragWord }}</b>{{ t.dragMove }}</span></li>
+          <li><Icon name="loop" :size="20" /><span><b>{{ t.holdWord }}</b>{{ t.holdMenu }}</span></li>
         </ul>
         <button type="button" @click="dismissHint">{{ t.gotIt }}</button>
       </div>

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { choosePartIfAsked, mixedVoices, PASSPHRASE, signInAs } from "./helpers";
+import { choosePartIfAsked, hold, mixedVoices, PASSPHRASE, signInAs } from "./helpers";
 
 // Evidence screenshots for a pull request. Skipped unless SCREENSHOTS_DIR is
 // set: ./scripts/run.sh env SCREENSHOTS_DIR=test-results/shots corepack pnpm exec playwright test screenshots
@@ -470,4 +470,20 @@ test("the practice loop's handles on the score, one line and own staff (#152)", 
   await page.getByRole("button", { name: "Sulje säädöt" }).click();
   await page.waitForTimeout(800);
   await page.screenshot({ path: `${dir}/loop-handles-own-staff-phone.png` });
+});
+
+test("the bar menu: a finger held on a bar (#158)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.screenshot({ path: `${dir}/bar-menu-hint-phone.png` });
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const b = (await page.getByTestId("score").boundingBox())!;
+  await hold(page, b.x + b.width * 0.6, b.y + 60);
+  await expect(page.getByTestId("press-menu")).toBeVisible();
+  await page.screenshot({ path: `${dir}/bar-menu-phone.png` });
+  await page.getByRole("menuitem", { name: "Toista tätä tahtia" }).click();
+  const area = (await page.getByTestId("loop-area").first().boundingBox())!;
+  await hold(page, area.x + area.width / 2, area.y + area.height / 2);
+  await expect(page.getByRole("menuitem", { name: "Kertaus pois" })).toBeVisible();
+  await page.screenshot({ path: `${dir}/bar-menu-loop-on-phone.png` });
 });

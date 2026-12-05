@@ -90,3 +90,12 @@ export async function withoutSavedWidths(page: Page, songApi: string) {
     await route.fulfill({ response, json: { ...song, layouts: {} } });
   });
 }
+
+/** A finger held still on the screen for `ms`, as a real touch (pointerType "touch"). */
+export async function hold(page: Page, x: number, y: number, ms = 700) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await page.waitForTimeout(ms);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+}
