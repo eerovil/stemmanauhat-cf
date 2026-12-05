@@ -13,11 +13,10 @@ export interface ScrollCurve {
   step: number;
   xs: number[];
   /**
-   * How far the notes have moved by each sample, in play order: the forward steps
-   * added up, each jump (a repeat, a D.C., a skipped first ending) counted as none.
-   * A drag measures along this, so it carries on through a repeat (#157).
+   * Where the view jumps (a repeat, a D.C., a skipped first ending): `cuts[i]` is a
+   * jump between samples i - 1 and i. A drag never lands inside one (#157).
    */
-  along?: number[];
+  cuts?: boolean[];
 }
 
 /** `xAt` gives the note position at a time; `jump` is in the same pixels. */
@@ -41,14 +40,7 @@ export function buildCurve(duration: number, xAt: (seconds: number) => number, j
     }
     start = i;
   }
-  return { step: STEP, xs, along: alongOf(xs, (i) => cut[i]!) };
-}
-
-/** Forward steps added up, a cut counted as none; never going back, so it can be searched. */
-function alongOf(xs: number[], isCut: (i: number) => boolean): number[] {
-  const along = [0];
-  for (let i = 1; i < xs.length; i++) along.push(along[i - 1]! + (isCut(i) ? 0 : Math.max(0, xs[i]! - xs[i - 1]!)));
-  return along;
+  return { step: STEP, xs, cuts: cut };
 }
 
 export function curveAt(curve: ScrollCurve, seconds: number): number {
@@ -64,36 +56,47 @@ export function curveAt(curve: ScrollCurve, seconds: number): number {
 
 /**
  * Where a drag or swipe of `distance` pixels from `from` seconds lands: forward
- * for a positive distance, back for a negative one. It follows the music in play
- * order, so a drag goes on through a repeat sign into the next pass, and the view
- * jumps back with it as it does when the music plays there (#157).
+ * for a positive distance, back for a negative one. It follows the picture: the
+ * line moves by the distance, and the music goes to the next moment (or, going
+ * back, the last one) that shows that place. So a drag forward over a repeat sign
+ * lands on the bars after the sign, as they are played after the repeat, not in
+ * the repeated bars; a short drag stays in the pass being played (#157).
  */
 export function timeAfter(curve: ScrollCurve, from: number, distance: number): number {
   // No distance leaves it where it was, also inside a stretch where the notes stand still.
   if (distance === 0) return from;
   const { xs, step } = curve;
-  const along = curve.along ?? alongOf(xs, (i) => xs[i]! < xs[i - 1]!);
-  const last = along.length - 1;
-  const f = Math.min(last, Math.max(0, from / step));
-  const i0 = Math.min(last, Math.floor(f));
-  const here = i0 < last ? along[i0]! + (along[i0 + 1]! - along[i0]!) * (f - i0) : along[last]!;
-  const goal = here + distance;
-  if (goal <= along[0]!) return 0;
-  if (goal >= along[last]!) {
-    // Past the last movement: the end.
-    return last * step;
+  const last = xs.length - 1;
+  const isCut = (i: number) => (curve.cuts ? curve.cuts[i] === true : xs[i]! < xs[i - 1]!);
+  const start = Math.min(last - 1, Math.max(0, Math.floor(from / step)));
+  // Within the sample just before a jump the music is still on the near side of it.
+  const x = (isCut(start + 1) ? xs[start]! : curveAt(curve, from)) + distance;
+  const spans = (k: number) => x >= Math.min(xs[k]!, xs[k + 1]!) && x <= Math.max(xs[k]!, xs[k + 1]!);
+  /** The time in sample interval k (k to k + 1) that shows x, or null when it does not. */
+  const within = (k: number): number | null => {
+    if (isCut(k + 1) || !spans(k)) return null;
+    const a = xs[k]!;
+    const b = xs[k + 1]!;
+    return (k + (b !== a ? (x - a) / (b - a) : distance > 0 ? 0 : 1)) * step;
+  };
+  // When no moment shows x (bars the music skips there, such as a first ending on the
+  // second time round), the drag lands on the far side of the first jump over x, not at
+  // the song's end or start.
+  let over: number | null = null;
+  if (distance > 0) {
+    for (let k = start; k < last; k++) {
+      const t = within(k);
+      if (t !== null && t >= from) return t;
+      if (over === null && isCut(k + 1) && spans(k)) over = (k + 1) * step;
+    }
+    return over ?? last * step;
   }
-  // The first sample at or past the goal; a stretch with no movement (a held cut) is skipped.
-  let lo = 0;
-  let hi = last;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (along[mid]! < goal) lo = mid + 1;
-    else hi = mid;
+  for (let k = start; k >= 0; k--) {
+    const t = within(k);
+    if (t !== null && t <= from) return t;
+    if (over === null && isCut(k + 1) && spans(k)) over = k * step;
   }
-  const a = along[lo - 1]!;
-  const b = along[lo]!;
-  return (lo - 1 + (b > a ? (goal - a) / (b - a) : 1)) * step;
+  return over ?? 0;
 }
 
 /**
