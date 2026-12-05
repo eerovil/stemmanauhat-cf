@@ -12,11 +12,17 @@ import { choosePartIfAsked } from "./helpers";
 //   19 the first staff goes to the bass clef, drawn at the end of this bar, so from bar 21 on (38 s)
 const BARS = 24;
 
-/** The glyph shapes of every sign group of a kind under `root`, in document order. */
-function shapes(root: ReturnType<Page["locator"]>, kind: "clef" | "keysignature" | "timesignature") {
-  return root.locator(`g.vf-${kind}`).evaluateAll((groups) =>
-    groups.map((g) => [...g.querySelectorAll("path")].map((p) => p.getAttribute("d")).join(" ")));
+/**
+ * The glyph shapes of every sign group of a kind under `root`, in document order; with
+ * `last`, only each group's last glyphs (a key change draws naturals before the new key).
+ */
+function shapes(root: ReturnType<Page["locator"]>, kind: "clef" | "keysignature" | "timesignature", last = 0) {
+  return root.locator(`g.vf-${kind}`).evaluateAll((groups, n) =>
+    groups.map((g) => [...g.querySelectorAll("path")].slice(-n || 0).map((p) => p.getAttribute("d")).join(" ")), last);
 }
+
+/** How many sharps or flats the key the fixture's bar starts has. */
+const KEY_SIZE: Record<number, number> = { 0: 1, 12: 2, 16: 3 };
 
 /**
  * What the pinned signature must show: for each kind, the bar whose own drawing it was
@@ -33,7 +39,9 @@ async function expectPinned(page: Page, source: { clef: [number, number]; key: n
   ] as const;
   for (const [kind, [first, second]] of wanted) {
     // The bars of a staff's line are listed in order, the second staff's after the first's.
-    const own = [...(await shapes(bars.nth(first), kind)).slice(-1), ...(await shapes(bars.nth(second), kind)).slice(-1)];
+    // The pinned key leaves out the naturals cancelling the key before (bar 13 has one).
+    const last = kind === "keysignature" ? KEY_SIZE[first]! : 0;
+    const own = [...(await shapes(bars.nth(first), kind, last)).slice(-1), ...(await shapes(bars.nth(second), kind, last)).slice(-1)];
     expect(own).toHaveLength(2);
     expect(await shapes(pinned, kind), `${kind} from bars ${first + 1} and ${second - BARS + 1}`).toEqual(own);
   }
@@ -80,6 +88,9 @@ test("the clef, key and time signature in force stay at the left edge as the lin
   await progress.fill("26");
   await expect(page.locator(".info-meta")).toContainText("Tahti 15 / 24");
   await expectPinned(page, { clef: [0, 0], key: 12, time: 12 });
+  // Bar 13 draws a natural cancelling the flat before its two sharps; only the sharps stay pinned.
+  expect(await score.locator("svg:not(.highlights) g.vf-measure").nth(12).locator("g.vf-keysignature").first().locator("path").count()).toBe(3);
+  expect(await pinned.locator("svg:not([hidden]) g.vf-keysignature").first().locator("path").count()).toBe(2);
 
   // Bar 20, after bar 17's three sharps alone: the key only.
   await progress.fill("36");

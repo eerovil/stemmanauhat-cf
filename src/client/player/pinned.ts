@@ -12,7 +12,12 @@ interface Piece {
   el: SVGGElement;
   x: number;
   width: number;
+  /** Leading glyphs left out of the copy: a key change's naturals cancelling the old key. */
+  drop?: number;
 }
+
+/** How many sharps or flats the key a bar starts has on a drawn staff (row), if known. */
+export type KeySize = (bar: number, row: number) => number | undefined;
 
 interface Shown {
   svg: SVGSVGElement;
@@ -47,7 +52,7 @@ export class PinnedSignature {
    * score drawn some other way (a bar missing, a staff the DOM does not match) gets
    * no pinned signature.
    */
-  build(svg: SVGSVGElement | null, bars: number): void {
+  build(svg: SVGSVGElement | null, bars: number, keySize?: KeySize): void {
     this.clear();
     if (!svg || !bars) return;
     const rows = [...svg.querySelectorAll<SVGGElement>(":scope > g.staffline")]
@@ -66,14 +71,16 @@ export class PinnedSignature {
       const next: Sign[] = [];
       const pieces: Sign[] = [...pending];
       rows.forEach((row, r) => {
-        const found = signsOf(row[bar]!);
+        const found = signsOf(row[bar]!, keySize?.(bar, r));
         pieces.push(...found.begin.map((sign) => ({ ...sign, row: r })));
         if (found.later) next.push({ ...found.later, row: r });
       });
       pending = next;
       for (const piece of pieces) {
-        current[piece.row]![piece.kind] = piece;
         end = Math.max(end, piece.x + piece.width);
+        // A change to a key with no sharps or flats draws only naturals: nothing stays pinned.
+        if (piece.kind === "key" && piece.width <= 0) delete current[piece.row]!.key;
+        else current[piece.row]![piece.kind] = piece;
       }
       if (!pieces.length && bar > 0) continue;
       const set = this.draw(current, lines, { vbX, vbY, vbH, coverTop }, end);
@@ -115,6 +122,7 @@ export class PinnedSignature {
         if (!piece) continue;
         const copy = piece.el.cloneNode(true) as SVGGElement;
         for (const el of [copy, ...copy.querySelectorAll("[id]")]) el.removeAttribute("id");
+        for (const glyph of [...copy.querySelectorAll("path")].slice(0, piece.drop ?? 0)) glyph.remove();
         // Left-aligned in the kind's column.
         const g = document.createElementNS(SVG, "g");
         g.setAttribute("transform", `translate(${x[kind] - piece.x} 0)`);
@@ -202,7 +210,7 @@ type Sign = Piece & { kind: Kind; row: number };
  * The clef, key and time signature a bar draws at its start, and the clef it draws
  * later (a change at its end, which holds from the next bar), each without a row yet.
  */
-function signsOf(bar: SVGGElement): { begin: Omit<Sign, "row">[]; later: Omit<Sign, "row"> | null } {
+function signsOf(bar: SVGGElement, keySize?: number): { begin: Omit<Sign, "row">[]; later: Omit<Sign, "row"> | null } {
   const groups = bar.querySelectorAll<SVGGElement>(KINDS.map((kind) => `:scope > ${GROUP[kind]}`).join(", "));
   if (!groups.length) return { begin: [], later: null };
   const firstNote = bar.querySelector<SVGGElement>(":scope > g.vf-stavenote")?.getBBox().x ?? Infinity;
@@ -213,11 +221,29 @@ function signsOf(bar: SVGGElement): { begin: Omit<Sign, "row">[]; later: Omit<Si
     if (invisible(el)) continue;
     const kind = KINDS.find((k) => el.matches(GROUP[k]))!;
     const box = el.getBBox();
-    const piece = { kind, el, x: box.x, width: box.width };
-    if (box.x + box.width <= firstNote) begin.push(piece);
-    else if (kind === "clef") later = piece;
+    if (box.x + box.width > firstNote) {
+      if (kind === "clef") later = { kind, el, x: box.x, width: box.width };
+      continue;
+    }
+    begin.push(kind === "key" ? keyPiece(el, box, keySize) : { kind, el, x: box.x, width: box.width });
   }
   return { begin, later };
+}
+
+/**
+ * A key signature as it stays in force: VexFlow draws a change's cancelling naturals
+ * before the new key's sharps or flats, so all but the last `size` glyphs are left out.
+ * `x` and `width` are still where the bar's own drawing of the whole change ends.
+ */
+function keyPiece(el: SVGGElement, box: DOMRect, size: number | undefined): Omit<Sign, "row"> {
+  const glyphs = [...el.querySelectorAll<SVGGraphicsElement>("path")];
+  const drop = size === undefined ? 0 : Math.max(0, glyphs.length - size);
+  if (!drop) return { kind: "key", el, x: box.x, width: box.width };
+  const kept = glyphs.slice(drop).map((g) => g.getBBox());
+  if (!kept.length) return { kind: "key", el, x: box.x + box.width, width: 0, drop };
+  const left = Math.min(...kept.map((b) => b.x));
+  const right = Math.max(...kept.map((b) => b.x + b.width));
+  return { kind: "key", el, x: left, width: right - left, drop };
 }
 
 /** Whether every glyph of a sign is drawn transparent (a colour with an alpha of 00, as OSMD marks its hidden clefs). */

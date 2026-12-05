@@ -2,7 +2,7 @@ import "@fontsource/tinos/400.css";
 import "@fontsource/tinos/400-italic.css";
 import "@fontsource/tinos/700.css";
 import "@fontsource/tinos/700-italic.css";
-import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
+import { KeyInstruction, OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import type { Focus } from "./part";
 import { barAnchors, joinBars, xOnAnchors, type Anchor } from "./bar";
 import { biggestStep, cappedTargets, MAX_RATIO, needsWidening, nextFactors } from "./spacing";
@@ -297,8 +297,21 @@ export class Score {
   private buildPinned(): void {
     if (!this.pinned) return;
     if (!this.singleLine) { this.pinned.clear(); return; }
-    this.pinned.build(this.drawing(), this.bars.length);
+    this.pinned.build(this.drawing(), this.bars.length, (bar, row) => this.keySize(bar, row));
     this.pinned.fit(this.units.k, this.size.height);
+  }
+
+  /**
+   * How many sharps or flats the key a bar starts has, on its `row`-th drawn staff. A key
+   * change also draws naturals cancelling the old key, which belong to that bar only.
+   */
+  private keySize(bar: number, row: number): number | undefined {
+    const drawn = this.osmd.GraphicSheet.MeasureList[bar]
+      ?.filter((m) => m && m.PositionAndShape && m.ParentStaff.ParentInstrument.Visible);
+    const m = drawn?.[row];
+    const entry = m?.parentSourceMeasure?.FirstInstructionsStaffEntries[m.ParentStaff.idInMusicSheet];
+    const key = entry?.Instructions.find((i) => i instanceof KeyInstruction) as KeyInstruction | undefined;
+    return key ? Math.abs(key.Key) : undefined;
   }
 
   /**
