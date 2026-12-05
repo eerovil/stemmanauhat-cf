@@ -323,13 +323,14 @@ async function restoreLinks(ctx: Ctx): Promise<Response> {
   const refused: number[] = [];
   for (const [i, token] of tokens.entries()) {
     const keep = await readLinkKeep(ctx.secret, token, ctx.now);
-    if (keep && links[keep.choir] === keep.generation) continue;
     const facts = keep && await loadFacts(ctx.env.DB, ctx.session, keep.choir);
     // A copy handed out before this browser's latest sign-out ends with it.
     if (!keep || keep.since < ctx.outAt || !facts || facts.choirPublic || facts.choirStaging || facts.linkGeneration !== keep.generation) {
       refused.push(i);
       continue;
     }
+    // Checked after the copy itself, so an old link the cookie still holds never hides a refusal.
+    if (links[keep.choir] === keep.generation) continue;
     links[keep.choir] = keep.generation;
     restored.push(keep.choir);
   }

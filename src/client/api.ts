@@ -358,8 +358,36 @@ function signedOutSince(started: number): boolean {
 
 /** Keeps fresh copies from `/api/me`, unless a sign-out came while it was asked. */
 function keepFresh(me: Me, started: number): void {
-  if (me.keep && !me.agent && !signedOutSince(started)) saveKept({ ...keptLinks(), ...me.keep });
+  if (!me.keep || me.agent || signedOutSince(started)) return;
+  const kept = keptLinks();
+  // A late answer never replaces a newer copy another tab saved meanwhile (a new link, a later visit).
+  for (const [choir, token] of Object.entries(me.keep)) if (!kept[choir] || newer(token, kept[choir])) kept[choir] = token;
+  saveKept(kept);
 }
+
+/** Whether copy `a` is newer than `b`: a later link generation, then a later sign-out time, then a later expiry. */
+function newer(a: string, b: string): boolean {
+  const [x, y] = [copyOrder(a), copyOrder(b)];
+  if (!y) return true;
+  if (!x) return false;
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i]! > y[i]!;
+  return false;
+}
+
+/** The signed copy's own generation, sign-out time and expiry (the Worker checks the signature). */
+function copyOrder(token: string): number[] | null {
+  try {
+    const payload = token.slice(0, token.indexOf(".")).replace(/-/g, "+").replace(/_/g, "/");
+    const v = JSON.parse(atob(payload)) as { generation?: unknown; since?: unknown; exp?: unknown };
+    const order = [v.generation, v.since, v.exp];
+    return order.every((n) => typeof n === "number") ? order as number[] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The choirs whose link the session holds and which still count: the Worker hands out a copy only for those. */
+const heldLinks = (me: Me): string[] => Object.keys(me.keep ?? {});
 
 /**
  * Hands the kept links the cookie no longer holds back to the Worker; returns
@@ -403,11 +431,12 @@ export async function loadMe(): Promise<{ me: Me; restored: string[] }> {
   let me = await getJson<Me>("/api/me");
   if (me.agent) return { me: { ...me, keep: undefined }, restored: [] };
   keepFresh(me, started);
-  let restored = await restoreKeptLinks(me.linked);
+  // An old link the cookie still holds is not access: a newer kept copy is sent for it.
+  let restored = await restoreKeptLinks(heldLinks(me));
   if (restored.length) {
     me = await getJson<Me>("/api/me");
     keepFresh(me, started);
-    restored = restored.filter((choir) => me.linked.includes(choir));
+    restored = restored.filter((choir) => heldLinks(me).includes(choir));
     for (const choir of restored) track("link_restored", { choir });
   }
   // The copies are as good as the link: nothing else gets them, not even a page's song-list cache.

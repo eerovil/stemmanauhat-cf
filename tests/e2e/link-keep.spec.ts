@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { linkKeep } from "../../src/worker/links";
+import { sessionCookie } from "../../src/worker/session";
 import { fetchIn, PASSPHRASE } from "./helpers";
 
 // Link access is kept in the device's own storage as well as in the cookie (#153):
@@ -230,4 +231,48 @@ test("a copy from before a sign-out lets nobody in, even if no page tidied up af
   expect(await (await refused).json()).toEqual({ restored: [], refused: [0] });
   await expect(page.getByRole("link", { name: "Kirjaudu Google-tilillä" })).toBeVisible();
   expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(401);
+});
+
+test("a newer kept copy brings the choir back even when the cookie holds an old link", async ({ page, context }) => {
+  await page.goto("/signin");
+  // The cookie holds a link generation that no longer counts; the device keeps the current one.
+  const stale = (await sessionCookie(SECRET, { links: { jm: 0 }, since: 0 }, Math.floor(Date.now() / 1000))).split(";")[0]!;
+  const [name, value] = [stale.slice(0, stale.indexOf("=")), stale.slice(stale.indexOf("=") + 1)];
+  await context.addCookies([{ name, value, url: page.url() }]);
+  const current = await linkKeep(SECRET, "jm", 1, 0, Math.floor(Date.now() / 1000) + 3600);
+  await page.evaluate(([key, token]) => localStorage.setItem(key!, JSON.stringify({ jm: token })), [KEEP_KEY, current]);
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/c\/jm$/);
+  expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(200);
+});
+
+test("a late /api/me answer never replaces a newer copy another tab saved", async ({ page, context }) => {
+  await joinJm(page);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/me", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  const asked = page.waitForRequest("**/api/me");
+  await page.goto("/c/jm");
+  await asked;
+  // Meanwhile another tab saves a newer copy (here: one that runs for longer).
+  const newer = await linkKeep(SECRET, "jm", 1, 0, Math.floor(Date.now() / 1000) + 400 * 86400);
+  const other = await context.newPage();
+  await other.goto("/signin?error=failed");
+  await other.evaluate(([key, token]) => localStorage.setItem(key!, JSON.stringify({ jm: token })), [KEEP_KEY, newer]);
+  await other.close();
+
+  const answered = page.waitForResponse("**/api/me");
+  release();
+  await answered;
+  await page.waitForLoadState("networkidle");
+  expect(JSON.parse((await stored(page))!).jm).toBe(newer);
+  // And it still brings the choir back once the cookie is lost.
+  await page.unroute("**/api/me");
+  await context.clearCookies();
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/c\/jm$/);
 });
