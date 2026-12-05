@@ -389,7 +389,8 @@ let lockScreen: LockScreen | null = null;
  * lock screen's buttons change what the new one starts with.
  */
 let handoff: { t: number; resume: boolean } | null = null;
-const wantsPlaying = () => (mixer ? mixer.playing : handoff?.resume ?? false);
+/** Whether the singer wants the song playing: a drag or swipe pauses it only for the moment. */
+const wantsPlaying = () => (drag?.moved ? drag.resume : mixer ? mixer.playing : handoff?.resume ?? false);
 /** The song's name and makers; the singing voice's credit too while it sings (AGENTS.md). */
 function showSongOnLockScreen() {
   const s = song.value;
@@ -656,8 +657,8 @@ function pinchTo(from: number, scale: number): number {
   return pinchZoom(from, scale, ZOOMS[0]!, ZOOMS[ZOOMS.length - 1]!);
 }
 let pinchSettle: number | undefined;
-/** Shows the size while a trackpad pinch goes on, and keeps it once the pinch stops. */
-function trackpadZoom(next: number) {
+/** Shows the size while a Ctrl+wheel pinch goes on, and keeps it once the wheel stops (it has no end event). */
+function wheelZoom(next: number) {
   applyZoom(next, false);
   pinching.value = true;
   window.clearTimeout(pinchSettle);
@@ -682,7 +683,7 @@ function onWheel(event: WheelEvent) {
     // Kept within the sizes, so a pinch back from the limit acts at once.
     pinchWheel.scale = Math.min(ZOOMS[ZOOMS.length - 1]! / pinchWheel.zoom,
       Math.max(ZOOMS[0]! / pinchWheel.zoom, pinchWheel.scale * wheelScale(event.deltaY, event.deltaMode)));
-    trackpadZoom(pinchTo(pinchWheel.zoom, pinchWheel.scale));
+    wheelZoom(pinchTo(pinchWheel.zoom, pinchWheel.scale));
     return;
   }
   if (!singleLine.value || !mixer || !curve) return;
@@ -714,13 +715,17 @@ function onGestureStart(event: Event) {
   event.preventDefault();
   gesture = pinch ? null : { zoom: zoom.value };
 }
+// Safari says when its pinch ends, so it needs no timer: the page lines re-wrap and the
+// badge goes only at gestureend, however long the fingers rest.
 function onGestureChange(event: Event) {
   event.preventDefault();
   if (!gesture || pinch) return;
-  trackpadZoom(pinchTo(gesture.zoom, (event as Event & { scale: number }).scale));
+  applyZoom(pinchTo(gesture.zoom, (event as Event & { scale: number }).scale), false);
+  pinching.value = true;
 }
 function onGestureEnd(event: Event) {
   event.preventDefault();
+  if (gesture && pinching.value) endPinch();
   gesture = null;
 }
 
@@ -943,6 +948,8 @@ function spacePlays(el: Element): boolean {
 function onKey(event: KeyboardEvent) {
   if (event.code !== "Space" && event.key !== " ") return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
+  // With a panel open Space is the panel's, wherever the focus was left.
+  if (sheetOpen.value || askPart.value || flagging.value) return;
   if (event.target instanceof Element && !spacePlays(event.target)) return;
   event.preventDefault();
   if (event.type === "keydown" && !event.repeat) void togglePlay();
@@ -952,6 +959,21 @@ async function togglePlay() {
   if (!mixer) {
     if (handoff) playing.value = handoff.resume = !handoff.resume;
     return;
+  }
+  // During a drag or swipe the sound only waits: a press decides what happens after it.
+  if (drag?.moved) {
+    const play = !drag.resume;
+    if (drag.pointer !== WHEEL) {
+      // The drag goes on; letting go plays or not as asked now.
+      drag.resume = play;
+      playing.value = play;
+      return;
+    }
+    // A swipe has no end of its own: it lands now, then plays from there or stays paused.
+    window.clearTimeout(wheelEnd);
+    seek(drag.t);
+    drag = null;
+    if (!play) { playing.value = false; return; }
   }
   if (mixer.playing) mixer.pause();
   else {
@@ -1001,6 +1023,8 @@ let flagThanksTimer: number | undefined;
 
 function startFlag() {
   sheetOpen.value = false;
+  // A drag or swipe still under way lands paused too.
+  if (drag?.moved) drag.resume = false;
   if (mixer?.playing) {
     mixer.pause();
     playing.value = false;

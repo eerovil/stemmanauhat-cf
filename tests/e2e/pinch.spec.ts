@@ -104,4 +104,56 @@ test.describe("pinch zoom (#151)", () => {
     await expect(page.getByRole("group", { name: "Nuotin koko" })).not.toHaveText(size);
     await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
   });
+
+  test("Safari's pinch lasts until its gestureend; Space waits for panels and lands a swipe paused", async ({ page }) => {
+    await page.goto("/c/public/esittely");
+    await expect(page.getByTestId("score").locator("svg").first()).toBeVisible();
+    // The part picker asks first: Space there is not "play", wherever the focus is.
+    const picker = page.getByRole("dialog", { name: "Valitse oma stemma" });
+    if (await picker.count()) {
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press("Space");
+      await page.waitForTimeout(300);
+      await expect(page.getByRole("button", { name: "Tauko" })).toHaveCount(0);
+      await picker.getByRole("button", { name: "Tenori", exact: true }).click();
+    }
+
+    // Safari on a Mac sends gesture events, with the end said out loud: in the "Oma" page view
+    // the pinch rests past the re-wrap (400 ms) and still holds until gestureend.
+    await page.getByRole("button", { name: "Säädöt" }).click();
+    await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+    await page.getByRole("button", { name: "Sulje säädöt" }).click();
+    const gesture = (type: string, scale: number) =>
+      page.getByTestId("score-scroll").evaluate((el, [type, scale]) => {
+        el.dispatchEvent(Object.assign(new Event(type as string, { bubbles: true, cancelable: true }), { scale }));
+      }, [type, scale] as const);
+    await gesture("gesturestart", 1);
+    await gesture("gesturechange", 1.2);
+    await page.waitForTimeout(700);
+    await expect(page.locator(".pinch-size")).toBeVisible();
+    await gesture("gesturechange", 1.3);
+    await gesture("gestureend", 1.3);
+    await expect(page.locator(".pinch-size")).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem("stemmanauhat:zoom"))).toBe("1.3");
+
+    // Playing, a swipe pauses only for the moment; Space during it means "stop", and it stays stopped.
+    const box = (await page.getByTestId("score-scroll").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+    for (let i = 0; i < 3; i++) await page.mouse.wheel(80, 0);
+    await page.keyboard.press("Space");
+    await page.waitForTimeout(400);
+    await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+    const at = await page.getByTestId("time").innerText();
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId("time")).toHaveText(at);
+
+    // With Säädöt open, Space is the sheet's even with the focus left on the page.
+    await page.getByRole("button", { name: "Säädöt" }).click();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("Space");
+    await page.waitForTimeout(300);
+    await expect(page.getByRole("button", { name: "Tauko" })).toHaveCount(0);
+  });
 });
