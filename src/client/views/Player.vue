@@ -154,20 +154,26 @@ const loopStarts = ref(0);
 const loopLayer = ref<HTMLElement | null>(null);
 /** The score's layout (`Score.version`), so the shaded bars follow a new one. */
 const layoutVersion = ref(-1);
-interface HandleDrag { which: Handle; pointer: number; start: Loop; grab: number; x: number; y: number }
+/**
+ * A handle being dragged. `draft` is the loop it shows; the playing loop (`loop`, `loopSpan`)
+ * stays as it was until the handle is let go, so the music never jumps mid-drag.
+ */
+interface HandleDrag { which: Handle; pointer: number; start: Loop; grab: number; x: number; y: number; draft: Loop }
 const handleDrag = ref<HandleDrag | null>(null);
+/** The loop the score and the dock show: the dragged one while a handle is held. */
+const shownLoop = computed(() => handleDrag.value?.draft ?? loop.value);
 /** In the one-line view, how far a handle held at the edge has scrolled the line past the music, in px. */
 let peek = 0;
 let peekFrame = 0;
 const loopBoxes = computed(() => {
   void layoutVersion.value;
-  const l = loop.value;
+  const l = shownLoop.value;
   if (!loopOn.value || !l || !score) return [];
   const bars = measuresOf(passes.value, l);
   return score.barBoxes().filter((b) => bars.has(b.measure));
 });
 const handles = computed(() => {
-  const l = loop.value;
+  const l = shownLoop.value;
   const first = l && passes.value[l.from];
   const last = l && passes.value[l.to];
   return first && last ? handleSpots(loopBoxes.value, first.measure, last.measure, singleLine.value) : null;
@@ -194,7 +200,7 @@ function onHandleDown(which: Handle, event: PointerEvent) {
   if (!l || handleDrag.value) return;
   (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
   const grab = which === "mid" ? passAtPoint(event.clientX, event.clientY, Math.round((l.from + l.to) / 2)) ?? l.from : 0;
-  handleDrag.value = { which, pointer: event.pointerId, start: { ...l }, grab, x: event.clientX, y: event.clientY };
+  handleDrag.value = { which, pointer: event.pointerId, start: { ...l }, grab, x: event.clientX, y: event.clientY, draft: { ...l } };
   peek = 0;
 }
 
@@ -212,12 +218,12 @@ function followHandle() {
   const h = handleDrag.value;
   const l = loop.value;
   if (!h || !l) return;
-  const near = h.which === "mid" ? h.grab + (l.from - h.start.from) : l[h.which];
+  const near = h.which === "mid" ? h.grab + (h.draft.from - h.start.from) : h.draft[h.which];
   const at = passAtPoint(h.x, h.y, near);
   if (at === null) return;
   // An end's handle keeps the other end as it is now (a stepper may have moved it meanwhile).
   const next = dragTo(h.which, h.which === "mid" ? h.start : l, at, h.grab, passes.value.length);
-  if (next.from !== l.from || next.to !== l.to) saveLoop(next);
+  if (next.from !== h.draft.from || next.to !== h.draft.to) h.draft = next;
 }
 
 function onHandleUp(event: PointerEvent) {
@@ -226,6 +232,9 @@ function onHandleUp(event: PointerEvent) {
   event.stopPropagation();
   handleDrag.value = null;
   peek = 0;
+  // Only now does the music take the new loop.
+  const l = loop.value;
+  if (l && (h.draft.from !== l.from || h.draft.to !== l.to)) saveLoop(h.draft);
   intoLoop();
 }
 
@@ -906,7 +915,7 @@ function passLabel(index: number): string {
 
 /** The loop's bars as the dock shows them: "5–8". */
 const loopBars = computed(() => {
-  const l = loop.value;
+  const l = shownLoop.value;
   const a = l && passes.value[l.from];
   const b = l && passes.value[l.to];
   return a && b ? (l.from === l.to ? `${a.measure + 1}` : `${a.measure + 1}–${b.measure + 1}`) : "";

@@ -102,6 +102,38 @@ test("a singer drags the loop's three handles in the page view (#152)", async ({
   expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
 });
 
+test("while the music plays, a held handle changes nothing the music does until let go (#152)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const bars = await loopFirstTwoBars(page);
+  const tag = page.getByTestId("loop-tag");
+  const cursor = page.getByTestId("cursor");
+  const dock = page.locator(".dock");
+  await dragHandle(page, "to", bars[2]!);
+  await expect(tag).toHaveText("1–3");
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(cursor).toHaveAttribute("data-measure", "1", { timeout: 5000 });
+  const starts = await dock.getAttribute("data-loop-starts");
+  // Hold the end's handle on bar 1, behind the music: the score shows the new loop…
+  const from = await centre(page.getByTestId("loop-handle-to"));
+  const o = await origin(page);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(o.x + bars[0]!.x, o.y + bars[0]!.y, { steps: 8 });
+  await expect(tag).toHaveText("1");
+  await expect(page.getByTestId("loop-area")).toHaveCount(1);
+  // …but the music plays on to bar 3 as the old loop says, never starting over.
+  await expect(cursor).toHaveAttribute("data-measure", "2", { timeout: 5000 });
+  expect(await dock.getAttribute("data-loop-starts")).toBe(starts);
+  // Let go: now the music takes the new loop.
+  await page.mouse.up();
+  await expect(cursor).toHaveAttribute("data-measure", "0");
+  await expect(tag).toHaveText("1");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await expect(page.getByTestId("loop-to")).toHaveText("Tahti 1");
+});
+
 test.describe("Firefox on Android (moving picture pieces)", () => {
   test.use({ userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0" });
   test("the loop's area moves with the pieces, and its handles drag there too", async ({ page }) => {
