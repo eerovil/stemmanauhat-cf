@@ -15,8 +15,8 @@ export function isIOS(nav: Navigator = navigator): boolean {
   return /iP(hone|ad|od)/.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && nav.maxTouchPoints > 1);
 }
 
-/** Text fields keep their own double tap (selecting a word). */
-function typesText(el: Element): boolean {
+/** Text fields keep their own double tap (selecting a word), and their own Space. */
+export function typesText(el: Element): boolean {
   if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
   if (el instanceof HTMLInputElement) return !["button", "submit", "reset", "checkbox", "radio", "range"].includes(el.type);
   return el instanceof HTMLElement && el.isContentEditable;

@@ -19,6 +19,8 @@ import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAtX, type ScrollCu
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { checkWait, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
+import { typesText } from "../no-zoom";
+import { pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
 import RefusedView from "./Refused.vue";
 
 const props = defineProps<{ choir: string; slug: string }>();
@@ -234,6 +236,8 @@ onMounted(async () => {
     laidOutWidth = window.innerWidth;
     windowHeight = window.innerHeight;
     window.addEventListener("resize", onResize);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKey);
     frame = requestAnimationFrame(tick);
   } catch (error) {
     failure.value = String(error);
@@ -353,6 +357,8 @@ onBeforeUnmount(() => {
   cancelLoopWake?.();
   dockObserver.disconnect();
   window.removeEventListener("resize", onResize);
+  window.removeEventListener("keydown", onKey);
+  window.removeEventListener("keyup", onKey);
   mixer?.destroy();
   pieces?.destroy();
   lockScreen?.destroy();
@@ -588,15 +594,131 @@ function verticalOffset(clientHeight: number): number {
   return Math.min(room, Math.max(0, (span.top + span.bottom) / 2 - boxHeight / 2));
 }
 
+/** Sets the note size, from the −/+ buttons or a pinch. */
+function applyZoom(next: number, settle = true) {
+  if (Math.abs(next - zoom.value) < 1e-3) return;
+  zoom.value = next;
+  score?.setZoom(next);
+  lastTop = -1;
+  if (settle) {
+    remembered.setZoom(next);
+    noteSetting("zoom", () => settingValue(zoom.value), true);
+  }
+}
+
+/**
+ * Pinch zoom (#151): two fingers on the score change the note size, following the
+ * fingers smoothly; never the page's own zoom (#92). The −/+ buttons still step
+ * through ZOOMS from wherever a pinch left the size.
+ */
+const pinching = ref(false);
+let pinch: { distance: number; zoom: number } | null = null;
+function fingerGap(event: TouchEvent): number {
+  const [a, b] = [event.touches[0]!, event.touches[1]!];
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+}
+function onTouchStart(event: TouchEvent) {
+  if (event.touches.length !== 2) return;
+  // A drag the first finger began gives way to the pinch.
+  if (drag) {
+    if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
+    drag = null;
+  }
+  pinch = { distance: Math.max(fingerGap(event), 1), zoom: zoom.value };
+  pinching.value = true;
+}
+function onTouchMove(event: TouchEvent) {
+  if (!pinch || event.touches.length !== 2) return;
+  if (event.cancelable) event.preventDefault();
+  applyZoom(pinchTo(pinch.zoom, fingerGap(event) / pinch.distance), false);
+}
+function onTouchEnd(event: TouchEvent) {
+  if (!pinch || event.touches.length >= 2) return;
+  pinch = null;
+  pinching.value = false;
+  remembered.setZoom(zoom.value);
+  noteSetting("zoom", () => settingValue(zoom.value), true);
+  dragJustEnded = true;
+  window.setTimeout(() => { dragJustEnded = false; }, 0);
+}
+
+/** A pinch's size within the −/+ range. */
+function pinchTo(from: number, scale: number): number {
+  return pinchZoom(from, scale, ZOOMS[0]!, ZOOMS[ZOOMS.length - 1]!);
+}
+let pinchSettle: number | undefined;
+/** Shows the size while a trackpad pinch goes on, and keeps it once the pinch stops. */
+function trackpadZoom(next: number) {
+  applyZoom(next, false);
+  pinching.value = true;
+  window.clearTimeout(pinchSettle);
+  pinchSettle = window.setTimeout(() => {
+    pinching.value = false;
+    remembered.setZoom(zoom.value);
+    noteSetting("zoom", () => settingValue(zoom.value), true);
+  }, 300);
+}
+
+/**
+ * A Mac trackpad (#151). A pinch comes as a wheel with Ctrl held (Chrome,
+ * Firefox, Edge) or as Safari's gesture events; either changes the note size, never the
+ * page's zoom. In the one-line view a two-finger swipe moves through the song as a drag does.
+ */
+let pinchWheel = { zoom: 1, scale: 1 };
+let gesture: { zoom: number } | null = null;
+/** The swipe so far, in pixels, while the wheel moves through the song. */
+let swiped = 0;
+let wheelEnd: number | undefined;
+function onWheel(event: WheelEvent) {
+  if (event.ctrlKey) {
+    event.preventDefault();
+    if (gesture) return;
+    if (!pinching.value) pinchWheel = { zoom: zoom.value, scale: 1 };
+    pinchWheel.scale *= wheelScale(event.deltaY, event.deltaMode);
+    trackpadZoom(pinchTo(pinchWheel.zoom, pinchWheel.scale));
+    return;
+  }
+  if (!singleLine.value || !mixer || !curve) return;
+  if (drag && drag.pointer !== WHEEL) return;
+  // Sideways is the swipe; a plain mouse wheel's up-down moves the same way.
+  const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+  event.preventDefault();
+  if (!drag) {
+    const t = mixer.time();
+    drag = { pointer: WHEEL, startX: 0, startT: t, t, moved: true, resume: mixer.playing };
+    swiped = 0;
+    // The sound waits while the song moves under the fingers, as for a drag.
+    if (drag.resume) mixer.pause();
+  }
+  swiped += wheelPixels(raw, event.deltaMode);
+  drag.t = Math.min(duration.value, timeAtX(curve, curveAt(curve, drag.startT) + swiped, drag.startT));
+  window.clearTimeout(wheelEnd);
+  wheelEnd = window.setTimeout(() => {
+    if (!drag || drag.pointer !== WHEEL) return;
+    seek(drag.t);
+    if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
+    drag = null;
+  }, 250);
+}
+/** Safari's own pinch (a Mac trackpad); an iPhone's pinch is already the touches'. */
+function onGestureStart(event: Event) {
+  event.preventDefault();
+  gesture = pinch ? null : { zoom: zoom.value };
+}
+function onGestureChange(event: Event) {
+  event.preventDefault();
+  if (!gesture || pinch) return;
+  trackpadZoom(pinchTo(gesture.zoom, (event as Event & { scale: number }).scale));
+}
+function onGestureEnd(event: Event) {
+  event.preventDefault();
+  gesture = null;
+}
+
 function changeZoom(step: number) {
   const i = ZOOMS.findIndex((z) => z >= zoom.value - 1e-6);
   const next = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, (i < 0 ? ZOOMS.length - 1 : i) + step))]!;
-  if (next === zoom.value) return;
-  zoom.value = next;
-  remembered.setZoom(next);
-  noteSetting("zoom", () => settingValue(zoom.value), true);
-  score?.setZoom(next);
-  lastTop = -1;
+  applyZoom(next);
 }
 
 /** Saved bar widths for the one-line view (#137), by which parts are drawn. */
@@ -801,6 +923,18 @@ const loopBars = computed(() => {
   return a && b ? (l.from === l.to ? `${a.measure + 1}` : `${a.measure + 1}–${b.measure + 1}`) : "";
 });
 
+/**
+ * Space plays and pauses on a computer (#151), wherever the focus is, except in a
+ * text field. The keyup is cancelled too, or a button last clicked would also be pressed.
+ */
+function onKey(event: KeyboardEvent) {
+  if (event.code !== "Space" && event.key !== " ") return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target instanceof Element && typesText(event.target)) return;
+  event.preventDefault();
+  if (event.type === "keydown" && !event.repeat) void togglePlay();
+}
+
 async function togglePlay() {
   if (!mixer) {
     if (handoff) playing.value = handoff.resume = !handoff.resume;
@@ -951,15 +1085,18 @@ interface Drag { pointer: number; startX: number; startT: number; t: number; mov
 let drag: Drag | null = null;
 let dragJustEnded = false;
 const DRAG_THRESHOLD = 8;
+/** The pointer id a wheel's swipe goes under: no real pointer has it. */
+const WHEEL = -1;
 
 function onPointerDown(event: PointerEvent) {
+  if (pinch || !event.isPrimary || drag) return;
   if (!singleLine.value || !mixer || !curve) return;
   const t = mixer.time();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
 }
 
 function onPointerMove(event: PointerEvent) {
-  if (!drag || event.pointerId !== drag.pointer || !curve || !mixer) return;
+  if (pinch || !drag || event.pointerId !== drag.pointer || !curve || !mixer) return;
   const dx = event.clientX - drag.startX;
   if (!drag.moved && Math.abs(dx) < DRAG_THRESHOLD) return;
   if (!drag.moved) {
@@ -998,9 +1135,12 @@ function onPointerUp(event: PointerEvent) {
     </p>
 
     <template v-else-if="song">
+      <div v-if="pinching" class="pinch-size" aria-hidden="true">{{ Math.round(zoom * 100) }} %</div>
       <div ref="scrollBox" class="score-scroll" :class="{ 'single-line': singleLine }" data-testid="score-scroll"
         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
-        @pointercancel="onPointerUp">
+        @pointercancel="onPointerUp" @touchstart.passive="onTouchStart" @touchmove="onTouchMove"
+        @touchend="onTouchEnd" @touchcancel="onTouchEnd" @wheel="onWheel" @gesturestart="onGestureStart"
+        @gesturechange="onGestureChange" @gestureend="onGestureEnd">
         <div class="score-wrap">
           <div ref="scoreBox" class="score" data-testid="score" @click="onScoreClick"></div>
           <div ref="cursor" class="cursor" data-testid="cursor" aria-hidden="true"></div>
