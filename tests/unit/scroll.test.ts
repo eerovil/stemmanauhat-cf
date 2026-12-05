@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCurve, curveAt, SmoothClock, timeAtX } from "../../src/client/player/scroll";
+import { buildCurve, curveAt, SmoothClock, timeAfter } from "../../src/client/player/scroll";
 
 describe("scroll curve", () => {
   it("keeps a steady scroll steady", () => {
@@ -38,19 +38,36 @@ describe("SmoothClock", () => {
   });
 });
 
-describe("timeAtX", () => {
-  it("finds the time a position is shown, both ways", () => {
+describe("timeAfter", () => {
+  it("moves by the distance dragged, both ways, and stops at the ends", () => {
     const c = buildCurve(10, (t) => t * 100, 300);
-    expect(timeAtX(c, 700, 5)).toBeCloseTo(7, 2);
-    expect(timeAtX(c, 250, 5)).toBeCloseTo(2.5, 2);
-    expect(timeAtX(c, 5000, 5)).toBeCloseTo(10, 2);
-    expect(timeAtX(c, -50, 5)).toBe(0);
+    expect(timeAfter(c, 5, 200)).toBeCloseTo(7, 2);
+    expect(timeAfter(c, 5, -250)).toBeCloseTo(2.5, 2);
+    expect(timeAfter(c, 5, 5000)).toBeCloseTo(10, 2);
+    expect(timeAfter(c, 5, -5000)).toBe(0);
+    expect(timeAfter(c, 5, 0)).toBeCloseTo(5, 2);
   });
-  it("stays in the pass being played when a repeat comes back over the same place", () => {
+  it("goes on through a repeat sign into the next pass, and back over it (#157)", () => {
+    // Bars played twice: the notes run 0..500 px over 5 s, jump back, and run again.
+    const xs = Array.from({ length: 201 }, (_, i) => (i < 100 ? i * 5 : (i - 100) * 5));
+    const c = { step: 0.05, xs };
+    // From 3 s, 400 px on is past the repeat: 2 s left of the first pass, then 2 s into the
+    // second (one 50 ms sample at the jump moves no distance, so within a sample).
+    expect(timeAfter(c, 3, 400)).toBeCloseTo(7.05, 1);
+    // From the second pass, back over the repeat into the first.
+    expect(timeAfter(c, 7, -400)).toBeCloseTo(2.95, 1);
+    // A short drag stays in the pass being played.
+    expect(timeAfter(c, 7, 100)).toBeCloseTo(8, 1);
+    expect(timeAfter(c, 2, 100)).toBeCloseTo(3, 1);
+  });
+  it("crosses the repeat on a built curve too, where the scroll eases into the jump", () => {
     const c = buildCurve(10, (t) => (t < 5 ? t * 100 : (t - 5) * 100), 200);
-    // The second pass (after 5 s) shows the same positions again.
-    expect(timeAtX(c, 300, 7)).toBeCloseTo(8, 1);
-    expect(timeAtX(c, 300, 2)).toBeCloseTo(3, 1);
+    const on = timeAfter(c, 3, 400);
+    expect(on).toBeGreaterThan(6);
+    expect(on).toBeLessThan(9);
+    const back = timeAfter(c, 7, -400);
+    expect(back).toBeGreaterThan(1);
+    expect(back).toBeLessThan(4);
   });
 });
 
