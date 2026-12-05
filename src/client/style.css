@@ -127,6 +127,7 @@ footer { margin-top: 1.5rem; }
 /* Firefox on Android: the line as moving picture pieces, the marker and lit notes in a small
    moving layer over them (player/slide.ts). */
 .score-pieces { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.score-pieces .shifter { position: absolute; left: 0; top: 0; width: 0; height: 0; }
 .score-pieces canvas { position: absolute; left: 0; top: 0; }
 .movers { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
 .movers .lit-note { position: absolute; overflow: visible; }
@@ -300,3 +301,27 @@ footer { margin-top: 1.5rem; }
   pointer-events: none; }
 .dock .loop-tag { display: inline-flex; align-items: center; gap: 3px; padding: 0 7px; vertical-align: middle;
   border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }
+
+/* ---------- Player: the practice loop on the score (#152) ---------- */
+/* Orange, so it stands apart from the blue cursor. The layer sits where the cursor does. */
+.loop-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none;
+  z-index: 0; }
+.loop-area { position: absolute; left: 0; top: 0; background: rgba(230, 140, 20, 0.16);
+  border-top: 3px solid rgba(230, 140, 20, 0.75); border-bottom: 3px solid rgba(230, 140, 20, 0.75); box-sizing: border-box; }
+.loop-handle { position: absolute; left: -22px; top: 0; width: 44px; touch-action: none; cursor: ew-resize;
+  pointer-events: auto; display: flex; align-items: center; justify-content: center; z-index: 3;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.loop-handle::before { content: ""; position: absolute; left: 20px; top: 0; bottom: 0; width: 4px;
+  background: rgb(230, 140, 20); border-radius: 2px; }
+.loop-handle .grip { position: relative; width: 22px; height: 34px; border-radius: 11px; background: rgb(230, 140, 20);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+.loop-handle .grip::after { content: ""; position: absolute; left: 7px; right: 7px; top: 11px; bottom: 11px;
+  border-left: 2px solid #fff; border-right: 2px solid #fff; }
+.loop-handle.active .grip { transform: scale(1.2); }
+/* The middle one moves the whole loop: a round grip on the area's bottom edge, over the others. */
+.loop-handle.mid { z-index: 4; cursor: grab; }
+.loop-handle.mid::before { display: none; }
+.loop-handle.mid .grip { width: 34px; height: 34px; border-radius: 17px; }
+.loop-handle.mid .grip::after { display: none; }
+.loop-handle.mid .arrows { position: absolute; color: #fff; font-weight: 700; font-size: 16px; letter-spacing: 2px;
+  pointer-events: none; }
