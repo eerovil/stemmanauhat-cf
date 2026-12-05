@@ -23,3 +23,13 @@ export function pinchZoom(from: number, scale: number, lo: number, hi: number): 
   const clamped = Math.min(hi, Math.max(lo, from * scale));
   return Math.round(clamped * 100) / 100;
 }
+
+/**
+ * The −/+ buttons' next size from `zoom`, which a pinch may have left between two
+ * of `sizes`: "+" goes to the next size above it, "−" to the next below.
+ */
+export function nextZoom(sizes: readonly number[], zoom: number, step: 1 | -1 | number): number {
+  const eps = 1e-6;
+  if (step > 0) return sizes.find((z) => z > zoom + eps) ?? sizes[sizes.length - 1]!;
+  return [...sizes].reverse().find((z) => z < zoom - eps) ?? sizes[0]!;
+}

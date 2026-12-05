@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pinchZoom, wheelPixels, wheelScale } from "../../src/client/player/pinch";
+import { nextZoom, pinchZoom, wheelPixels, wheelScale } from "../../src/client/player/pinch";
 
 describe("pinch zoom (#151)", () => {
   it("follows the fingers from where the pinch started", () => {
@@ -27,5 +27,16 @@ describe("pinch zoom (#151)", () => {
     expect(wheelPixels(3, 1)).toBe(48);
     expect(wheelPixels(3, 0)).toBe(3);
     expect(wheelScale(1, 1)).toBeCloseTo(wheelScale(16, 0));
+  });
+
+  it("steps the −/+ buttons to the next size from wherever a pinch left it", () => {
+    const sizes = [0.5, 0.6, 0.7, 1, 1.15, 1.3, 1.5, 2];
+    expect(nextZoom(sizes, 1.23, 1)).toBe(1.3);
+    expect(nextZoom(sizes, 1.23, -1)).toBe(1.15);
+    expect(nextZoom(sizes, 0.55, 1)).toBe(0.6);
+    expect(nextZoom(sizes, 1, 1)).toBe(1.15);
+    expect(nextZoom(sizes, 1, -1)).toBe(0.7);
+    expect(nextZoom(sizes, 2, 1)).toBe(2);
+    expect(nextZoom(sizes, 0.5, -1)).toBe(0.5);
   });
 });

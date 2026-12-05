@@ -96,5 +96,12 @@ test.describe("pinch zoom (#151)", () => {
     await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
     // Säädöt stayed shut: Space did not press the button last clicked.
     await expect(page.getByRole("button", { name: "Sulje säädöt" })).toHaveCount(0);
+    // In the open Säädöt sheet, Space is its buttons' own: it presses "+", it does not play.
+    await page.getByRole("button", { name: "Säädöt" }).click();
+    await page.getByRole("button", { name: "Suurenna nuottia" }).focus();
+    const size = await page.getByRole("group", { name: "Nuotin koko" }).innerText();
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("group", { name: "Nuotin koko" })).not.toHaveText(size);
+    await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
   });
 });

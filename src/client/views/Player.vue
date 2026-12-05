@@ -20,7 +20,7 @@ import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeO
 import { checkWait, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import { typesText } from "../no-zoom";
-import { pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
+import { nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
 import RefusedView from "./Refused.vue";
 
 const props = defineProps<{ choir: string; slug: string }>();
@@ -149,6 +149,9 @@ const loopStarts = ref(0);
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 onMounted(async () => {
+  // Added before anything is awaited, so leaving during the load removes them too.
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("keyup", onKey);
   me.value = await getJson<Me>("/api/me");
   try {
     song.value = await getJson<Song>(`/api/songs/${encodeURIComponent(props.choir)}/${encodeURIComponent(props.slug)}`);
@@ -236,8 +239,6 @@ onMounted(async () => {
     laidOutWidth = window.innerWidth;
     windowHeight = window.innerHeight;
     window.addEventListener("resize", onResize);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("keyup", onKey);
     frame = requestAnimationFrame(tick);
   } catch (error) {
     failure.value = String(error);
@@ -359,6 +360,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", onResize);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("keyup", onKey);
+  window.clearTimeout(wheelEnd);
+  window.clearTimeout(pinchSettle);
   mixer?.destroy();
   pieces?.destroy();
   lockScreen?.destroy();
@@ -676,7 +679,9 @@ function onWheel(event: WheelEvent) {
     event.preventDefault();
     if (gesture) return;
     if (!pinching.value) pinchWheel = { zoom: zoom.value, scale: 1 };
-    pinchWheel.scale *= wheelScale(event.deltaY, event.deltaMode);
+    // Kept within the sizes, so a pinch back from the limit acts at once.
+    pinchWheel.scale = Math.min(ZOOMS[ZOOMS.length - 1]! / pinchWheel.zoom,
+      Math.max(ZOOMS[0]! / pinchWheel.zoom, pinchWheel.scale * wheelScale(event.deltaY, event.deltaMode)));
     trackpadZoom(pinchTo(pinchWheel.zoom, pinchWheel.scale));
     return;
   }
@@ -684,6 +689,8 @@ function onWheel(event: WheelEvent) {
   if (drag && drag.pointer !== WHEEL) return;
   // Sideways is the swipe; a plain mouse wheel's up-down moves the same way.
   const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+  // A Mac sends empty wheel events as a gesture ends: they must not pause the sound.
+  if (raw === 0) return;
   event.preventDefault();
   if (!drag) {
     const t = mixer.time();
@@ -718,9 +725,7 @@ function onGestureEnd(event: Event) {
 }
 
 function changeZoom(step: number) {
-  const i = ZOOMS.findIndex((z) => z >= zoom.value - 1e-6);
-  const next = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, (i < 0 ? ZOOMS.length - 1 : i) + step))]!;
-  applyZoom(next);
+  applyZoom(nextZoom(ZOOMS, zoom.value, step));
 }
 
 /** Saved bar widths for the one-line view (#137), by which parts are drawn. */
@@ -926,13 +931,19 @@ const loopBars = computed(() => {
 });
 
 /**
- * Space plays and pauses on a computer (#151), wherever the focus is, except in a
- * text field. The keyup is cancelled too, or a button last clicked would also be pressed.
+ * Space plays and pauses on a computer (#151). The keyup is cancelled too, or a button
+ * last clicked would also be pressed. Text fields, ticks, sliders and the open
+ * Säädöt sheet or a dialog keep their own Space, so it still ticks a box or presses "Lähetä".
  */
+function spacePlays(el: Element): boolean {
+  if (typesText(el)) return false;
+  if (el instanceof HTMLInputElement || el.closest("summary")) return false;
+  return !el.closest('.sheet, [role="dialog"]');
+}
 function onKey(event: KeyboardEvent) {
   if (event.code !== "Space" && event.key !== " ") return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  if (event.target instanceof Element && typesText(event.target)) return;
+  if (event.target instanceof Element && !spacePlays(event.target)) return;
   event.preventDefault();
   if (event.type === "keydown" && !event.repeat) void togglePlay();
 }
@@ -1091,7 +1102,8 @@ const DRAG_THRESHOLD = 8;
 const WHEEL = -1;
 
 function onPointerDown(event: PointerEvent) {
-  if (pinch || !event.isPrimary || drag) return;
+  // A new press replaces a drag left by a press let go off the score, but not a wheel's swipe.
+  if (pinch || !event.isPrimary || drag?.pointer === WHEEL) return;
   if (!singleLine.value || !mixer || !curve) return;
   const t = mixer.time();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
