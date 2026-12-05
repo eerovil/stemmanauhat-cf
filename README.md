@@ -58,7 +58,8 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
   The size is a fixed staff height on the device, whatever the song or the view.
   Two fingers on the score pinch the size smoothly within the −/+ range (#151); a pinch never
   zooms the page on a phone (#92). On a computer, a trackpad pinch (Ctrl+wheel, or Safari's gestures) does the same,
-  a two-finger swipe moves through "Kaikki" as a drag does, and Space plays or pauses (not in a
+  a two-finger swipe moves the song forward or back in "Kaikki" without pausing it, like the
+  progress bar, and Space plays or pauses (not in a
   text field, Säädöt or a dialog, which keep their own Space). Ctrl+wheel off the score still zooms a
   computer's page, as browsers do.
   "Kaikki" evens out the bars, as the videos do, by laying the score out up to three times. A long

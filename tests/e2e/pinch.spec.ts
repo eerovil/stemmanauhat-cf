@@ -105,7 +105,7 @@ test.describe("pinch zoom (#151)", () => {
     await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
   });
 
-  test("Safari's pinch lasts until its gestureend; Space waits for panels and lands a swipe paused", async ({ page }) => {
+  test("Safari's pinch lasts until its gestureend; Space waits for panels; a swipe moves the playing song", async ({ page }) => {
     await page.goto("/c/public/esittely");
     await expect(page.getByTestId("score").locator("svg").first()).toBeVisible();
     // The part picker asks first: Space there is not "play", wherever the focus is.
@@ -136,52 +136,40 @@ test.describe("pinch zoom (#151)", () => {
     await expect(page.locator(".pinch-size")).toHaveCount(0);
     expect(await page.evaluate(() => localStorage.getItem("stemmanauhat:zoom"))).toBe("1.3");
 
-    // Playing, a swipe pauses only for the moment; Space during it means "stop", and it stays stopped.
+    // Playing, a swipe moves the song on as it plays, like the progress bar: it never pauses.
     // Swipes move through the song in the one-line view ("Kaikki") only.
     await page.getByRole("button", { name: "Säädöt" }).click();
     await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Kaikki" }).click();
     await page.getByRole("button", { name: "Sulje säädöt" }).click();
     await page.keyboard.press("Space");
     await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
-    await page.keyboard.press("Space");
-    await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
-    const start = await page.getByTestId("time").innerText();
-    await page.keyboard.press("Space");
-    await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
-    // The swipe and the Space go in one go, well inside the swipe's 250 ms settle time;
-    // between them the time shown has moved on and the button still says what was asked for.
+    await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1", { timeout: 10_000 });
+    const position = () => page.locator("input.progress").evaluate((input: HTMLInputElement) => Number(input.value));
+    const before = await position();
     const during = await page.getByTestId("score-scroll").evaluate(async (el) => {
-      const time = () => document.querySelector("[data-testid=time]")?.textContent;
-      const before = time();
-      el.dispatchEvent(new WheelEvent("wheel", { deltaX: 40, bubbles: true, cancelable: true }));
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const swiped = { moved: time() !== before, label: document.querySelector("button.play")?.getAttribute("aria-label") };
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
-      document.body.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, cancelable: true }));
-      return swiped;
+      for (let i = 0; i < 4; i++) {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaX: 15, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return document.querySelector("button.play")?.getAttribute("aria-label");
     });
-    expect(during).toEqual({ moved: true, label: "Tauko" });
-    await page.waitForTimeout(400);
+    expect(during).toBe("Tauko");
+    await page.waitForTimeout(300);
+    // It jumped ahead by more than the playing alone, and plays on with sound.
+    expect(await position()).toBeGreaterThan(before + 0.6);
+    await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1");
+    // Space right after the swipe pauses, and it stays paused.
+    await page.keyboard.press("Space");
     await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
     const at = await page.getByTestId("time").innerText();
-    expect(at).not.toBe(start);
     await page.waitForTimeout(600);
     await expect(page.getByTestId("time")).toHaveText(at);
-
-    // Mid-swipe the play button shows what was asked for, not the moment's silence,
-    // and pressing it does what it shows: playing, it says "Tauko" and stops the song.
-    await page.keyboard.press("Space");
-    await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
-    const shown = await page.getByTestId("score-scroll").evaluate(async (el) => {
-      el.dispatchEvent(new WheelEvent("wheel", { deltaX: -40, bubbles: true, cancelable: true }));
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const button = document.querySelector<HTMLButtonElement>("button.play")!;
-      const label = button.getAttribute("aria-label");
-      button.click();
-      return label;
-    });
-    expect(shown).toBe("Tauko");
-    await page.waitForTimeout(400);
+    // Paused, a swipe moves the place and stays paused.
+    const paused = await position();
+    await page.getByTestId("score-scroll").evaluate((el) =>
+      el.dispatchEvent(new WheelEvent("wheel", { deltaX: -40, bubbles: true, cancelable: true })));
+    await page.waitForTimeout(300);
+    expect(await position()).toBeLessThan(paused - 0.1);
     await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
 
     // With Säädöt open, Space is the sheet's even with the focus left on the page.

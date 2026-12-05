@@ -499,7 +499,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", onResize);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("keyup", onKey);
-  window.clearTimeout(wheelEnd);
+  if (swipe) window.clearTimeout(swipe.timer);
   window.clearTimeout(pinchSettle);
   mixer?.destroy();
   pieces?.destroy();
@@ -818,9 +818,12 @@ function wheelZoom(next: number) {
  */
 let pinchWheel = { zoom: 1, scale: 1 };
 let gesture: { zoom: number } | null = null;
-/** The swipe so far, in pixels, while the wheel moves through the song. */
-let swiped = 0;
-let wheelEnd: number | undefined;
+/**
+ * A wheel's swipe moves the song as it plays, like the progress bar: no pause. Where it has got
+ * to, and the timer that jumps there; a jump at most every SWIPE_SEEK_MS, so the sound keeps up.
+ */
+let swipe: { t: number; timer: number } | null = null;
+const SWIPE_SEEK_MS = 100;
 function onWheel(event: WheelEvent) {
   if (event.ctrlKey) {
     event.preventDefault();
@@ -832,30 +835,20 @@ function onWheel(event: WheelEvent) {
     wheelZoom(pinchTo(pinchWheel.zoom, pinchWheel.scale));
     return;
   }
-  if (!singleLine.value || !mixer || !curve) return;
-  if (drag && drag.pointer !== WHEEL) return;
+  if (!singleLine.value || !mixer || !curve || drag) return;
   // Sideways is the swipe; a plain mouse wheel's up-down moves the same way.
   const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-  // A Mac sends empty wheel events as a gesture ends: they must not pause the sound.
   if (raw === 0) return;
   event.preventDefault();
-  if (!drag) {
-    const t = mixer.time();
-    drag = { pointer: WHEEL, startX: 0, startT: t, t, moved: true, resume: mixer.playing };
-    swiped = 0;
-    // The sound waits while the song moves under the fingers, as for a drag.
-    if (drag.resume) mixer.pause();
-  }
-  swiped += wheelPixels(raw, event.deltaMode);
-  drag.t = Math.min(duration.value, timeAtX(curve, curveAt(curve, drag.startT) + swiped, drag.startT));
-  window.clearTimeout(wheelEnd);
-  wheelEnd = window.setTimeout(() => {
-    if (!drag || drag.pointer !== WHEEL) return;
-    seek(drag.t);
-    if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
-    drag = null;
-    scrubPlays.value = null;
-  }, 250);
+  const from = swipe?.t ?? mixer.time();
+  const t = Math.max(0, Math.min(duration.value, timeAtX(curve, curveAt(curve, from) + wheelPixels(raw, event.deltaMode), from)));
+  if (swipe) { swipe.t = t; return; }
+  seek(t);
+  swipe = { t, timer: window.setTimeout(() => {
+    const last = swipe!.t;
+    swipe = null;
+    if (last !== t) seek(last);
+  }, SWIPE_SEEK_MS) };
 }
 /** Safari's own pinch (a Mac trackpad); an iPhone's pinch is already the touches'. */
 function onGestureStart(event: Event) {
@@ -1107,21 +1100,11 @@ async function togglePlay() {
     if (handoff) playing.value = handoff.resume = !handoff.resume;
     return;
   }
-  // During a drag or swipe the sound only waits: a press decides what happens after it.
+  // During a drag the sound only waits: a press decides whether letting go plays.
   if (drag?.moved) {
-    const play = !drag.resume;
-    if (drag.pointer !== WHEEL) {
-      // The drag goes on; letting go plays or not as asked now.
-      drag.resume = play;
-      scrubPlays.value = play;
-      return;
-    }
-    // A swipe has no end of its own: it lands now, then plays from there or stays paused.
-    window.clearTimeout(wheelEnd);
-    seek(drag.t);
-    drag = null;
-    scrubPlays.value = null;
-    if (!play) { playing.value = false; return; }
+    drag.resume = !drag.resume;
+    scrubPlays.value = drag.resume;
+    return;
   }
   if (mixer.playing) mixer.pause();
   else {
@@ -1270,12 +1253,10 @@ interface Drag { pointer: number; startX: number; startT: number; t: number; mov
 let drag: Drag | null = null;
 let dragJustEnded = false;
 const DRAG_THRESHOLD = 8;
-/** The pointer id a wheel's swipe goes under: no real pointer has it. */
-const WHEEL = -1;
 
 function onPointerDown(event: PointerEvent) {
-  // A new press replaces a drag left by a press let go off the score, but not a wheel's swipe.
-  if (pinch || !event.isPrimary || drag?.pointer === WHEEL) return;
+  // A new press replaces a drag left by a press let go off the score.
+  if (pinch || !event.isPrimary) return;
   if (!singleLine.value || !mixer || !curve) return;
   const t = mixer.time();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
