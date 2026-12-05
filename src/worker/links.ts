@@ -1,4 +1,4 @@
-import { sign } from "./signing";
+import { readValue, sign, signValue } from "./signing";
 
 /**
  * The key in a choir's join link, `/?user=<choir>&passphrase=<key>`. It is
@@ -12,4 +12,31 @@ export async function linkKey(secret: string, choir: string, generation: number)
 
 export function joinUrl(origin: string, choir: string, key: string): string {
   return `${origin}/?${new URLSearchParams({ user: choir, passphrase: key })}`;
+}
+
+/**
+ * A copy of one choir's link access that the browser keeps in its own storage
+ * (#153), so access the session cookie lost can come back without the link:
+ * `/api/me` hands one out for each choir the session holds by link, and
+ * `/auth/restore` takes them back. It is only as good as the link itself: a new
+ * link generation ends it, as it ends the cookie's.
+ */
+export interface LinkKeep {
+  keep: "link";
+  choir: string;
+  generation: number;
+  /** Unix seconds; every visit hands out a fresh one. */
+  exp: number;
+}
+
+export async function linkKeep(secret: string, choir: string, generation: number, exp: number): Promise<string> {
+  return signValue(secret, { keep: "link", choir, generation, exp } satisfies LinkKeep);
+}
+
+export async function readLinkKeep(secret: string, token: unknown, now: number): Promise<LinkKeep | null> {
+  if (typeof token !== "string" || token.length > 400) return null;
+  const v = (await readValue(secret, token)) as Partial<LinkKeep> | null;
+  if (!v || typeof v !== "object" || v.keep !== "link" || typeof v.choir !== "string"
+    || typeof v.generation !== "number" || typeof v.exp !== "number" || v.exp <= now) return null;
+  return { keep: "link", choir: v.choir, generation: v.generation, exp: v.exp };
 }

@@ -4,7 +4,7 @@ import LanguageSwitch from "../components/LanguageSwitch.vue";
 import SiteCredit from "../components/SiteCredit.vue";
 import { byTitle, t } from "../i18n";
 import { computed, onMounted, ref } from "vue";
-import { getJson, hasSungParts, listCredits, type Me, type SongSummary } from "../api";
+import { getJson, hasSungParts, listCredits, loadMe, type Me, type SongSummary } from "../api";
 
 const me = ref<Me | null>(null);
 const openSongs = ref<SongSummary[]>([]);
@@ -13,7 +13,10 @@ const signedOut = computed(() => !!me.value && !me.value.email && !me.value.link
 const openChoir = computed(() => me.value?.choirs.find((c) => c.public) ?? null);
 
 onMounted(async () => {
-  me.value = await getJson<Me>("/api/me");
+  const loaded = await loadMe();
+  // Link access came back from the device's storage (#153): the Worker's home sends a one-choir singer on.
+  if (loaded.restored.length) { location.replace("/"); return; }
+  me.value = loaded.me;
   if (signedOut.value && openChoir.value) {
     const data = await getJson<{ songs: SongSummary[] }>(`/api/songs?choir=${encodeURIComponent(openChoir.value.id)}`);
     openSongs.value = data.songs.sort(byTitle);

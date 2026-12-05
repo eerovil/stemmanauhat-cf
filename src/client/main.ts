@@ -1,13 +1,16 @@
 import { createApp } from "vue";
 import App from "./App.vue";
-import { forgetSongLists } from "./api";
+import { forgetKeptLinks, forgetSongLists } from "./api";
 import { listenForInstall } from "./install";
 import { isIOS, preventZoom } from "./no-zoom";
 import "./style.css";
 
 // Signing out, or landing on sign-in, forgets the song lists this tab kept (#43).
 document.addEventListener("submit", (event) => {
-  if ((event.target as HTMLFormElement).action.endsWith("/auth/logout")) forgetSongLists();
+  if ((event.target as HTMLFormElement).action.endsWith("/auth/logout")) {
+    forgetSongLists();
+    forgetKeptLinks();
+  }
 });
 if (location.pathname.startsWith("/signin")) forgetSongLists();
 

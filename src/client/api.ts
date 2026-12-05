@@ -1,5 +1,6 @@
 import { lang, words } from "./i18n";
 import type { Voice } from "./player/part";
+import { track } from "./track";
 
 export interface Choir {
   id: string;
@@ -18,6 +19,8 @@ export interface Me {
   choirs: Choir[];
   /** Choirs this browser is in only by link, which a Google sign-in would join. */
   joinable: string[];
+  /** The device's own copy of each choir link this browser holds (#153), by choir. */
+  keep?: Record<string, string>;
 }
 
 export interface Part {
@@ -300,4 +303,75 @@ export function carriedSettings(): CarriedSettings {
 
 export function carrySettings(change: CarriedSettings): void {
   localStorage.setItem("stemmanauhat:settings", JSON.stringify({ ...carriedSettings(), ...change }));
+}
+
+/**
+ * Link access kept in the device's own storage as well as in the session
+ * cookie (#153): a browser that lost the cookie but kept its storage gets back
+ * into the choirs it came into by link, without the link.
+ */
+const KEEP_KEY = "stemmanauhat:link-keep";
+
+function keptLinks(): Record<string, string> {
+  try {
+    const value = JSON.parse(localStorage.getItem(KEEP_KEY) ?? "{}") as unknown;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter(([, t]) => typeof t === "string")) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function saveKept(kept: Record<string, string>): void {
+  try {
+    if (Object.keys(kept).length) localStorage.setItem(KEEP_KEY, JSON.stringify(kept));
+    else localStorage.removeItem(KEEP_KEY);
+  } catch { /* no storage: only the cookie keeps the link */ }
+}
+
+/** Signing out forgets the kept links too, or the next page would bring them back. */
+export function forgetKeptLinks(): void {
+  saveKept({});
+}
+
+export const hasKeptLinks = (): boolean => Object.keys(keptLinks()).length > 0;
+
+/**
+ * Hands the kept links the cookie no longer holds back to the Worker; returns
+ * the choirs that came back. A copy the Worker refuses (a new link since, a
+ * choir gone) is forgotten, so it is not sent again on every page.
+ */
+export async function restoreKeptLinks(linked: string[] = []): Promise<string[]> {
+  const kept = keptLinks();
+  const missing = Object.keys(kept).filter((choir) => !linked.includes(choir));
+  if (!missing.length) return [];
+  let restored: string[] = [];
+  try {
+    restored = (await postJson<{ restored: string[] }>("/auth/restore",
+      { keep: missing.map((choir) => kept[choir]) })).restored;
+  } catch {
+    return []; // Offline or refused: try again on the next page.
+  }
+  for (const choir of missing) if (!restored.includes(choir)) delete kept[choir];
+  saveKept(kept);
+  for (const choir of restored) track("link_restored", { choir });
+  return restored;
+}
+
+/**
+ * `/api/me`, keeping this browser's link access in its storage and bringing
+ * back any the cookie lost; `restored` names the choirs that came back.
+ */
+export async function loadMe(): Promise<{ me: Me; restored: string[] }> {
+  let me = await getJson<Me>("/api/me");
+  if (me.keep && !me.agent) saveKept({ ...keptLinks(), ...me.keep });
+  const restored = me.agent ? [] : await restoreKeptLinks(me.linked);
+  if (restored.length) me = await getJson<Me>("/api/me");
+  return { me, restored };
+}
+
+/** Only a path on this site, as the Worker's safeNext: never `//other.site` or a `\` trick. */
+export function safeNextPath(next: string): string {
+  if (!next.startsWith("/") || next.startsWith("//") || next.includes("\\") || /[\u0000-\u001f\u007f]/.test(next)) return "/";
+  return next;
 }

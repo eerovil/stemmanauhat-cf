@@ -5,12 +5,12 @@ import { EVENT_MAX_BYTES, parseEvent, POPULAR_DAYS, POPULAR_MIN_SECONDS, SETTING
 import { serveObject, safeSongPath } from "./files";
 import { AUTHORIZE_URL, TOKEN_URL, authorizeUrl, exchangeCode, normalizeEmail, readEmail } from "./google";
 import { layoutMap, parseLayout } from "./layouts";
-import { joinUrl, linkKey } from "./links";
+import { joinUrl, linkKeep, linkKey, readLinkKeep } from "./links";
 import { publicOrigin } from "./origin";
 import { isPdf, parseFlag, parseRequest, PDF_MAX_BYTES, pdfTitle, requestPdfKey } from "./requests";
 import { requestLang, serverMessage, type ServerLang } from "./messages";
 import { newPassphraseRecord, passphraseMatches } from "./passphrase";
-import { clearSessionCookie, readSession, sessionCookie, type Session } from "./session";
+import { clearSessionCookie, readSession, SESSION_SECONDS, sessionCookie, type Session } from "./session";
 import { base64UrlEncode, cookieValue, readValue, signValue } from "./signing";
 
 const OAUTH_COOKIE = "stemmanauhat_oauth";
@@ -63,6 +63,7 @@ async function route(ctx: Ctx): Promise<Response> {
   if (path === "/auth/logout" && method === "POST") {
     return redirect("/", { "Set-Cookie": clearSessionCookie() });
   }
+  if (path === "/auth/restore" && method === "POST") return restoreLinks(ctx);
   if (path === "/api/me" && method === "GET") return me(ctx);
   if (path === "/api/songs" && method === "GET") return songList(ctx, url.searchParams.get("choir") ?? "");
   if ((m = /^\/api\/songs\/([^/]+)\/([^/]+)$/.exec(path)) && method === "GET") {
@@ -270,6 +271,46 @@ async function me(ctx: Ctx): Promise<Response> {
     admin: await isAdmin(ctx.env.DB, ctx.session),
     choirs: await visibleChoirs(ctx),
     joinable: await joinableChoirs(ctx),
+    keep: await linkKeeps(ctx),
+  });
+}
+
+/** The device's own copy of each choir link this session holds now (#153). */
+async function linkKeeps(ctx: Ctx): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const [choir, generation] of Object.entries(ctx.session?.links ?? {})) {
+    const facts = await loadFacts(ctx.env.DB, ctx.session, choir);
+    if (facts.choirPublic || facts.linkGeneration !== generation) continue;
+    out[choir] = await linkKeep(ctx.secret, choir, generation, ctx.now + SESSION_SECONDS);
+  }
+  return out;
+}
+
+/**
+ * Link access the browser kept in its own storage, back into the session
+ * cookie (#153): for a browser whose cookie was lost but whose storage was not.
+ * Each copy counts only for its choir's current link, as the link itself would.
+ */
+async function restoreLinks(ctx: Ctx): Promise<Response> {
+  if (!(ctx.request.headers.get("Content-Type") ?? "").startsWith("application/json")) {
+    return json({ error: "refused" }, 403);
+  }
+  const body = await ctx.request.json().catch(() => null) as { keep?: unknown } | null;
+  const tokens = Array.isArray(body?.keep) ? body.keep.slice(0, 20) : [];
+  const links = { ...(ctx.session?.links ?? {}) };
+  const restored: string[] = [];
+  for (const token of tokens) {
+    const keep = await readLinkKeep(ctx.secret, token, ctx.now);
+    if (!keep || links[keep.choir] === keep.generation) continue;
+    const facts = await loadFacts(ctx.env.DB, ctx.session, keep.choir);
+    if (facts.choirPublic || facts.choirStaging || facts.linkGeneration !== keep.generation) continue;
+    links[keep.choir] = keep.generation;
+    restored.push(keep.choir);
+  }
+  if (!restored.length) return json({ restored });
+  const cookie = await sessionCookie(ctx.secret, { email: ctx.session?.email, links }, ctx.now);
+  return new Response(JSON.stringify({ restored }), {
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": cookie },
   });
 }
 
