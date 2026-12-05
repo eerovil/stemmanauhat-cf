@@ -10,7 +10,10 @@ import { publicOrigin } from "./origin";
 import { isPdf, parseFlag, parseRequest, PDF_MAX_BYTES, pdfTitle, requestPdfKey } from "./requests";
 import { requestLang, serverMessage, type ServerLang } from "./messages";
 import { newPassphraseRecord, passphraseMatches } from "./passphrase";
-import { clearSessionCookie, readSession, SESSION_SECONDS, sessionCookie, type Session } from "./session";
+import {
+  clearRestoredCookies, clearSessionCookie, outAt, outAtCookie, readSession, restoredCookie, SESSION_SECONDS,
+  sessionCookie, type Session,
+} from "./session";
 import { base64UrlEncode, cookieValue, readValue, signValue } from "./signing";
 
 const OAUTH_COOKIE = "stemmanauhat_oauth";
@@ -26,6 +29,8 @@ interface Ctx {
   now: number;
   secret: string;
   session: Session | null;
+  /** The browser's latest sign-out time, as this request carried it (#153). */
+  outAt: number;
 }
 
 export default {
@@ -37,7 +42,7 @@ export default {
     let session = await readSession(request, env.SESSION_SECRET, now);
     // An agent's session ends with the key that started it (#79).
     if (session && !(await agentSessionValid(session, env.AGENT_LOGIN_SECRET))) session = null;
-    const ctx: Ctx = { env, request, url, now, secret: env.SESSION_SECRET, session };
+    const ctx: Ctx = { env, request, url, now, secret: env.SESSION_SECRET, session, outAt: outAt(request) };
     try {
       return await route(ctx);
     } catch (error) {
@@ -65,9 +70,11 @@ async function route(ctx: Ctx): Promise<Response> {
   if (path === "/auth/logout" && method === "POST") {
     const headers = new Headers({ Location: "/" });
     headers.append("Set-Cookie", clearSessionCookie());
-    // Tells the next page to forget the device's kept links (#153), even after a sign-out from an
-    // old tab; readable by the page, and set by nothing but a sign-out.
-    headers.append("Set-Cookie", "stemmanauhat_out=1; Path=/; Secure; SameSite=Lax; Max-Age=300");
+    for (const cookie of clearRestoredCookies(request)) headers.append("Set-Cookie", cookie);
+    headers.append("Set-Cookie", `${OAUTH_COOKIE}=; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
+    // A new sign-out time ends every session, restore, kept copy and Google sign-in made before
+    // it, even one still on its way (#153); the page also reads it to forget its kept links.
+    headers.append("Set-Cookie", outAtCookie(request));
     return new Response(null, { status: 302, headers });
   }
   if (path === "/auth/restore" && method === "POST") return restoreLinks(ctx);
@@ -138,7 +145,7 @@ async function oldLink(ctx: Ctx, choir: string, passphrase: string | null): Prom
   const blocked = (tries?.n ?? 0) >= LINK_TRIES_PER_HOUR;
   if (link && !blocked && (await passphraseMatches(passphrase, link))) {
     const links = { ...(ctx.session?.links ?? {}), [choir]: link.generation };
-    const cookie = await sessionCookie(ctx.secret, { email: ctx.session?.email, links }, ctx.now);
+    const cookie = await sessionCookie(ctx.secret, { email: ctx.session?.email, links, since: ctx.outAt }, ctx.now);
     return redirect(target, { "Set-Cookie": cookie });
   }
   await ctx.env.DB.batch([
@@ -177,7 +184,8 @@ async function login(ctx: Ctx): Promise<Response> {
   const state = randomToken();
   const nonce = randomToken();
   const next = safeNext(ctx.url.searchParams.get("next"));
-  const cookie = await signValue(ctx.secret, { state, nonce, next, exp: ctx.now + OAUTH_SECONDS });
+  // `since`: a sign-out before the callback ends this sign-in too (#153).
+  const cookie = await signValue(ctx.secret, { state, nonce, next, since: ctx.outAt, exp: ctx.now + OAUTH_SECONDS });
   const location = authorizeUrl(env.GOOGLE_AUTH_URL ?? AUTHORIZE_URL, env.GOOGLE_CLIENT_ID,
     `${publicOrigin(ctx.url, ctx.request.headers, ctx.env)}/auth/callback`, state, nonce);
   return redirect(location, {
@@ -189,9 +197,9 @@ async function callback(ctx: Ctx): Promise<Response> {
   const { env, url } = ctx;
   const pending = (await readValue(ctx.secret,
     cookieValue(ctx.request.headers.get("Cookie"), OAUTH_COOKIE))) as
-    { state?: string; nonce?: string; next?: string; exp?: number } | null;
+    { state?: string; nonce?: string; next?: string; since?: number; exp?: number } | null;
   const code = url.searchParams.get("code");
-  if (!pending || !pending.state || !pending.nonce || (pending.exp ?? 0) <= ctx.now
+  if (!pending || !pending.state || !pending.nonce || (pending.exp ?? 0) <= ctx.now || pending.since !== ctx.outAt
     || url.searchParams.get("state") !== pending.state || !code
     || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
     return redirect(signinUrl("/", "failed"));
@@ -203,7 +211,7 @@ async function callback(ctx: Ctx): Promise<Response> {
 
   await joinLinkedChoirs(ctx, email);
   const headers = new Headers({ Location: safeNext(pending.next ?? "/") });
-  headers.append("Set-Cookie", await sessionCookie(ctx.secret, { email, links: ctx.session?.links }, ctx.now));
+  headers.append("Set-Cookie", await sessionCookie(ctx.secret, { email, links: ctx.session?.links, since: ctx.outAt }, ctx.now));
   headers.append("Set-Cookie", `${OAUTH_COOKIE}=; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
   return new Response(null, { status: 302, headers });
 }
@@ -220,10 +228,12 @@ async function agentLogin(ctx: Ctx): Promise<Response> {
   console.log("agent sign-in", JSON.stringify({ choirs, until: ctx.now + AGENT_SESSION_SECONDS }));
   const next = ctx.url.searchParams.get("next");
   const target = next ? safeNext(next) : `/c/${encodeURIComponent(choirs[0]!)}`;
-  return redirect(target, {
-    "Set-Cookie": await sessionCookie(ctx.secret, { agent: choirs, agentKey: await agentKeyMark(secret) }, ctx.now,
-      AGENT_SESSION_SECONDS),
-  });
+  const headers = new Headers({ Location: target });
+  headers.append("Set-Cookie", await sessionCookie(ctx.secret,
+    { agent: choirs, agentKey: await agentKeyMark(secret), since: ctx.outAt }, ctx.now, AGENT_SESSION_SECONDS));
+  // Restored links never join an agent's session, nor outlive it (#153).
+  for (const cookie of clearRestoredCookies(ctx.request)) headers.append("Set-Cookie", cookie);
+  return new Response(null, { status: 302, headers });
 }
 
 /**
@@ -288,7 +298,7 @@ async function linkKeeps(ctx: Ctx): Promise<Record<string, string>> {
   for (const [choir, generation] of Object.entries(ctx.session?.links ?? {})) {
     const facts = await loadFacts(ctx.env.DB, ctx.session, choir);
     if (facts.choirPublic || facts.linkGeneration !== generation) continue;
-    out[choir] = await linkKeep(ctx.secret, choir, generation, ctx.now + SESSION_SECONDS);
+    out[choir] = await linkKeep(ctx.secret, choir, generation, ctx.outAt, ctx.now + SESSION_SECONDS);
   }
   return out;
 }
@@ -302,6 +312,8 @@ async function restoreLinks(ctx: Ctx): Promise<Response> {
   if (!(ctx.request.headers.get("Content-Type") ?? "").startsWith("application/json")) {
     return json({ error: "refused" }, 403);
   }
+  // An agent's session is only the choirs its login link named (#79).
+  if (ctx.session?.agent) return json({ restored: [], refused: [] });
   const body = await ctx.request.json().catch(() => null) as { keep?: unknown } | null;
   const tokens = Array.isArray(body?.keep) ? body.keep.slice(0, KEEP_MAX) : [];
   const links = { ...(ctx.session?.links ?? {}) };
@@ -313,7 +325,8 @@ async function restoreLinks(ctx: Ctx): Promise<Response> {
     const keep = await readLinkKeep(ctx.secret, token, ctx.now);
     if (keep && links[keep.choir] === keep.generation) continue;
     const facts = keep && await loadFacts(ctx.env.DB, ctx.session, keep.choir);
-    if (!keep || !facts || facts.choirPublic || facts.choirStaging || facts.linkGeneration !== keep.generation) {
+    // A copy handed out before this browser's latest sign-out ends with it.
+    if (!keep || keep.since < ctx.outAt || !facts || facts.choirPublic || facts.choirStaging || facts.linkGeneration !== keep.generation) {
       refused.push(i);
       continue;
     }
@@ -322,7 +335,12 @@ async function restoreLinks(ctx: Ctx): Promise<Response> {
   }
   const body2 = JSON.stringify({ restored, refused });
   const headers = new Headers({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-  if (restored.length) headers.set("Set-Cookie", await sessionCookie(ctx.secret, { email: ctx.session?.email, links }, ctx.now));
+  // One cookie per choir, never the session itself: a restore that lands late can neither undo a
+  // newer sign-in nor overwrite another tab's restore, and a later sign-out ends it (#153).
+  for (const choir of restored) {
+    const cookie = await restoredCookie(ctx.secret, choir, links[choir]!, ctx.outAt, ctx.now);
+    if (cookie) headers.append("Set-Cookie", cookie);
+  }
   return new Response(body2, { headers });
 }
 

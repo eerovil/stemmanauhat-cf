@@ -135,7 +135,7 @@ test("an address carrying ?out=1 does not forget the kept link", async ({ page }
 test("a copy brought back is renewed, also on a page that does not reload", async ({ page, context }) => {
   await joinJm(page);
   // A copy about to run out, as an old visit would have left it (jm's link is generation 1 in the seed).
-  const old = await linkKeep(SECRET, "jm", 1, Math.floor(Date.now() / 1000) + 120);
+  const old = await linkKeep(SECRET, "jm", 1, 0, Math.floor(Date.now() / 1000) + 120);
   await page.evaluate(([key, value]) => localStorage.setItem(key!, JSON.stringify({ jm: value })), [KEEP_KEY, old]);
   await context.clearCookies();
 
@@ -214,4 +214,20 @@ test("a refusal still on its way leaves a newer copy another tab saved", async (
   await answered;
   await page.waitForLoadState("networkidle");
   expect(JSON.parse((await stored(page)) ?? "{}").jm).toBe(newer);
+});
+
+test("a copy from before a sign-out lets nobody in, even if no page tidied up after it", async ({ page }) => {
+  await joinJm(page);
+  const before = (await stored(page))!;
+  // The sign-out's answer reached the browser, but the tab closed before its landing page ran.
+  expect((await page.request.post("/auth/logout", { maxRedirects: 0 })).status()).toBe(302);
+  await page.evaluate(([key, value]) => {
+    localStorage.setItem(key!, value!);
+    localStorage.setItem("stemmanauhat:out-seen", String(Number.MAX_SAFE_INTEGER)); // nothing tidies up
+  }, [KEEP_KEY, before]);
+  const refused = page.waitForResponse("**/auth/restore");
+  await page.goto("/");
+  expect(await (await refused).json()).toEqual({ restored: [], refused: [0] });
+  await expect(page.getByRole("link", { name: "Kirjaudu Google-tilillä" })).toBeVisible();
+  expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(401);
 });

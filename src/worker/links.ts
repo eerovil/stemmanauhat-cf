@@ -25,18 +25,22 @@ export interface LinkKeep {
   keep: "link";
   choir: string;
   generation: number;
+  /** The browser's sign-out time when it was handed out: a later sign-out ends it (#153). */
+  since: number;
   /** Unix seconds; every visit hands out a fresh one. */
   exp: number;
 }
 
-export async function linkKeep(secret: string, choir: string, generation: number, exp: number): Promise<string> {
-  return signValue(secret, { keep: "link", choir, generation, exp } satisfies LinkKeep);
+export async function linkKeep(secret: string, choir: string, generation: number, since: number,
+  exp: number): Promise<string> {
+  return signValue(secret, { keep: "link", choir, generation, since, exp } satisfies LinkKeep);
 }
 
 export async function readLinkKeep(secret: string, token: unknown, now: number): Promise<LinkKeep | null> {
   if (typeof token !== "string" || token.length > 400) return null;
   const v = (await readValue(secret, token)) as Partial<LinkKeep> | null;
   if (!v || typeof v !== "object" || v.keep !== "link" || typeof v.choir !== "string"
-    || typeof v.generation !== "number" || typeof v.exp !== "number" || v.exp <= now) return null;
-  return { keep: "link", choir: v.choir, generation: v.generation, exp: v.exp };
+    || typeof v.generation !== "number" || typeof v.since !== "number" || typeof v.exp !== "number"
+    || v.exp <= now) return null;
+  return { keep: "link", choir: v.choir, generation: v.generation, since: v.since, exp: v.exp };
 }

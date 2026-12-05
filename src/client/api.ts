@@ -338,6 +338,19 @@ export function forgetKeptLinks(): void {
   try { localStorage.setItem(SIGNED_OUT_KEY, String(Date.now())); } catch { /* no storage: nothing was kept */ }
 }
 
+/** The Worker's sign-out time this page last tidied up after (`stemmanauhat_out_at`, #153). */
+const OUT_SEEN_KEY = "stemmanauhat:out-seen";
+
+/** Whether the Worker signed this browser out since the page last looked; marks it seen. */
+export function signedOutElsewhere(): boolean {
+  const at = Number(/(?:^|;\s*)stemmanauhat_out_at=(\d+)/.exec(document.cookie)?.[1] ?? 0);
+  try {
+    if (!at || at <= Number(localStorage.getItem(OUT_SEEN_KEY) ?? 0)) return false;
+    localStorage.setItem(OUT_SEEN_KEY, String(at));
+  } catch { return false; }
+  return true;
+}
+
 /** Whether any tab signed out since `started`: then an answer still in flight is stale. */
 function signedOutSince(started: number): boolean {
   try { return Number(localStorage.getItem(SIGNED_OUT_KEY) ?? 0) >= started; } catch { return false; }
@@ -366,11 +379,9 @@ export async function restoreKeptLinks(linked: string[]): Promise<string[]> {
   } catch {
     return []; // Offline or refused: try again on the next page.
   }
-  if (signedOutSince(started)) {
-    // Another tab signed out while this was on its way: undo the cookie it set, keep nothing.
-    if (answer.restored?.length) await fetch("/auth/logout", { method: "POST", credentials: "same-origin", redirect: "manual" }).catch(() => {});
-    return [];
-  }
+  // Another tab signed out while this was on its way: keep nothing. The Worker refuses what this
+  // restore set, as it was made before the sign-out (#153).
+  if (signedOutSince(started)) return [];
   const now = keptLinks();
   for (const i of answer.refused ?? []) {
     const choir = missing[i];
