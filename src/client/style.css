@@ -304,7 +304,8 @@ footer { margin-top: 1.5rem; }
 
 /* ---------- Player: the practice loop on the score (#152) ---------- */
 /* Orange, so it stands apart from the blue cursor. The layer sits where the cursor does. */
-.loop-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+.loop-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none;
+  z-index: 0; }
 .loop-area { position: absolute; left: 0; top: 0; background: rgba(230, 140, 20, 0.16);
   border-top: 3px solid rgba(230, 140, 20, 0.75); border-bottom: 3px solid rgba(230, 140, 20, 0.75); box-sizing: border-box; }
 .loop-handle { position: absolute; left: -22px; top: 0; width: 44px; touch-action: none; cursor: ew-resize;

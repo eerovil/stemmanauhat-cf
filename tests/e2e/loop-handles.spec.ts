@@ -231,6 +231,37 @@ test("a drag the browser cancels leaves the loop as it was; a lost capture does 
   await expect(page.getByTestId("loop-to")).toHaveText("Tahti 4");
 });
 
+test("with Säädöt open, the handles stay under the dimmed backdrop: a tap there closes the sheet (review of #156)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  const tag = page.getByTestId("loop-tag");
+  await expect(tag).toHaveText("1–4");
+  // Each handle is under the backdrop or the sheet, never on top of them.
+  const hits: Record<string, string> = {};
+  for (const w of ["mid", "to", "from"] as const) {
+    const at = await centre(page.getByTestId(`loop-handle-${w}`));
+    hits[w] = await page.evaluate(([x, y]) => {
+      const e = document.elementFromPoint(x!, y!);
+      return e?.closest(".loop-handle") ? "handle" : e?.closest(".sheet") ? "sheet" : e?.className ?? "";
+    }, [at.x, at.y]);
+  }
+  expect(Object.values(hits).every((h) => h === "backdrop" || h === "sheet")).toBe(true);
+  // A drag from a handle above the sheet only closes it.
+  const shown = (["mid", "to", "from"] as const).find((w) => hits[w] === "backdrop")!;
+  expect(shown).toBeTruthy();
+  const at = await centre(page.getByTestId(`loop-handle-${shown}`));
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x - 150, at.y, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.getByRole("button", { name: "Säädöt" })).toBeVisible();
+  await expect(tag).toHaveText("1–4");
+});
+
 test.describe("Firefox on Android (moving picture pieces)", () => {
   test.use({ userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0" });
   test("the loop's area moves with the pieces, and its handles drag there too", async ({ page }) => {
