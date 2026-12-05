@@ -180,7 +180,16 @@ const handles = computed(() => {
 });
 // A handle taken away while held (the loop turned off with another finger) never gets its
 // pointerup: end the drag, or it would keep the other handles from working.
-watch(handles, (h) => { if (!h && handleDrag.value) { handleDrag.value = null; peek = 0; } });
+watch(handles, (h) => { if (!h && handleDrag.value) endHandleDrag(); });
+
+/** Ends a handle's drag, leaving the loop as it was before the drag unless `onHandleUp` saves it. */
+function endHandleDrag() {
+  handleDrag.value = null;
+  peek = 0;
+  window.removeEventListener("pointermove", onHandleMove);
+  window.removeEventListener("pointerup", onHandleUp);
+  window.removeEventListener("pointercancel", onHandleCancel);
+}
 
 /** The play-through under a point on the screen, nearest `near`. */
 function passAtPoint(clientX: number, clientY: number, near: number): number | null {
@@ -199,6 +208,10 @@ function onHandleDown(which: Handle, event: PointerEvent) {
   const l = loop.value;
   if (!l || handleDrag.value) return;
   (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  // On the window, not the handle: moving the layer (Firefox's pieces) drops the capture.
+  window.addEventListener("pointermove", onHandleMove);
+  window.addEventListener("pointerup", onHandleUp);
+  window.addEventListener("pointercancel", onHandleCancel);
   const grab = which === "mid" ? passAtPoint(event.clientX, event.clientY, Math.round((l.from + l.to) / 2)) ?? l.from : 0;
   handleDrag.value = { which, pointer: event.pointerId, start: { ...l }, grab, x: event.clientX, y: event.clientY, draft: { ...l } };
   peek = 0;
@@ -229,13 +242,17 @@ function followHandle() {
 function onHandleUp(event: PointerEvent) {
   const h = handleDrag.value;
   if (!h || event.pointerId !== h.pointer) return;
-  event.stopPropagation();
-  handleDrag.value = null;
-  peek = 0;
+  endHandleDrag();
   // Only now does the music take the new loop.
   const l = loop.value;
   if (l && (h.draft.from !== l.from || h.draft.to !== l.to)) saveLoop(h.draft);
   intoLoop();
+}
+
+/** The browser took the pointer (a scroll, a call): the drag is dropped and the loop stays. */
+function onHandleCancel(event: PointerEvent) {
+  const h = handleDrag.value;
+  if (h && event.pointerId === h.pointer) endHandleDrag();
 }
 
 /**
@@ -462,6 +479,7 @@ async function loadSung() {
 
 onBeforeUnmount(() => {
   gone = true;
+  endHandleDrag();
   leaving();
   window.removeEventListener("pagehide", leaving);
   cancelAnimationFrame(frame);
@@ -1130,9 +1148,7 @@ function onPointerUp(event: PointerEvent) {
               <div v-for="w in (['from', 'to', 'mid'] as const)" :key="w" class="loop-handle" :class="[w, { active: handleDrag?.which === w }]"
                 :data-testid="`loop-handle-${w}`"
                 :style="{ transform: `translate(${handles[w].x}px, ${handles[w].top}px)`, height: `${handles[w].bottom - handles[w].top}px` }"
-                @pointerdown="onHandleDown(w, $event)" @pointermove="onHandleMove" @pointerup="onHandleUp" @pointercancel="onHandleUp"
-                @lostpointercapture="onHandleUp"
-                @click.stop><span class="grip"></span><span v-if="w === 'mid'" class="arrows">‹ ›</span></div>
+                @pointerdown="onHandleDown(w, $event)" @click.stop><span class="grip"></span><span v-if="w === 'mid'" class="arrows">‹ ›</span></div>
             </template>
           </div>
           <div ref="cursor" class="cursor" data-testid="cursor" aria-hidden="true"></div>

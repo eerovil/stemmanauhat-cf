@@ -27,6 +27,8 @@ export interface Spot {
 
 /** The middle handle's grip is this tall, centred on the area's bottom edge. */
 export const MID_HANDLE = 34;
+/** A start or end handle is this wide to touch. */
+export const HANDLE_WIDTH = 44;
 /** The shaded area reaches this far above and below its bars' staves. */
 export const AREA_PAD = 6;
 
@@ -65,20 +67,37 @@ export function measuresOf(passes: Pass[], loop: Loop): Set<number> {
  * Where the three handles go on the loop's boxes (in drawing order). The start sits at the left
  * edge of its first bar (`firstMeasure`, the loop's first play-through) and the end at the right
  * edge of its last (`lastMeasure`): across a repeat these need not be the first and last boxes
- * drawn. The middle sits on the bottom edge: halfway along it in the one-line view, else centred
- * under the last bar.
+ * drawn. The middle sits on the bottom edge: halfway along the shaded bars in the one-line view
+ * (never in a gap between them, as a loop over a repeat may shade bars apart), else centred
+ * under the last bar. When the two ends stand at one place (a loop from bar 2 back over a
+ * repeat to bar 1 ends on the line it starts on), the start takes the top half and the end the
+ * bottom, so each can still be taken.
  */
 export function handleSpots(boxes: BarBox[], firstMeasure: number, lastMeasure: number, oneLine: boolean): Record<Handle, Spot> | null {
   const first = boxes.find((b) => b.measure === firstMeasure);
   const last = boxes.filter((b) => b.measure === lastMeasure).pop();
   if (!first || !last) return null;
-  const x = oneLine ? (Math.min(...boxes.map((b) => b.x0)) + Math.max(...boxes.map((b) => b.x1))) / 2 : (last.x0 + last.x1) / 2;
+  const x = oneLine ? halfway(boxes) : (last.x0 + last.x1) / 2;
   const edge = last.bottom + AREA_PAD;
-  return {
-    from: { x: first.x0, top: first.top - AREA_PAD, bottom: first.bottom + AREA_PAD },
-    to: { x: last.x1, top: last.top - AREA_PAD, bottom: last.bottom + AREA_PAD },
-    mid: { x, top: edge - MID_HANDLE / 2, bottom: edge + MID_HANDLE / 2 },
-  };
+  const from = { x: first.x0, top: first.top - AREA_PAD, bottom: first.bottom + AREA_PAD };
+  const to = { x: last.x1, top: last.top - AREA_PAD, bottom: last.bottom + AREA_PAD };
+  if (Math.abs(from.x - to.x) < HANDLE_WIDTH && from.top < to.bottom && to.top < from.bottom) {
+    const split = (Math.max(from.top, to.top) + Math.min(from.bottom, to.bottom)) / 2;
+    from.bottom = split;
+    to.top = split;
+  }
+  return { from, to, mid: { x, top: edge - MID_HANDLE / 2, bottom: edge + MID_HANDLE / 2 } };
+}
+
+/** The point halfway along the shaded bars of one line, counting only the shaded widths. */
+function halfway(boxes: BarBox[]): number {
+  const sorted = [...boxes].sort((a, b) => a.x0 - b.x0);
+  let left = sorted.reduce((w, b) => w + (b.x1 - b.x0), 0) / 2;
+  for (const b of sorted) {
+    if (left <= b.x1 - b.x0) return b.x0 + left;
+    left -= b.x1 - b.x0;
+  }
+  return sorted[sorted.length - 1]!.x1;
 }
 
 /**

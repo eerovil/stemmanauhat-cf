@@ -17,6 +17,14 @@ async function origin(page: Page): Promise<Point> {
 
 /** Drags a loop handle to the middle of a bar with the mouse, in small steps as a finger does. */
 async function dragHandle(page: Page, which: "from" | "to" | "mid", bar: Point) {
+  // The line may still be gliding to where the last release moved the music.
+  let last = { x: NaN, y: NaN };
+  await expect.poll(async () => {
+    const now = await origin(page);
+    const still = Math.abs(now.x - last.x) < 0.5 && Math.abs(now.y - last.y) < 0.5;
+    last = now;
+    return still;
+  }, { intervals: [100] }).toBe(true);
   const from = await centre(page.getByTestId(`loop-handle-${which}`));
   // The bar is given in the score's own place: where it is on the screen now.
   const o = await origin(page);
@@ -132,6 +140,95 @@ test("while the music plays, a held handle changes nothing the music does until 
   await expect(tag).toHaveText("1");
   await page.getByRole("button", { name: "Säädöt" }).click();
   await expect(page.getByTestId("loop-to")).toHaveText("Tahti 1");
+});
+
+/**
+ * Kokeilulaulu's four bars, timed as if bars 3 and 4 repeated back to bars 1 and 2: bar 1, 2,
+ * 3, 4, then 1 and 2 again (play-throughs 0–5). The loop's steps are the timing's, so a loop can
+ * run from a bar back to an earlier one on the same line.
+ */
+async function withRepeat(page: Page) {
+  const bars = [0, 1, 2, 3, 0, 1];
+  const points = bars.flatMap((m, i) => [0, 1, 2, 3, 4].map((b) => [i * 2 + b / 2, m, b]));
+  await page.route("**/kokeilu/**/timing.json", (route) =>
+    route.fulfill({ json: { version: 1, measures: 4, duration: 12, points } }));
+}
+
+/** Opens Kokeilulaulu with the repeat, turns the loop on and sets its ends with Säädöt's steppers. */
+async function repeatLoop(page: Page, startLater: number, endLater: number, tag: string) {
+  await withRepeat(page);
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await expect(page.getByTestId("loop-tag")).toHaveText("1–4");
+  const o = await origin(page);
+  const areas = page.getByTestId("loop-area");
+  const bars = (await Promise.all([0, 1, 2, 3].map((i) => centre(areas.nth(i))))).map((b) => ({ x: b.x - o.x, y: b.y - o.y }));
+  for (let i = 0; i < startLater; i++) await page.getByRole("group", { name: "Alku" }).getByRole("button", { name: "Tahti myöhemmin" }).click();
+  for (let i = 0; i < endLater; i++) await page.getByRole("group", { name: "Loppu" }).getByRole("button", { name: "Tahti myöhemmin" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await expect(page.getByTestId("loop-tag")).toHaveText(tag);
+  return bars;
+}
+
+test("a loop from bar 2 back over a repeat to bar 1 keeps both ends' handles to take (review of #156)", async ({ page }) => {
+  const bars = await repeatLoop(page, 1, 1, "2–1");
+  const from = (await page.getByTestId("loop-handle-from").boundingBox())!;
+  const to = (await page.getByTestId("loop-handle-to").boundingBox())!;
+  // One line, one place: the start above, the end below.
+  expect(Math.abs(from.x - to.x)).toBeLessThan(1);
+  expect(from.y + from.height).toBeLessThanOrEqual(to.y + 1);
+  const tag = page.getByTestId("loop-tag");
+  await dragHandle(page, "from", bars[2]!);
+  await expect(tag).toHaveText("3–1");
+  await dragHandle(page, "to", bars[1]!);
+  await expect(tag).toHaveText("3–2");
+});
+
+test("a loop from bar 4 back to bar 1 has its middle handle on a shaded bar, not the gap (review of #156)", async ({ page }) => {
+  await repeatLoop(page, 3, 1, "4–1");
+  const areas = page.getByTestId("loop-area");
+  await expect(areas).toHaveCount(2);
+  const mid = await centre(page.getByTestId("loop-handle-mid"));
+  const boxes = await Promise.all([0, 1].map(async (i) => (await areas.nth(i).boundingBox())!));
+  expect(boxes.some((b) => mid.x >= b.x && mid.x <= b.x + b.width)).toBe(true);
+});
+
+test("a drag the browser cancels leaves the loop as it was; a lost capture does not end it (review of #156)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const bars = await loopFirstTwoBars(page);
+  const tag = page.getByTestId("loop-tag");
+  const handle = page.getByTestId("loop-handle-to");
+  await page.evaluate(() => window.addEventListener("pointerdown", (e) => { (window as any).lastPointer = e.pointerId; }, true));
+  const fire = (type: string) => handle.evaluate((el, t) =>
+    el.dispatchEvent(new PointerEvent(t, { pointerId: (window as any).lastPointer, bubbles: true })), type);
+  const o = await origin(page);
+  // Cancelled: the loop and the music stay as they were, and the release after does nothing.
+  let from = await centre(handle);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(o.x + bars[2]!.x, o.y + bars[2]!.y, { steps: 8 });
+  await expect(tag).toHaveText("1–3");
+  await fire("pointercancel");
+  await expect(tag).toHaveText("1–2");
+  await page.mouse.up();
+  await expect(tag).toHaveText("1–2");
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "0");
+  // The capture lost (the layer moved to Firefox's pieces): the drag goes on to the release.
+  from = await centre(handle);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(o.x + bars[2]!.x, o.y + bars[2]!.y, { steps: 8 });
+  await fire("lostpointercapture");
+  await page.mouse.move(o.x + bars[3]!.x, o.y + bars[3]!.y, { steps: 8 });
+  await expect(tag).toHaveText("1–4");
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await expect(page.getByTestId("loop-to")).toHaveText("Tahti 4");
 });
 
 test.describe("Firefox on Android (moving picture pieces)", () => {

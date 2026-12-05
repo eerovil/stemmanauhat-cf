@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AREA_PAD, barNear, dragTo, EDGE, EDGE_SPEED, edgeSpeed, handleSpots, measuresOf, MID_HANDLE, passOfMeasure, type BarBox } from "../../src/client/player/loop-handles";
+import { AREA_PAD, barNear, HANDLE_WIDTH, dragTo, EDGE, EDGE_SPEED, edgeSpeed, handleSpots, measuresOf, MID_HANDLE, passOfMeasure, type BarBox } from "../../src/client/player/loop-handles";
 import type { Pass } from "../../src/client/player/timing";
 
 // Bar 0, bar 1 twice (a repeat), bars 2 and 3.
@@ -78,6 +78,29 @@ describe("handleSpots", () => {
     ];
     const spots = handleSpots(pieces, 5, 5, true)!;
     expect([spots.from.x, spots.to.x, spots.mid.x]).toEqual([0, 200, 100]);
+  });
+
+  it("splits the ends' handles top and bottom when they stand at one place", () => {
+    // Bar 2, then back over a repeat to bar 1: the start's line is the end's.
+    const spots = handleSpots(boxes.slice(0, 2), 1, 0, true)!;
+    expect(spots.from.x).toBe(100);
+    expect(spots.to.x).toBe(100);
+    expect(spots.from).toEqual({ x: 100, top: -AREA_PAD, bottom: 25 });
+    expect(spots.to).toEqual({ x: 100, top: 25, bottom: 50 + AREA_PAD });
+    // Further apart than a handle's width, each keeps its whole height.
+    const apart = handleSpots([boxes[0]!, { ...boxes[1]!, x0: 100 + HANDLE_WIDTH, x1: 200 }], 1, 0, true)!;
+    expect(apart.from.bottom).toBe(50 + AREA_PAD);
+  });
+
+  it("puts the middle handle on a shaded bar, never in the gap between bars a repeat shades apart", () => {
+    // Bar 4, back over a repeat to bar 1, on one line: bars 2 and 3 between them are not looped.
+    const line: BarBox[] = [
+      { measure: 0, x0: 0, x1: 100, top: 0, bottom: 50 },
+      { measure: 3, x0: 300, x1: 380, top: 0, bottom: 50 },
+    ];
+    const x = handleSpots(line, 3, 0, true)!.mid.x;
+    expect(x).toBe(90);
+    expect(line.some((b) => x >= b.x0 && x <= b.x1)).toBe(true);
   });
 
   it("is none with nothing drawn", () => {
