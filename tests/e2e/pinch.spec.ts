@@ -191,4 +191,31 @@ test.describe("pinch zoom (#151)", () => {
     await page.waitForTimeout(300);
     await expect(page.getByRole("button", { name: "Tauko" })).toHaveCount(0);
   });
+
+  test("a long held drag while playing is not counted as listening (review of #154)", async ({ page }) => {
+    // Every usage event the page sends, as it sends them.
+    await page.addInitScript(() => {
+      const w = window as unknown as { sent: { name: string; seconds?: number }[] };
+      w.sent = [];
+      navigator.sendBeacon = (_url, body) => { w.sent.push(JSON.parse(String(body))); return true; };
+    });
+    await openSong(page);
+    const box = (await page.getByTestId("score-scroll").boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 3;
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+    // The singer grabs the score at once and holds it 4 s, past a listen's 3 s, then lets go
+    // and pauses: well under 3 s of sound in all.
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 6; i++) await page.mouse.move(x + i * 3, y);
+    await page.waitForTimeout(4_000);
+    await page.mouse.up();
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+    await page.waitForTimeout(300);
+    const listens = await page.evaluate(() =>
+      (window as unknown as { sent: { name: string; seconds?: number }[] }).sent.filter((e) => e.name === "listen"));
+    expect(listens).toEqual([]);
+  });
 });

@@ -194,6 +194,45 @@ test("a seek past the loop's end while it plays goes on from there, not back to 
   expect(seen.slice(seen.indexOf(2))).not.toContain(0);
 });
 
+test("after a long held drag the loop still starts over with the screen off (review of #154)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  const end = page.getByRole("group", { name: "Loppu" });
+  await end.getByRole("button", { name: "Tahti aiemmin" }).click();
+  await end.getByRole("button", { name: "Tahti aiemmin" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1", { timeout: 10_000 });
+
+  // The singer holds the score mid-drag past the loop's 4 s, so its check comes due while the
+  // sound waits, then lets go: the song plays on from there.
+  const box = (await page.getByTestId("score-scroll").boundingBox())!;
+  const y = box.y + box.height / 2, x = box.x + box.width / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) await page.mouse.move(x + i * 3, y);
+  await page.waitForTimeout(4_500);
+  await page.mouse.up();
+  await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1", { timeout: 10_000 });
+
+  // Then the screen goes off: no frames, and still the loop starts over.
+  await page.evaluate(() => {
+    const original = window.requestAnimationFrame.bind(window);
+    const waiting: FrameRequestCallback[] = [];
+    let off = true;
+    window.requestAnimationFrame = (callback) => { if (off) { waiting.push(callback); return 0; } return original(callback); };
+    (window as unknown as { screenOn: () => void }).screenOn = () => { off = false; waiting.splice(0).forEach((c) => original(c)); };
+  });
+  const starts = Number(await page.locator(".dock").getAttribute("data-loop-starts"));
+  await page.waitForTimeout(6_500);
+  expect(Number(await page.locator(".dock").getAttribute("data-loop-starts"))).toBeGreaterThan(starts);
+  await page.evaluate(() => (window as unknown as { screenOn: () => void }).screenOn());
+  expect(new Set(await barsPlayed(page, 3_000))).toEqual(new Set([0, 1]));
+});
+
 test.describe("Firefox on Android (the audio file player)", () => {
   test.use({ userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0" });
   test("the loop starts over with the screen off there too", async ({ page }) => {

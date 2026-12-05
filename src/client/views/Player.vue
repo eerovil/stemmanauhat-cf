@@ -36,6 +36,12 @@ const loadingNote = ref("");
 const myPart = ref(0);
 const rate = ref(1);
 const playing = ref(false);
+/**
+ * What a drag or swipe under way will do when it lands (play or stay paused), or null. The play
+ * button shows this mid-scrub; `playing` stays the sound itself, for the loop and the listen record.
+ */
+const scrubPlays = ref<boolean | null>(null);
+const buttonPlaying = computed(() => scrubPlays.value ?? playing.value);
 const now = ref(0);
 const bar = ref(1);
 const barCount = ref(1);
@@ -488,8 +494,8 @@ function tick(frameTime: number) {
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
   if (shown !== now.value) now.value = shown;
-  // What the singer asked for: a drag or swipe silences the sound only for the moment.
-  playing.value = wantsPlaying();
+  playing.value = mixer.playing;
+  scrubPlays.value = drag?.moved ? drag.resume : null;
   if (mixer.running && frame % 15 === 0) sounding.value = mixer.sounding();
   // A seek or a drag on the page moves the lock screen's bar too.
   if (frame % 60 === 0) lockScreen?.showPosition();
@@ -636,6 +642,7 @@ function onTouchStart(event: TouchEvent) {
   if (drag) {
     if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
     drag = null;
+    scrubPlays.value = null;
   }
   pinch = { distance: Math.max(fingerGap(event), 1), zoom: zoom.value };
   pinching.value = true;
@@ -709,6 +716,7 @@ function onWheel(event: WheelEvent) {
     seek(drag.t);
     if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
     drag = null;
+    scrubPlays.value = null;
   }, 250);
 }
 /** Safari's own pinch (a Mac trackpad); an iPhone's pinch is already the touches'. */
@@ -967,13 +975,14 @@ async function togglePlay() {
     if (drag.pointer !== WHEEL) {
       // The drag goes on; letting go plays or not as asked now.
       drag.resume = play;
-      playing.value = play;
+      scrubPlays.value = play;
       return;
     }
     // A swipe has no end of its own: it lands now, then plays from there or stays paused.
     window.clearTimeout(wheelEnd);
     seek(drag.t);
     drag = null;
+    scrubPlays.value = null;
     if (!play) { playing.value = false; return; }
   }
   if (mixer.playing) mixer.pause();
@@ -1159,6 +1168,7 @@ function onPointerUp(event: PointerEvent) {
     window.setTimeout(() => { dragJustEnded = false; }, 0);
   }
   drag = null;
+  scrubPlays.value = null;
 }
 </script>
 
@@ -1352,8 +1362,8 @@ function onPointerUp(event: PointerEvent) {
           </div>
           <button type="button" class="own" :aria-label="t.changePart" @click="askPart = true">
             <span class="own-tag">{{ t.ownTag }}</span><span class="own-name">{{ labelOf(song.parts[myPart]?.name) }}</span></button>
-          <button type="button" class="play" :aria-label="playing ? t.pause : t.play"
-            :data-sounding="sounding ? '1' : '0'" @click="togglePlay"><Icon :name="playing ? 'pause' : 'play'" :size="24" /></button>
+          <button type="button" class="play" :aria-label="buttonPlaying ? t.pause : t.play"
+            :data-sounding="sounding ? '1' : '0'" @click="togglePlay"><Icon :name="buttonPlaying ? 'pause' : 'play'" :size="24" /></button>
           <button type="button" class="settings" :class="{ on: sheetOpen }" :aria-expanded="sheetOpen"
             :aria-label="sheetOpen ? t.closeSettings : t.settings" @click="sheetOpen = !sheetOpen">
             <Icon :name="sheetOpen ? 'close' : 'more'" :size="22" />
