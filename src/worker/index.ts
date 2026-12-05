@@ -63,8 +63,12 @@ async function route(ctx: Ctx): Promise<Response> {
   if (path === "/auth/agent" && method === "GET") return agentLogin(ctx);
   if (path === "/auth/callback" && method === "GET") return callback(ctx);
   if (path === "/auth/logout" && method === "POST") {
-    // `?out=1` tells the page to forget the device's kept links (#153), even after a sign-out from an old tab.
-    return redirect("/?out=1", { "Set-Cookie": clearSessionCookie() });
+    const headers = new Headers({ Location: "/" });
+    headers.append("Set-Cookie", clearSessionCookie());
+    // Tells the next page to forget the device's kept links (#153), even after a sign-out from an
+    // old tab; readable by the page, and set by nothing but a sign-out.
+    headers.append("Set-Cookie", "stemmanauhat_out=1; Path=/; Secure; SameSite=Lax; Max-Age=300");
+    return new Response(null, { status: 302, headers });
   }
   if (path === "/auth/restore" && method === "POST") return restoreLinks(ctx);
   if (path === "/api/me" && method === "GET") return me(ctx);

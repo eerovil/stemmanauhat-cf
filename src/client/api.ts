@@ -329,11 +329,24 @@ function saveKept(kept: Record<string, string>): void {
   } catch { /* no storage: only the cookie keeps the link */ }
 }
 
+/** When this browser last signed out (ms), so a request started before it writes nothing back. */
+const SIGNED_OUT_KEY = "stemmanauhat:signed-out";
+
 /** Signing out forgets the kept links too, or the next page would bring them back. */
 export function forgetKeptLinks(): void {
   saveKept({});
+  try { localStorage.setItem(SIGNED_OUT_KEY, String(Date.now())); } catch { /* no storage: nothing was kept */ }
 }
 
+/** Whether any tab signed out since `started`: then an answer still in flight is stale. */
+function signedOutSince(started: number): boolean {
+  try { return Number(localStorage.getItem(SIGNED_OUT_KEY) ?? 0) >= started; } catch { return false; }
+}
+
+/** Keeps fresh copies from `/api/me`, unless a sign-out came while it was asked. */
+function keepFresh(me: Me, started: number): void {
+  if (me.keep && !me.agent && !signedOutSince(started)) saveKept({ ...keptLinks(), ...me.keep });
+}
 
 /**
  * Hands the kept links the cookie no longer holds back to the Worker; returns
@@ -341,6 +354,7 @@ export function forgetKeptLinks(): void {
  * choir gone) is forgotten, so it is not sent again on every page.
  */
 export async function restoreKeptLinks(linked: string[]): Promise<string[]> {
+  const started = Date.now();
   const kept = keptLinks();
   // As many as the Worker reads in one go (KEEP_MAX in src/worker/index.ts); the rest wait for the next page.
   const missing = Object.keys(kept).filter((choir) => !linked.includes(choir)).slice(0, 20);
@@ -352,7 +366,12 @@ export async function restoreKeptLinks(linked: string[]): Promise<string[]> {
   } catch {
     return []; // Offline or refused: try again on the next page.
   }
-  const now = keptLinks(); // Read again: another tab may have signed out meanwhile.
+  if (signedOutSince(started)) {
+    // Another tab signed out while this was on its way: undo the cookie it set, keep nothing.
+    if (answer.restored?.length) await fetch("/auth/logout", { method: "POST", credentials: "same-origin", redirect: "manual" }).catch(() => {});
+    return [];
+  }
+  const now = keptLinks();
   for (const i of answer.refused ?? []) if (missing[i]) delete now[missing[i]];
   saveKept(now);
   return answer.restored ?? [];
@@ -365,12 +384,14 @@ export async function restoreKeptLinks(linked: string[]): Promise<string[]> {
  * the cookie never loops reloading the page.
  */
 export async function loadMe(): Promise<{ me: Me; restored: string[] }> {
+  const started = Date.now();
   let me = await getJson<Me>("/api/me");
   if (me.agent) return { me, restored: [] };
-  if (me.keep) saveKept({ ...keptLinks(), ...me.keep });
+  keepFresh(me, started);
   let restored = await restoreKeptLinks(me.linked);
   if (restored.length) {
     me = await getJson<Me>("/api/me");
+    keepFresh(me, started);
     restored = restored.filter((choir) => me.linked.includes(choir));
     for (const choir of restored) track("link_restored", { choir });
   }

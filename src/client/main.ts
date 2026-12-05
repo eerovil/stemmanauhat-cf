@@ -13,12 +13,12 @@ document.addEventListener("submit", (event) => {
   }
 });
 if (location.pathname.startsWith("/signin")) forgetSongLists();
-// The Worker's sign-out lands on `/?out=1` (#153): forget the kept links here too,
-// so a sign-out from a tab still running an older app ends them as well.
-if (new URLSearchParams(location.search).has("out")) {
+// The Worker's sign-out leaves a short-lived `stemmanauhat_out` cookie (#153): only a real
+// sign-out can set it, so a sign-out from a tab still running an older app forgets the kept links too.
+if (/(?:^|;\s*)stemmanauhat_out=1/.test(document.cookie)) {
   forgetSongLists();
   forgetKeptLinks();
-  history.replaceState(null, "", "/");
+  document.cookie = "stemmanauhat_out=; Path=/; Max-Age=0; Secure; SameSite=Lax";
 }
 
 listenForInstall();

@@ -1,10 +1,21 @@
 import { expect, test } from "@playwright/test";
+import { linkKeep } from "../../src/worker/links";
 import { fetchIn, PASSPHRASE } from "./helpers";
 
 // Link access is kept in the device's own storage as well as in the cookie (#153):
 // a browser that loses the cookie still gets back into the choir without the link.
 
 const KEEP_KEY = "stemmanauhat:link-keep";
+const SECRET = "test-session-secret-not-real"; // playwright.config.ts
+
+async function joinJm(page: import("@playwright/test").Page) {
+  await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
+  await expect(page.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), KEEP_KEY)).not.toBeNull();
+}
+
+const stored = (page: import("@playwright/test").Page) =>
+  page.evaluate((key) => localStorage.getItem(key), KEEP_KEY);
 
 test("a link user whose cookie is lost gets back in from the front page", async ({ page, context }) => {
   const events: { name: string; choir: string }[] = [];
@@ -55,7 +66,7 @@ test("signing out forgets the kept link too", async ({ page }) => {
     form.submit();
   })()`);
   await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/$/);
-  expect(await page.evaluate((key) => localStorage.getItem(key), KEEP_KEY)).toBeNull();
+  await expect.poll(() => stored(page)).toBeNull();
   expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(401);
 });
 
@@ -79,4 +90,65 @@ test("the sign-in page keeps a copy the cookie still holds", async ({ page }) =>
   await expect(page.getByRole("link", { name: "Kirjaudu Google-tilillä" })).toBeVisible();
   await page.waitForLoadState("networkidle");
   expect(await page.evaluate((key) => Object.keys(JSON.parse(localStorage.getItem(key) ?? "{}")), KEEP_KEY)).toEqual(["jm"]);
+});
+
+test("a sign-out in another tab wins over a restore still on its way", async ({ page, context }) => {
+  await joinJm(page);
+  await context.clearCookies();
+  // This tab's restore is held back until the other tab has signed out.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/auth/restore", async (route) => { await held; await route.continue(); });
+  const restoring = page.waitForRequest("**/auth/restore");
+  await page.goto("/");
+  await restoring;
+
+  const other = await context.newPage();
+  // The other tab brings the access back for itself, then signs out.
+  await other.goto("/");
+  await expect(other.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
+  await other.evaluate(`(() => {
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = "/auth/logout";
+    document.body.appendChild(form);
+    form.submit();
+  })()`);
+  await expect(other).toHaveURL(/127\.0\.0\.1:\d+\/$/);
+  await expect.poll(() => stored(other)).toBeNull();
+
+  const restored = page.waitForResponse("**/auth/restore");
+  release();
+  await restored;
+  await page.waitForLoadState("networkidle");
+  expect(await stored(page)).toBeNull();
+  expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(401);
+  await expect(page).not.toHaveURL(/\/c\/jm/);
+});
+
+test("an address carrying ?out=1 does not forget the kept link", async ({ page }) => {
+  await joinJm(page);
+  await page.goto("/c/jm?out=1");
+  await expect(page.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(await stored(page)).not.toBeNull();
+});
+
+test("a copy brought back is renewed, also on a page that does not reload", async ({ page, context }) => {
+  await joinJm(page);
+  // A copy about to run out, as an old visit would have left it (jm's link is generation 1 in the seed).
+  const old = await linkKeep(SECRET, "jm", 1, Math.floor(Date.now() / 1000) + 120);
+  await page.evaluate(([key, value]) => localStorage.setItem(key!, JSON.stringify({ jm: value })), [KEEP_KEY, old]);
+  await context.clearCookies();
+
+  // A public song's player brings the access back without reloading the page.
+  const restored = page.waitForResponse("**/auth/restore");
+  await page.goto("/c/public/esittely");
+  await restored;
+  await page.waitForLoadState("networkidle");
+  await expect(page).toHaveURL(/\/c\/public\/esittely$/);
+  expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(200);
+  const now = (JSON.parse((await stored(page)) ?? "{}") as Record<string, string>).jm;
+  expect(now).toBeTruthy();
+  expect(now).not.toBe(old);
 });
