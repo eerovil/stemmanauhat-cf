@@ -15,7 +15,7 @@ import { focusOf, keepChoirPart, partLabel, staffOf, startingPart, visibleStaves
 import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
-import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAtX, type ScrollCurve } from "../player/scroll";
+import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
@@ -828,7 +828,7 @@ const SWIPE_SEEK_MS = 100;
 function swipeBy(px: number) {
   if (!mixer || !curve) return;
   const from = mixer.time();
-  seek(Math.max(0, Math.min(duration.value, timeAtX(curve, curveAt(curve, from) + px, from))));
+  seek(Math.max(0, Math.min(duration.value, timeAfter(curve, from, px))));
 }
 function onWheel(event: WheelEvent) {
   if (event.ctrlKey) {
@@ -1278,7 +1278,7 @@ function onPointerMove(event: PointerEvent) {
     drag.resume = mixer.playing;
     if (drag.resume) mixer.pause();
   }
-  drag.t = Math.min(duration.value, timeAtX(curve, curveAt(curve, drag.startT) - dx, drag.startT));
+  drag.t = Math.min(duration.value, timeAfter(curve, drag.startT, -dx));
 }
 
 function onPointerUp(event: PointerEvent) {
