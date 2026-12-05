@@ -31,6 +31,31 @@ async function signOut(page: import("@playwright/test").Page) {
 const stored = (page: import("@playwright/test").Page) =>
   page.evaluate((key) => localStorage.getItem(key), KEEP_KEY);
 
+/** A copy's link generation, read from its signed payload. */
+function generationOf(token: string): number {
+  const payload = token.slice(0, token.indexOf(".")).replace(/-/g, "+").replace(/_/g, "/");
+  return (JSON.parse(Buffer.from(payload, "base64").toString()) as { generation: number }).generation;
+}
+
+/**
+ * Holds the Worker's answers to `glob` back from the page until `release`. `answer` is the first
+ * one's body, there as soon as the Worker has answered, so a test knows what the held answer
+ * carries before it changes anything.
+ */
+async function holdAnswer(page: Page, glob: string) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let answered!: (body: { keep?: Record<string, string>; restored?: string[]; refused?: number[] }) => void;
+  const answer = new Promise<Parameters<typeof answered>[0]>((resolve) => { answered = resolve; });
+  await page.route(glob, async (route) => {
+    const response = await route.fetch();
+    answered(await response.json());
+    await held;
+    await route.fulfill({ response });
+  });
+  return { answer, release };
+}
+
 test("a link user whose cookie is lost gets back in from the front page", async ({ page, context }) => {
   const events: { name: string; choir: string }[] = [];
   await page.route("**/api/events", async (route) => {
@@ -159,16 +184,10 @@ test("a copy brought back is renewed, also on a page that does not reload", asyn
 test("an /api/me answer that arrives after another tab signed out saves nothing", async ({ page, context }) => {
   await joinJm(page);
   // The Worker answers with the copies while the cookie still holds them; the answer is held back.
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  await page.route("**/api/me", async (route) => {
-    const response = await route.fetch();
-    await held;
-    await route.fulfill({ response });
-  });
-  const asked = page.waitForRequest("**/api/me");
+  const { answer, release } = await holdAnswer(page, "**/api/me");
   await page.goto("/c/jm");
-  await asked;
+  // The Worker answered while the cookie still held the link: the copy from before the sign-out.
+  expect((await answer).keep?.jm).toBeTruthy();
 
   const other = await context.newPage();
   await other.goto("/c/jm");
@@ -199,16 +218,10 @@ test("a refusal still on its way leaves a newer copy another tab saved", async (
   // Its own look at the stored copies is over before the test plants one, or it races the next page.
   await page.waitForLoadState("networkidle");
   await page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ jm: "eyJrZWVwIjoibGluayJ9.forged" })), KEEP_KEY);
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  await page.route("**/auth/restore", async (route) => {
-    const response = await route.fetch();
-    await held;
-    await route.fulfill({ response });
-  });
-  const asked = page.waitForRequest("**/auth/restore");
+  const { answer, release } = await holdAnswer(page, "**/auth/restore");
   await page.goto("/");
-  await asked;
+  // The Worker refused the forged copy before the other tab opened the link.
+  expect(await answer).toEqual({ restored: [], refused: [0] });
 
   // Meanwhile another tab opens the choir's current link, which saves its own copy.
   const other = await context.newPage();
@@ -256,18 +269,14 @@ test("a newer kept copy brings the choir back even when the cookie holds an old 
 
 test("a late /api/me answer never replaces a newer copy another tab saved", async ({ page, context }) => {
   await joinJm(page);
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  await page.route("**/api/me", async (route) => {
-    const response = await route.fetch();
-    await held;
-    await route.fulfill({ response });
-  });
-  const asked = page.waitForRequest("**/api/me");
+  const { answer, release } = await holdAnswer(page, "**/api/me");
   await page.goto("/c/jm");
-  await asked;
+  // The Worker answered with a copy of the same link that runs out sooner than the one saved below.
+  const late = (await answer).keep?.jm as string;
+  expect(generationOf(late)).toBe(1);
   // Meanwhile another tab saves a newer copy of the same link (one that runs for longer).
   const newer = await linkKeep(SECRET, "jm", 1, 0, Math.floor(Date.now() / 1000) + 400 * 86400);
+  expect(generationOf(newer)).toBe(generationOf(late));
   const other = await context.newPage();
   await other.goto("/signin?error=failed");
   await other.evaluate(([key, token]) => localStorage.setItem(key!, JSON.stringify({ jm: token })), [KEEP_KEY, newer]);
@@ -285,11 +294,9 @@ test("a late /api/me answer never replaces a newer copy another tab saved", asyn
   await expect(page).toHaveURL(/\/c\/jm$/);
 });
 
-/** The link generation of the copy stored for `choir`, read from its signed payload. */
+/** The link generation of the copy stored for `choir`. */
 async function storedGeneration(page: Page, choir: string): Promise<number> {
-  const token = (JSON.parse((await stored(page)) ?? "{}") as Record<string, string>)[choir]!;
-  const payload = token.slice(0, token.indexOf(".")).replace(/-/g, "+").replace(/_/g, "/");
-  return (JSON.parse(Buffer.from(payload, "base64").toString()) as { generation: number }).generation;
+  return generationOf((JSON.parse((await stored(page)) ?? "{}") as Record<string, string>)[choir]!);
 }
 
 /** Calls the admin page's link action as the seeded admin, in a browser of its own. */
@@ -309,16 +316,10 @@ async function adminLink(browser: Browser, body: object): Promise<{ url?: string
 test("a late /api/me answer never replaces a new link's copy another tab saved", async ({ page, context, browser }) => {
   await joinJm(page);
   const first = await storedGeneration(page, "jm");
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  await page.route("**/api/me", async (route) => {
-    const response = await route.fetch();
-    await held;
-    await route.fulfill({ response });
-  });
-  const asked = page.waitForRequest("**/api/me");
+  const { answer, release } = await holdAnswer(page, "**/api/me");
   await page.goto("/c/jm");
-  await asked;
+  // The Worker answered with the old link's copy before the link moved on.
+  expect(generationOf((await answer).keep?.jm as string)).toBe(first);
   try {
     // Meanwhile the choir gets a new link, and another tab opens it: that copy is the next generation.
     const { url } = await adminLink(browser, { choir: "jm", renew: true });
