@@ -17,6 +17,7 @@ import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAtX, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
+import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import RefusedView from "./Refused.vue";
@@ -144,6 +145,102 @@ const loopSpan = computed((): [number, number] | null =>
 const loopGuard = new LoopGuard();
 /** How many times the loop has started over (on the dock for tests: it changes with no frames drawn). */
 const loopStarts = ref(0);
+
+/*
+ * The loop on the score (#152): its bars shaded, with handles to drag. The start's handle
+ * moves its first bar, the end's its last, and the one on the bottom edge the whole loop.
+ * The layer sits where the cursor does: in the score, or with Firefox's moving pieces.
+ */
+const loopLayer = ref<HTMLElement | null>(null);
+/** The score's layout (`Score.version`), so the shaded bars follow a new one. */
+const layoutVersion = ref(-1);
+interface HandleDrag { which: Handle; pointer: number; start: Loop; grab: number; x: number; y: number }
+const handleDrag = ref<HandleDrag | null>(null);
+/** In the one-line view, how far a handle held at the edge has scrolled the line past the music, in px. */
+let peek = 0;
+let peekFrame = 0;
+const loopBoxes = computed(() => {
+  void layoutVersion.value;
+  const l = loop.value;
+  if (!loopOn.value || !l || !score) return [];
+  const bars = measuresOf(passes.value, l);
+  return score.barBoxes().filter((b) => bars.has(b.measure));
+});
+const handles = computed(() => handleSpots(loopBoxes.value));
+
+/** The play-through under a point on the screen, nearest `near`. */
+function passAtPoint(clientX: number, clientY: number, near: number): number | null {
+  const layer = loopLayer.value;
+  if (!layer || !score) return null;
+  // The layer's corner is the score's, wherever the line has been moved (pieces included).
+  const r = layer.getBoundingClientRect();
+  const m = barNear(score.barBoxes(), clientX - r.left, clientY - r.top);
+  return m === null ? null : passOfMeasure(passes.value, m, near);
+}
+
+function onHandleDown(which: Handle, event: PointerEvent) {
+  // The score under it would seek, or slide the line.
+  event.stopPropagation();
+  event.preventDefault();
+  const l = loop.value;
+  if (!l || handleDrag.value) return;
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  const grab = which === "mid" ? passAtPoint(event.clientX, event.clientY, Math.round((l.from + l.to) / 2)) ?? l.from : 0;
+  handleDrag.value = { which, pointer: event.pointerId, start: { ...l }, grab, x: event.clientX, y: event.clientY };
+  peek = 0;
+}
+
+function onHandleMove(event: PointerEvent) {
+  const h = handleDrag.value;
+  if (!h || event.pointerId !== h.pointer) return;
+  event.stopPropagation();
+  h.x = event.clientX;
+  h.y = event.clientY;
+  followHandle();
+}
+
+/** Puts the dragged handle's end (or the whole loop) at the bar under the finger. */
+function followHandle() {
+  const h = handleDrag.value;
+  const l = loop.value;
+  if (!h || !l) return;
+  const near = h.which === "mid" ? h.grab + (l.from - h.start.from) : l[h.which];
+  const at = passAtPoint(h.x, h.y, near);
+  if (at === null) return;
+  const next = dragTo(h.which, h.start, at, h.grab, passes.value.length);
+  if (next.from !== l.from || next.to !== l.to) saveLoop(next);
+}
+
+function onHandleUp(event: PointerEvent) {
+  const h = handleDrag.value;
+  if (!h || event.pointerId !== h.pointer) return;
+  event.stopPropagation();
+  handleDrag.value = null;
+  peek = 0;
+  intoLoop();
+}
+
+/**
+ * One-line view: a handle held near the line's edge scrolls the line along, so a loop can
+ * reach bars off the screen. Called every frame; the line goes back to the music on letting go.
+ */
+function scrollUnderHandle(frameTime: number) {
+  const h = handleDrag.value;
+  const box = scrollBox.value;
+  const since = peekFrame ? Math.min(0.1, (frameTime - peekFrame) / 1000) : 0;
+  peekFrame = frameTime;
+  if (!h || !box || !singleLine.value || !curve || !mixer) return;
+  const r = box.getBoundingClientRect();
+  const speed = edgeSpeed(h.x, r.left, r.right);
+  if (!speed) return;
+  // Never past the line's start or its end.
+  const base = Math.max(0, curveAt(curve, mixer.time()) - box.clientWidth * PLAYHEAD);
+  const wrap = box.firstElementChild as HTMLElement | null;
+  const width = score?.barBoxes().reduce((w, b) => Math.max(w, b.x1), 0) ?? wrap?.scrollWidth ?? 0;
+  const most = Math.max(0, width - box.clientWidth + 16 - base);
+  peek = Math.max(-base, Math.min(most, peek + speed * since));
+  followHandle();
+}
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 onMounted(async () => {
@@ -473,6 +570,8 @@ function tick(frameTime: number) {
   if (!mixer || !timing || !score) return;
   const late = mixer.running ? ((performance.now() - frameTime) / 1000) * rate.value : 0;
   checkLoop();
+  if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
+  scrollUnderHandle(frameTime);
   const t = drag?.moved ? drag.t : smoothClock.read(mixer.time() - late, mixer.running, rate.value, frameTime);
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
@@ -549,15 +648,17 @@ function scrollTo(t: number) {
     // Until the pieces are drawn the line moves itself, below.
     if (pieces.ready(score.version)) {
       if (cursor.value && cursor.value.parentElement !== pieces.movers) pieces.movers.appendChild(cursor.value);
+      if (loopLayer.value && loopLayer.value.parentElement !== pieces.movers) pieces.movers.appendChild(loopLayer.value);
       score.highlightInto(pieces.movers);
       wrap.style.transform = "";
       wrap.style.willChange = "auto";
+      pieces.nudge(peek);
       pieces.follow(curve, `${curveVersion}:${shift}:${vertical}`, shift, vertical, box.clientWidth * JUMP_FRACTION,
         t, mixer.running && !drag?.moved, rate.value);
       return;
     }
   }
-  const offset = Math.max(0, curveAt(curve, t) - shift);
+  const offset = Math.max(0, curveAt(curve, t) - shift) + peek;
   wrap.style.transform = `translate3d(${-offset}px, ${-vertical}px, 0)`;
 }
 
@@ -568,6 +669,7 @@ function leavePieces(wrap: HTMLElement | null) {
   score?.highlightInto(null);
   if (wrap) wrap.style.willChange = "";
   if (wrap && cursor.value && cursor.value.parentElement !== wrap) wrap.appendChild(cursor.value);
+  if (wrap && loopLayer.value && loopLayer.value.parentElement !== wrap) wrap.insertBefore(loopLayer.value, cursor.value ?? null);
 }
 
 /**
@@ -1003,6 +1105,17 @@ function onPointerUp(event: PointerEvent) {
         @pointercancel="onPointerUp">
         <div class="score-wrap">
           <div ref="scoreBox" class="score" data-testid="score" @click="onScoreClick"></div>
+          <div ref="loopLayer" class="loop-layer" aria-hidden="true">
+            <div v-for="(b, i) in loopBoxes" :key="i" class="loop-area" data-testid="loop-area"
+              :style="{ transform: `translate(${b.x0}px, ${b.top - AREA_PAD}px)`, width: `${b.x1 - b.x0}px`, height: `${b.bottom - b.top + 2 * AREA_PAD}px` }"></div>
+            <template v-if="handles">
+              <div v-for="w in (['from', 'to', 'mid'] as const)" :key="w" class="loop-handle" :class="[w, { active: handleDrag?.which === w }]"
+                :data-testid="`loop-handle-${w}`"
+                :style="{ transform: `translate(${handles[w].x}px, ${handles[w].top}px)`, height: `${handles[w].bottom - handles[w].top}px` }"
+                @pointerdown="onHandleDown(w, $event)" @pointermove="onHandleMove" @pointerup="onHandleUp" @pointercancel="onHandleUp"
+                @click.stop><span class="grip"></span><span v-if="w === 'mid'" class="arrows">‹ ›</span></div>
+            </template>
+          </div>
           <div ref="cursor" class="cursor" data-testid="cursor" aria-hidden="true"></div>
         </div>
       </div>

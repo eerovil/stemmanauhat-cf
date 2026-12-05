@@ -1,0 +1,167 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { choosePartIfAsked, shownScore, signInAs } from "./helpers";
+
+/** The middle of a box on the screen. */
+async function centre(locator: Locator) {
+  const b = (await locator.boundingBox())!;
+  return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+}
+
+type Point = { x: number; y: number };
+
+/** The corner of the score, where the loop's layer sits, on the screen now (the line may have moved). */
+async function origin(page: Page): Promise<Point> {
+  const b = (await page.locator(".loop-layer").boundingBox())!;
+  return { x: b.x, y: b.y };
+}
+
+/** Drags a loop handle to the middle of a bar with the mouse, in small steps as a finger does. */
+async function dragHandle(page: Page, which: "from" | "to" | "mid", bar: Point) {
+  const from = await centre(page.getByTestId(`loop-handle-${which}`));
+  // The bar is given in the score's own place: where it is on the screen now.
+  const o = await origin(page);
+  const to = { x: o.x + bar.x, y: o.y + bar.y };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+}
+
+/**
+ * Turns the loop on over the whole of Kokeilulaulu (four bars of 2 s), notes where each bar is
+ * on the screen from the shaded area, and shortens the loop to bars 1–2.
+ */
+async function loopFirstTwoBars(page: Page) {
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await expect(page.getByTestId("loop-tag")).toHaveText("1–4");
+  const areas = page.getByTestId("loop-area");
+  await expect(areas).toHaveCount(4);
+  const o = await origin(page);
+  const bars = (await Promise.all([0, 1, 2, 3].map((i) => centre(areas.nth(i))))).map((b) => ({ x: b.x - o.x, y: b.y - o.y }));
+  const end = page.getByRole("group", { name: "Loppu" });
+  await end.getByRole("button", { name: "Tahti aiemmin" }).click();
+  await end.getByRole("button", { name: "Tahti aiemmin" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await expect(page.getByTestId("loop-tag")).toHaveText("1–2");
+  await expect(areas).toHaveCount(2);
+  return bars;
+}
+
+/** Drags each of the three handles and checks the loop's bars, and that nothing played. */
+async function dragsAllThree(page: Page, bars: Point[]) {
+  const tag = page.getByTestId("loop-tag");
+  // The end's handle to bar 3: bars 1–3.
+  await dragHandle(page, "to", bars[2]!);
+  await expect(tag).toHaveText("1–3");
+  // Neither sought nor slid the line: the music is still at the first bar.
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "0");
+  // The start's handle to bar 2: bars 2–3, and the music, at bar 1, moves into the loop.
+  await dragHandle(page, "from", bars[1]!);
+  await expect(tag).toHaveText("2–3");
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "1");
+  // The middle handle (taken at bar 2 or 3) to the last bar: the loop keeps its length and stops
+  // at the song's end, bars 3–4.
+  await dragHandle(page, "mid", bars[3]!);
+  await expect(tag).toHaveText("3–4");
+  // …and back to the first bar: bars 1–2.
+  await dragHandle(page, "mid", bars[0]!);
+  await expect(tag).toHaveText("1–2");
+  // The start never passes the end: dragged past it, the loop is one bar.
+  await dragHandle(page, "from", bars[2]!);
+  await expect(tag).toHaveText("2");
+  // Dragging never played the song.
+  await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+  // The loop is remembered as dragged.
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await expect(page.getByTestId("loop-from")).toHaveText("Tahti 2");
+  await expect(page.getByTestId("loop-to")).toHaveText("Tahti 2");
+}
+
+test("a singer drags the loop's three handles on the one-line score (#152)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  // The area and its handles show only while the loop is on.
+  await expect(page.getByTestId("loop-area")).toHaveCount(0);
+  await expect(page.getByTestId("loop-handle-from")).toHaveCount(0);
+  const bars = await loopFirstTwoBars(page);
+  await dragsAllThree(page, bars);
+});
+
+test("a singer drags the loop's three handles in the page view (#152)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  const scrollY = await page.evaluate(() => window.scrollY);
+  const bars = await loopFirstTwoBars(page);
+  await dragsAllThree(page, bars);
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+});
+
+test.describe("Firefox on Android (moving picture pieces)", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0" });
+  test("the loop's area moves with the pieces, and its handles drag there too", async ({ page }) => {
+    await page.goto("/c/public/esittely");
+    await choosePartIfAsked(page, "Tenori");
+    await page.getByRole("button", { name: "Selvä" }).click();
+    await expect(page.locator(".score-pieces canvas").first()).toBeVisible();
+    const bars = await loopFirstTwoBars(page);
+    // With the cursor, in the layer the pieces' animation moves.
+    await expect(page.locator(".movers .loop-layer")).toHaveCount(1);
+    await dragsAllThree(page, bars);
+  });
+});
+
+async function edgeScrolls(page: Page) {
+  await page.goto("/c/public/pitka");
+  // A long song's first drawing takes a while.
+  await expect(shownScore(page)).toBeVisible({ timeout: 30_000 });
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  // Halfway through a long song, its bars wider than the screen.
+  await page.locator("input.progress").fill("300");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  const shown = await page.getByTestId("loop-tag").textContent();
+  const first = Number(shown!.split("–")[0]);
+  expect(first).toBeGreaterThan(10);
+  const line = (await page.getByTestId("score-scroll").boundingBox())!;
+  const handle = await centre(page.getByTestId("loop-handle-from"));
+  expect(handle.x).toBeGreaterThan(line.x + 60);
+  // Where the score's corner is: the line moved as a whole, or as Firefox's pieces.
+  const slide = async () => Math.round((await origin(page)).x);
+  const before = await slide();
+  const bar = await page.getByTestId("cursor").getAttribute("data-measure");
+  await page.mouse.move(handle.x, handle.y);
+  await page.mouse.down();
+  await page.mouse.move(line.x + 5, handle.y, { steps: 6 });
+  await page.waitForTimeout(2_500);
+  // The line slid back under the finger, and the loop's start went with it, past the bars first shown.
+  expect(await slide()).toBeGreaterThan(before + 100);
+  const held = await page.getByTestId("loop-tag").textContent();
+  expect(Number(held!.split("–")[0])).toBeLessThan(first);
+  await page.mouse.up();
+  // Let go, the line is back at the music, which was in the loop and never moved.
+  await expect.poll(slide).toBeLessThan(before + 2);
+  expect(await slide()).toBeGreaterThan(before - 2);
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", bar!);
+  await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+}
+
+test("in the one-line view, a handle held at the screen's edge scrolls the line along (#152)", async ({ page }) => {
+  await edgeScrolls(page);
+});
+
+test.describe("Firefox on Android, a handle at the edge", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0" });
+  test("scrolls the moving pieces along too (#152)", async ({ page }) => {
+    // Cutting a long song into pieces takes this browser some 25 s.
+    test.setTimeout(120_000);
+    await edgeScrolls(page);
+  });
+});
