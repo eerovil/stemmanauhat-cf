@@ -137,15 +137,34 @@ test.describe("pinch zoom (#151)", () => {
     expect(await page.evaluate(() => localStorage.getItem("stemmanauhat:zoom"))).toBe("1.3");
 
     // Playing, a swipe pauses only for the moment; Space during it means "stop", and it stays stopped.
-    const box = (await page.getByTestId("score-scroll").boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+    // Swipes move through the song in the one-line view ("Kaikki") only.
+    await page.getByRole("button", { name: "Säädöt" }).click();
+    await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Kaikki" }).click();
+    await page.getByRole("button", { name: "Sulje säädöt" }).click();
     await page.keyboard.press("Space");
     await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
-    for (let i = 0; i < 3; i++) await page.mouse.wheel(80, 0);
     await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+    const start = await page.getByTestId("time").innerText();
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+    // The swipe and the Space go in one go, well inside the swipe's 250 ms settle time;
+    // between them the sound waits and the time shown has moved on.
+    const during = await page.getByTestId("score-scroll").evaluate(async (el) => {
+      const time = () => document.querySelector("[data-testid=time]")?.textContent;
+      const before = time();
+      el.dispatchEvent(new WheelEvent("wheel", { deltaX: 40, bubbles: true, cancelable: true }));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const swiped = { moved: time() !== before, paused: !!document.querySelector("button[aria-label='Soita']") };
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+      return swiped;
+    });
+    expect(during).toEqual({ moved: true, paused: true });
     await page.waitForTimeout(400);
     await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
     const at = await page.getByTestId("time").innerText();
+    expect(at).not.toBe(start);
     await page.waitForTimeout(600);
     await expect(page.getByTestId("time")).toHaveText(at);
 
