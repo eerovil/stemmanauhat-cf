@@ -703,7 +703,9 @@ function scrollTo(t: number) {
   const vertical = verticalOffset(box.clientHeight);
   // A drag past a repeat sign peeks the line sideways (#157): the pinned signs follow it too.
   const offset = Math.max(0, curveAt(curve, t) - shift) + peek;
-  score.pin(offset, vertical, shift);
+  // The practice loop's handles must stay seen and held: the pinned signs give way to them.
+  const h = handles.value;
+  score.pin(offset, vertical, shift, h ? [h.from.x - offset, h.to.x - offset, h.mid.x - offset] : []);
   if (wantsFilePlayback() && mixer) {
     pieces ??= new SlidingPieces(box);
     pieces.build(score.version, scoreBox.value?.querySelector("svg:not(.highlights)") ?? null, wrap);

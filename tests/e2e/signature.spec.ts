@@ -10,7 +10,8 @@ import { choosePartIfAsked } from "./helpers";
 //   12 two sharps (a natural cancels the flat), 4/4 again (22 s)
 //   16 three sharps                               (30 s)
 //   19 the first staff goes to the bass clef, drawn at the end of this bar, so from bar 21 on (38 s)
-const BARS = 24;
+//   24 C major: no sharps or flats, only naturals cancelling the three sharps (46 s)
+const BARS = 26;
 
 /**
  * The glyph shapes of every sign group of a kind under `root`, in document order; with
@@ -28,13 +29,13 @@ const KEY_SIZE: Record<number, number> = { 0: 1, 12: 2, 16: 3 };
  * What the pinned signature must show: for each kind, the bar whose own drawing it was
  * copied from (the clef per staff, the others the same bar on both).
  */
-async function expectPinned(page: Page, source: { clef: [number, number]; key: number; time: number }) {
+async function expectPinned(page: Page, source: { clef: [number, number]; key: number | null; time: number }) {
   const score = page.getByTestId("score").locator("svg:not(.highlights)");
   const bars = score.locator("g.vf-measure");
   const pinned = page.getByTestId("signature").locator("svg:not([hidden])");
   const wanted = [
     ["clef", [source.clef[0], BARS + source.clef[1]]],
-    ["keysignature", [source.key, BARS + source.key]],
+    ...(source.key === null ? [] : [["keysignature", [source.key, BARS + source.key]]] as const),
     ["timesignature", [source.time, BARS + source.time]],
   ] as const;
   for (const [kind, [first, second]] of wanted) {
@@ -48,9 +49,9 @@ async function expectPinned(page: Page, source: { clef: [number, number]; key: n
   // Every sign is really drawn: OSMD also draws invisible (fully transparent) clefs at the end of a bar.
   const fills = await pinned.locator("g path").evaluateAll((paths) => paths.map((p) => p.getAttribute("fill")));
   expect(fills.filter((f) => /^#[0-9a-f]{6}00$/i.test(f ?? ""))).toEqual([]);
-  // Each staff has its clef, key and time signature (here, 2 staves).
+  // Each staff has its clef, key and time signature (here, 2 staves); a key of no sharps or flats pins none.
   for (const kind of ["clef", "keysignature", "timesignature"] as const) {
-    expect(await pinned.locator(`g.vf-${kind}`).count(), kind).toBe(2);
+    expect(await pinned.locator(`g.vf-${kind}`).count(), kind).toBe(kind === "keysignature" && source.key === null ? 0 : 2);
   }
 }
 
@@ -71,7 +72,7 @@ test("the clef, key and time signature in force stay at the left edge as the lin
 
   // Bar 7: the first bar's signs, over the line, in the place they had.
   await progress.fill("12");
-  await expect(page.locator(".info-meta")).toContainText("Tahti 7 / 24");
+  await expect(page.locator(".info-meta")).toContainText("Tahti 7 / 26");
   await expect(pinned).toBeVisible();
   await expectPinned(page, { clef: [0, 0], key: 0, time: 0 });
   expect(Math.abs((await leftOf(pinned.locator("svg:not([hidden]) g.vf-clef").first())) - startLeft)).toBeLessThan(1);
@@ -81,12 +82,12 @@ test("the clef, key and time signature in force stay at the left edge as the lin
 
   // Bar 11, after 3/4 began at bar 9: only the time signature changed.
   await progress.fill("19");
-  await expect(page.locator(".info-meta")).toContainText("Tahti 11 / 24");
+  await expect(page.locator(".info-meta")).toContainText("Tahti 11 / 26");
   await expectPinned(page, { clef: [0, 0], key: 0, time: 8 });
 
   // Bar 15, after bar 13's two sharps and 4/4: the key and time together.
   await progress.fill("26");
-  await expect(page.locator(".info-meta")).toContainText("Tahti 15 / 24");
+  await expect(page.locator(".info-meta")).toContainText("Tahti 15 / 26");
   await expectPinned(page, { clef: [0, 0], key: 12, time: 12 });
   // Bar 13 draws a natural cancelling the flat before its two sharps; only the sharps stay pinned.
   expect(await score.locator("svg:not(.highlights) g.vf-measure").nth(12).locator("g.vf-keysignature").first().locator("path").count()).toBe(3);
@@ -94,13 +95,19 @@ test("the clef, key and time signature in force stay at the left edge as the lin
 
   // Bar 20, after bar 17's three sharps alone: the key only.
   await progress.fill("36");
-  await expect(page.locator(".info-meta")).toContainText("Tahti 20 / 24");
+  await expect(page.locator(".info-meta")).toContainText("Tahti 20 / 26");
   await expectPinned(page, { clef: [0, 0], key: 16, time: 12 });
 
   // Bar 23, after the first staff went to the bass clef at bar 21: the clef of that staff only.
   await progress.fill("42");
-  await expect(page.locator(".info-meta")).toContainText("Tahti 23 / 24");
+  await expect(page.locator(".info-meta")).toContainText("Tahti 23 / 26");
   await expectPinned(page, { clef: [19, 0], key: 16, time: 12 });
+
+  // Bar 26, after bar 25 went to C major: its naturals slid by, and no key is pinned.
+  await progress.fill("49");
+  await expect(page.locator(".info-meta")).toContainText("Tahti 26 / 26");
+  expect(await score.locator("svg:not(.highlights) g.vf-measure").nth(24).locator("g.vf-keysignature").first().locator("path").count()).toBe(3);
+  await expectPinned(page, { clef: [19, 0], key: null, time: 12 });
 
   // Back at the start (a repeat or the progress bar): the line's own signs again.
   await progress.fill("0");
@@ -120,6 +127,92 @@ test("the page view draws its own signs on every line, so nothing is pinned", as
   await expect(page.getByTestId("signature").locator("svg")).toHaveCount(0);
 });
 
+test("at a size where the signs would cover the note being sung, they are left off", async ({ page }) => {
+  await page.goto("/c/public/merkinnat");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const score = page.getByTestId("score");
+  await expect(score).toHaveAttribute("data-widths", /\d/);
+  await page.locator("input.progress").fill("12");
+  await expect(page.getByTestId("signature")).toBeVisible();
+  // The biggest size on a phone: the signs are wider than the room left of the cursor.
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  const bigger = page.getByRole("button", { name: "Suurenna nuottia" });
+  while (await bigger.isEnabled()) await bigger.click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await expect(score).toHaveAttribute("data-widths", /\d/);
+  await page.locator("input.progress").fill("13");
+  await expect(page.locator(".info-meta")).toContainText("Tahti 7 / 26");
+  await expect(page.getByTestId("signature")).toBeHidden();
+  // The line still slides and the cursor is on screen.
+  await expect(page.getByTestId("cursor")).toBeVisible();
+});
+
+/**
+ * The practice loop's handles stay seen and held at the left edge (review of #163): seeking the
+ * loop's start across the pinned signs, they are never drawn over a handle, and the start's
+ * handle can be dragged from under where they were.
+ */
+async function handlesStayClear(page: Page) {
+  const progress = page.locator("input.progress");
+  await progress.fill("12.2");
+  await expect(page.locator(".info-meta")).toContainText("Tahti 7 / 26");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  const tag = page.getByTestId("loop-tag");
+  await expect(tag).toHaveText(/^7–/);
+  const handle = page.getByTestId("loop-handle-from");
+  const pinned = page.getByTestId("signature").locator("svg:not([hidden])");
+  let hiddenOver = 0;
+  let shownBeside = 0;
+  for (let i = 122; i <= 160; i++) {
+    const t = i / 10;
+    await progress.fill(String(t));
+    await page.waitForTimeout(50);
+    const h = (await handle.boundingBox())!;
+    const shown = await page.getByTestId("signature").isVisible();
+    if (shown) {
+      const right = await pinned.evaluate((el) => el.getBoundingClientRect().right);
+      // Drawn only where the handle is clear of them.
+      expect(h.x >= right || h.x + h.width <= 0, `at ${t.toFixed(1)} s the signs cover the handle`).toBe(true);
+      shownBeside++;
+    } else if (h.x < 130 && h.x + h.width > 0) {
+      hiddenOver++;
+    }
+  }
+  // The walk went both ways: the handle passed under where the signs are, and they came back.
+  expect(hiddenOver).toBeGreaterThan(0);
+  expect(shownBeside).toBeGreaterThan(0);
+
+  // With the handle at the left edge, under where the signs were, it is what a press takes.
+  for (let i = 122; i <= 160; i++) {
+    const t = i / 10;
+    await progress.fill(String(t));
+    await page.waitForTimeout(50);
+    const h = (await handle.boundingBox())!;
+    if (h.x + h.width / 2 > 10 && h.x + h.width / 2 < 100) break;
+  }
+  await expect(page.getByTestId("signature")).toBeHidden();
+  const h = (await handle.boundingBox())!;
+  const at = { x: h.x + h.width / 2, y: h.y + h.height / 2 };
+  expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".loop-handle"), at)).toBe(true);
+  // Dragged right, a bar or so: the loop starts later.
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 320, at.y, { steps: 10 });
+  await page.mouse.up();
+  await expect(tag).not.toHaveText(/^7–/);
+}
+
+test("the loop's handles are never under the pinned signs, and drag from the left edge", async ({ page }) => {
+  await page.goto("/c/public/merkinnat");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await expect(page.getByTestId("score")).toHaveAttribute("data-widths", /\d/);
+  await handlesStayClear(page);
+});
+
 // Firefox on Android slides the line as picture pieces (slide.ts); the pinned signs are
 // their own small drawing over those, so they hold there too.
 test.describe("Firefox on Android", () => {
@@ -131,7 +224,15 @@ test.describe("Firefox on Android", () => {
     await page.getByRole("button", { name: "Selvä" }).click();
     await expect(page.locator(".score-pieces canvas").first()).toBeVisible();
     await page.locator("input.progress").fill("42");
-    await expect(page.locator(".info-meta")).toContainText("Tahti 23 / 24");
+    await expect(page.locator(".info-meta")).toContainText("Tahti 23 / 26");
     await expectPinned(page, { clef: [19, 0], key: 16, time: 12 });
+  });
+
+  test("the loop's handles are never under the pinned signs over the pieces either", async ({ page }) => {
+    await page.goto("/c/public/merkinnat");
+    await choosePartIfAsked(page, "Tenori");
+    await page.getByRole("button", { name: "Selvä" }).click();
+    await expect(page.locator(".score-pieces canvas").first()).toBeVisible();
+    await handlesStayClear(page);
   });
 });

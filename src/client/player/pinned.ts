@@ -1,4 +1,5 @@
 import { columns, KINDS, stampAt, type Kind, type Stamp } from "./signature";
+import { HANDLE_WIDTH } from "./loop-handles";
 
 const SVG = "http://www.w3.org/2000/svg";
 /** OSMD draws each sign in a group of its own, directly in the bar's group. */
@@ -147,14 +148,18 @@ export class PinnedSignature {
    * Shows the signs in force when the line is scrolled by `offset` pixels, moved down
    * by `vertical` as the line is. Hidden at the very start, where the line's own
    * signs are on screen, and when they would cover the note being sung: `playhead`
-   * is where it sits, `reach` how far its marker spreads to the left of that.
+   * is where it sits, `reach` how far its marker spreads to the left of that. Hidden too
+   * while a practice loop handle (`handles`, their centres on screen) is under them.
    */
-  show(offset: number, vertical: number, playhead: number, reach: number): void {
+  show(offset: number, vertical: number, playhead: number, reach: number, handles: number[] = []): void {
     const stamps = this.scaled;
     if (!stamps.length) return;
     const index = stampAt(stamps, offset);
-    const fits = stamps[index]!.width <= playhead - reach;
-    const on = offset > 0.5 && fits;
+    const width = stamps[index]!.width;
+    const fits = width <= playhead - reach;
+    // A practice loop handle under the signs would be hidden yet still grabbed: they give way.
+    const clear = handles.every((x) => x - HANDLE_WIDTH / 2 >= width || x + HANDLE_WIDTH / 2 <= 0);
+    const on = offset > 0.5 && fits && clear;
     if (on !== this.visible) {
       this.host.hidden = !on;
       this.visible = on;

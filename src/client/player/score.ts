@@ -316,10 +316,11 @@ export class Score {
 
   /**
    * Shows the signs in force at the left edge of the one-line view, which is scrolled by
-   * `offset` pixels and moved down by `vertical`; `playhead` is where the note being sung is.
+   * `offset` pixels and moved down by `vertical`; `playhead` is where the note being sung is,
+   * `handles` where the practice loop's handles are on screen (their centres).
    */
-  pin(offset: number, vertical: number, playhead: number): void {
-    this.pinned?.show(offset, vertical, playhead, this.noteWidth + 4);
+  pin(offset: number, vertical: number, playhead: number, handles: number[] = []): void {
+    this.pinned?.show(offset, vertical, playhead, this.noteWidth + 4, handles);
   }
 
   private layout(): void {

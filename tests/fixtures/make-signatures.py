@@ -7,7 +7,8 @@ Tenori (treble clef, 8 below) and Basso (bass clef), at 120 bpm:
   bars 9-12  F major, 3/4
   bars 13-16 D major (two sharps; the flat is cancelled by a natural), 4/4 again
   bars 17-24 A major (three sharps), 4/4 (a key change alone)
-  bars 21-24 Tenori moves to the bass clef (a clef change alone)
+  bars 21-26 Tenori moves to the bass clef (a clef change alone)
+  bars 25-26 C major (no sharps or flats: only naturals cancel the three sharps)
 Writes score.musicxml, timing.json, score.mid and manifest.json.
 Run from the repo root: python3 tests/fixtures/make-signatures.py
 """
@@ -24,8 +25,8 @@ NAMES = ["Tenori", "Basso"]
 PITCH = {"Tenori": ("A", 3), "Basso": ("D", 2)}
 
 # (first bar, beats, fifths); each applies from its first bar on.
-CHANGES = [(1, 4, -1), (9, 3, -1), (13, 4, 2), (17, 4, 3)]
-BAR_COUNT = 24
+CHANGES = [(1, 4, -1), (9, 3, -1), (13, 4, 2), (17, 4, 3), (25, 4, 0)]
+BAR_COUNT = 26
 # Tenori's clef changes here: OSMD draws it at the end of the bar before.
 CLEF_CHANGE = (21, "Tenori")
 TEXT = ["la", "li", "lo", "lu"]
