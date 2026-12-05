@@ -4,13 +4,13 @@ import LanguageSwitch from "../components/LanguageSwitch.vue";
 import SiteCredit from "../components/SiteCredit.vue";
 import { t } from "../i18n";
 import { onMounted } from "vue";
-import { hasKeptLinks, restoreKeptLinks, safeNextPath } from "../api";
+import { loadMe, safeNextPath } from "../api";
 const params = new URLSearchParams(location.search);
 const next = params.get("next") ?? "/";
 const failed = params.get("error") === "failed";
 // A browser that lost its cookie but kept its link access in storage (#153) goes straight on.
 onMounted(async () => {
-  if (hasKeptLinks() && (await restoreKeptLinks()).length) location.replace(safeNextPath(next));
+  if ((await loadMe()).restored.length) location.replace(safeNextPath(next));
 });
 </script>
 

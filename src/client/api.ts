@@ -334,39 +334,46 @@ export function forgetKeptLinks(): void {
   saveKept({});
 }
 
-export const hasKeptLinks = (): boolean => Object.keys(keptLinks()).length > 0;
 
 /**
  * Hands the kept links the cookie no longer holds back to the Worker; returns
  * the choirs that came back. A copy the Worker refuses (a new link since, a
  * choir gone) is forgotten, so it is not sent again on every page.
  */
-export async function restoreKeptLinks(linked: string[] = []): Promise<string[]> {
+export async function restoreKeptLinks(linked: string[]): Promise<string[]> {
   const kept = keptLinks();
-  const missing = Object.keys(kept).filter((choir) => !linked.includes(choir));
+  // As many as the Worker reads in one go (KEEP_MAX in src/worker/index.ts); the rest wait for the next page.
+  const missing = Object.keys(kept).filter((choir) => !linked.includes(choir)).slice(0, 20);
   if (!missing.length) return [];
-  let restored: string[] = [];
+  let answer: { restored: string[]; refused: number[] };
   try {
-    restored = (await postJson<{ restored: string[] }>("/auth/restore",
-      { keep: missing.map((choir) => kept[choir]) })).restored;
+    answer = await postJson<{ restored: string[]; refused: number[] }>("/auth/restore",
+      { keep: missing.map((choir) => kept[choir]) });
   } catch {
     return []; // Offline or refused: try again on the next page.
   }
-  for (const choir of missing) if (!restored.includes(choir)) delete kept[choir];
-  saveKept(kept);
-  for (const choir of restored) track("link_restored", { choir });
-  return restored;
+  const now = keptLinks(); // Read again: another tab may have signed out meanwhile.
+  for (const i of answer.refused ?? []) if (missing[i]) delete now[missing[i]];
+  saveKept(now);
+  return answer.restored ?? [];
 }
 
 /**
  * `/api/me`, keeping this browser's link access in its storage and bringing
- * back any the cookie lost; `restored` names the choirs that came back.
+ * back any the cookie lost; `restored` names the choirs that came back. A
+ * choir counts as back only once `/api/me` shows it, so a browser that refuses
+ * the cookie never loops reloading the page.
  */
 export async function loadMe(): Promise<{ me: Me; restored: string[] }> {
   let me = await getJson<Me>("/api/me");
-  if (me.keep && !me.agent) saveKept({ ...keptLinks(), ...me.keep });
-  const restored = me.agent ? [] : await restoreKeptLinks(me.linked);
-  if (restored.length) me = await getJson<Me>("/api/me");
+  if (me.agent) return { me, restored: [] };
+  if (me.keep) saveKept({ ...keptLinks(), ...me.keep });
+  let restored = await restoreKeptLinks(me.linked);
+  if (restored.length) {
+    me = await getJson<Me>("/api/me");
+    restored = restored.filter((choir) => me.linked.includes(choir));
+    for (const choir of restored) track("link_restored", { choir });
+  }
   return { me, restored };
 }
 

@@ -13,6 +13,13 @@ document.addEventListener("submit", (event) => {
   }
 });
 if (location.pathname.startsWith("/signin")) forgetSongLists();
+// The Worker's sign-out lands on `/?out=1` (#153): forget the kept links here too,
+// so a sign-out from a tab still running an older app ends them as well.
+if (new URLSearchParams(location.search).has("out")) {
+  forgetSongLists();
+  forgetKeptLinks();
+  history.replaceState(null, "", "/");
+}
 
 listenForInstall();
 createApp(App).mount("#app");

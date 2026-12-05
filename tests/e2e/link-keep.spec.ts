@@ -45,15 +45,16 @@ test("signing out forgets the kept link too", async ({ page }) => {
   await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
   await expect(page.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), KEEP_KEY)).not.toBeNull();
-  // The sign-out form as the front page has it, so the app's own submit handler runs.
+  // submit() skips the app's own submit handler, as a tab still running an older app
+  // would: the Worker's landing page forgets the copy all the same.
   await page.evaluate(`(() => {
     const form = document.createElement("form");
     form.method = "post";
     form.action = "/auth/logout";
     document.body.appendChild(form);
-    form.requestSubmit();
+    form.submit();
   })()`);
-  await expect(page).not.toHaveURL(/\/c\/jm/);
+  await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/$/);
   expect(await page.evaluate((key) => localStorage.getItem(key), KEEP_KEY)).toBeNull();
   expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(401);
 });
@@ -67,4 +68,15 @@ test("a kept copy the Worker refuses is forgotten and lets nobody in", async ({ 
   expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(401);
   // Only JSON: a form posted from another site cannot reach it.
   expect((await page.request.post("/auth/restore", { form: { keep: "x" } })).status()).toBe(403);
+});
+
+test("the sign-in page keeps a copy the cookie still holds", async ({ page }) => {
+  await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
+  await expect(page.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), KEEP_KEY)).not.toBeNull();
+  // A failed Google sign-in lands here with the link cookie still in place.
+  await page.goto("/signin?error=failed");
+  await expect(page.getByRole("link", { name: "Kirjaudu Google-tilillä" })).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(await page.evaluate((key) => Object.keys(JSON.parse(localStorage.getItem(key) ?? "{}")), KEEP_KEY)).toEqual(["jm"]);
 });

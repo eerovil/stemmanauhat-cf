@@ -16,6 +16,8 @@ import { base64UrlEncode, cookieValue, readValue, signValue } from "./signing";
 const OAUTH_COOKIE = "stemmanauhat_oauth";
 const OAUTH_SECONDS = 10 * 60;
 const LINK_TRIES_PER_HOUR = 10;
+/** The most kept link copies one `/auth/restore` reads (#153); the client sends no more. */
+const KEEP_MAX = 20;
 
 interface Ctx {
   env: Env;
@@ -61,7 +63,8 @@ async function route(ctx: Ctx): Promise<Response> {
   if (path === "/auth/agent" && method === "GET") return agentLogin(ctx);
   if (path === "/auth/callback" && method === "GET") return callback(ctx);
   if (path === "/auth/logout" && method === "POST") {
-    return redirect("/", { "Set-Cookie": clearSessionCookie() });
+    // `?out=1` tells the page to forget the device's kept links (#153), even after a sign-out from an old tab.
+    return redirect("/?out=1", { "Set-Cookie": clearSessionCookie() });
   }
   if (path === "/auth/restore" && method === "POST") return restoreLinks(ctx);
   if (path === "/api/me" && method === "GET") return me(ctx);
@@ -296,22 +299,27 @@ async function restoreLinks(ctx: Ctx): Promise<Response> {
     return json({ error: "refused" }, 403);
   }
   const body = await ctx.request.json().catch(() => null) as { keep?: unknown } | null;
-  const tokens = Array.isArray(body?.keep) ? body.keep.slice(0, 20) : [];
+  const tokens = Array.isArray(body?.keep) ? body.keep.slice(0, KEEP_MAX) : [];
   const links = { ...(ctx.session?.links ?? {}) };
   const restored: string[] = [];
-  for (const token of tokens) {
+  // The places in `keep` of the copies that will never count (forged, expired, a new
+  // link since), so the browser forgets them; one the cookie already holds is not one.
+  const refused: number[] = [];
+  for (const [i, token] of tokens.entries()) {
     const keep = await readLinkKeep(ctx.secret, token, ctx.now);
-    if (!keep || links[keep.choir] === keep.generation) continue;
-    const facts = await loadFacts(ctx.env.DB, ctx.session, keep.choir);
-    if (facts.choirPublic || facts.choirStaging || facts.linkGeneration !== keep.generation) continue;
+    if (keep && links[keep.choir] === keep.generation) continue;
+    const facts = keep && await loadFacts(ctx.env.DB, ctx.session, keep.choir);
+    if (!keep || !facts || facts.choirPublic || facts.choirStaging || facts.linkGeneration !== keep.generation) {
+      refused.push(i);
+      continue;
+    }
     links[keep.choir] = keep.generation;
     restored.push(keep.choir);
   }
-  if (!restored.length) return json({ restored });
-  const cookie = await sessionCookie(ctx.secret, { email: ctx.session?.email, links }, ctx.now);
-  return new Response(JSON.stringify({ restored }), {
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": cookie },
-  });
+  const body2 = JSON.stringify({ restored, refused });
+  const headers = new Headers({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  if (restored.length) headers.set("Set-Cookie", await sessionCookie(ctx.secret, { email: ctx.session?.email, links }, ctx.now));
+  return new Response(body2, { headers });
 }
 
 /** Choirs this browser is in only by link, which its Google account could join. */
