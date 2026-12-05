@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { type Browser, expect, type Page, test } from "@playwright/test";
 import { linkKeep } from "../../src/worker/links";
 import { sessionCookie } from "../../src/worker/session";
-import { fetchIn, PASSPHRASE } from "./helpers";
+import { fetchIn, PASSPHRASE, signInAs } from "./helpers";
 
 // Link access is kept in the device's own storage as well as in the cookie (#153):
 // a browser that loses the cookie still gets back into the choir without the link.
@@ -78,6 +78,8 @@ test("signing out forgets the kept link too", async ({ page }) => {
 
 test("a kept copy the Worker refuses is forgotten and lets nobody in", async ({ page }) => {
   await page.goto("/signin");
+  // Its own look at the stored copies is over before the test plants one, or it races the next page.
+  await page.waitForLoadState("networkidle");
   await page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ jm: "eyJrZWVwIjoibGluayJ9.forged" })), KEEP_KEY);
   await page.goto("/");
   await expect(page.getByRole("link", { name: "Kirjaudu Google-tilillä" })).toBeVisible();
@@ -136,7 +138,9 @@ test("an address carrying ?out=1 does not forget the kept link", async ({ page }
 test("a copy brought back is renewed, also on a page that does not reload", async ({ page, context }) => {
   await joinJm(page);
   // A copy about to run out, as an old visit would have left it (jm's link is generation 1 in the seed).
-  const old = await linkKeep(SECRET, "jm", 1, 0, Math.floor(Date.now() / 1000) + 120);
+  // It was made after a sign-out (`since` set); the browser has since lost every cookie, the sign-out
+  // time's too, so the renewed copy carries `since` 0 and must still replace it.
+  const old = await linkKeep(SECRET, "jm", 1, Date.now() - 86_400_000, Math.floor(Date.now() / 1000) + 120);
   await page.evaluate(([key, value]) => localStorage.setItem(key!, JSON.stringify({ jm: value })), [KEEP_KEY, old]);
   await context.clearCookies();
 
@@ -192,6 +196,8 @@ test("the song list's cache holds no copy of the link", async ({ page }) => {
 
 test("a refusal still on its way leaves a newer copy another tab saved", async ({ page, context }) => {
   await page.goto("/signin");
+  // Its own look at the stored copies is over before the test plants one, or it races the next page.
+  await page.waitForLoadState("networkidle");
   await page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ jm: "eyJrZWVwIjoibGluayJ9.forged" })), KEEP_KEY);
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -235,6 +241,8 @@ test("a copy from before a sign-out lets nobody in, even if no page tidied up af
 
 test("a newer kept copy brings the choir back even when the cookie holds an old link", async ({ page, context }) => {
   await page.goto("/signin");
+  // Its own look at the stored copies is over before the test plants one, or it races the next page.
+  await page.waitForLoadState("networkidle");
   // The cookie holds a link generation that no longer counts; the device keeps the current one.
   const stale = (await sessionCookie(SECRET, { links: { jm: 0 }, since: 0 }, Math.floor(Date.now() / 1000))).split(";")[0]!;
   const [name, value] = [stale.slice(0, stale.indexOf("=")), stale.slice(stale.indexOf("=") + 1)];
@@ -258,7 +266,7 @@ test("a late /api/me answer never replaces a newer copy another tab saved", asyn
   const asked = page.waitForRequest("**/api/me");
   await page.goto("/c/jm");
   await asked;
-  // Meanwhile another tab saves a newer copy (here: one that runs for longer).
+  // Meanwhile another tab saves a newer copy of the same link (one that runs for longer).
   const newer = await linkKeep(SECRET, "jm", 1, 0, Math.floor(Date.now() / 1000) + 400 * 86400);
   const other = await context.newPage();
   await other.goto("/signin?error=failed");
@@ -275,4 +283,66 @@ test("a late /api/me answer never replaces a newer copy another tab saved", asyn
   await context.clearCookies();
   await page.goto("/");
   await expect(page).toHaveURL(/\/c\/jm$/);
+});
+
+/** The link generation of the copy stored for `choir`, read from its signed payload. */
+async function storedGeneration(page: Page, choir: string): Promise<number> {
+  const token = (JSON.parse((await stored(page)) ?? "{}") as Record<string, string>)[choir]!;
+  const payload = token.slice(0, token.indexOf(".")).replace(/-/g, "+").replace(/_/g, "/");
+  return (JSON.parse(Buffer.from(payload, "base64").toString()) as { generation: number }).generation;
+}
+
+/** Calls the admin page's link action as the seeded admin, in a browser of its own. */
+async function adminLink(browser: Browser, body: object): Promise<{ url?: string }> {
+  const admin = await browser.newContext();
+  const page = await admin.newPage();
+  await signInAs(page, "/admin", "yllapito@example.com");
+  await expect(page.locator('[data-choir="jm"]')).toBeVisible();
+  const answer = await page.evaluate(async (b) => (await fetch("/api/admin/link", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b),
+  })).json(), body) as { url?: string };
+  await admin.close();
+  return answer;
+}
+
+// Last in this file: it moves jm's link on, and puts the seeded passphrase back (a later generation).
+test("a late /api/me answer never replaces a new link's copy another tab saved", async ({ page, context, browser }) => {
+  await joinJm(page);
+  const first = await storedGeneration(page, "jm");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/me", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  const asked = page.waitForRequest("**/api/me");
+  await page.goto("/c/jm");
+  await asked;
+  try {
+    // Meanwhile the choir gets a new link, and another tab opens it: that copy is the next generation.
+    const { url } = await adminLink(browser, { choir: "jm", renew: true });
+    const other = await context.newPage();
+    await other.goto(new URL(url!).pathname + new URL(url!).search);
+    await expect(other.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
+    await expect.poll(() => storedGeneration(other, "jm")).toBe(first + 1);
+    const newer = JSON.parse((await stored(other))!).jm as string;
+    await other.close();
+
+    // The held answer carries the old generation's copy: it does not replace the new one.
+    const answered = page.waitForResponse("**/api/me");
+    release();
+    await answered;
+    await page.waitForLoadState("networkidle");
+    expect(JSON.parse((await stored(page))!).jm).toBe(newer);
+    // And the new copy brings the choir back once the cookie is lost.
+    await page.unroute("**/api/me");
+    await context.clearCookies();
+    await page.goto("/");
+    await expect(page).toHaveURL(/\/c\/jm$/);
+    expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(200);
+  } finally {
+    release();
+    await adminLink(browser, { choir: "jm", passphrase: PASSPHRASE });
+  }
 });

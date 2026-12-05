@@ -365,7 +365,11 @@ function keepFresh(me: Me, started: number): void {
   saveKept(kept);
 }
 
-/** Whether copy `a` is newer than `b`: a later link generation, then a later sign-out time, then a later expiry. */
+/**
+ * Whether copy `a` is newer than `b`: a later link generation, then a later expiry (the copy made
+ * later), and only for copies made in the same second the later sign-out time. A sign-out time
+ * from a cookie the browser has since lost never outranks a later copy (#153).
+ */
 function newer(a: string, b: string): boolean {
   const [x, y] = [copyOrder(a), copyOrder(b)];
   if (!y) return true;
@@ -374,12 +378,12 @@ function newer(a: string, b: string): boolean {
   return false;
 }
 
-/** The signed copy's own generation, sign-out time and expiry (the Worker checks the signature). */
+/** The signed copy's own generation, expiry and sign-out time (the Worker checks the signature). */
 function copyOrder(token: string): number[] | null {
   try {
     const payload = token.slice(0, token.indexOf(".")).replace(/-/g, "+").replace(/_/g, "/");
     const v = JSON.parse(atob(payload)) as { generation?: unknown; since?: unknown; exp?: unknown };
-    const order = [v.generation, v.since, v.exp];
+    const order = [v.generation, v.exp, v.since];
     return order.every((n) => typeof n === "number") ? order as number[] : null;
   } catch {
     return null;
