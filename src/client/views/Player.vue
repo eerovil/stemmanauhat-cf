@@ -38,8 +38,8 @@ const myPart = ref(0);
 const rate = ref(1);
 const playing = ref(false);
 /**
- * What a drag or swipe under way will do when it lands (play or stay paused), or null. The play
- * button shows this mid-scrub; `playing` stays the sound itself, for the loop and the listen record.
+ * What a finger drag under way will do when it lands (play or stay paused), or null. The play
+ * button shows this mid-drag; `playing` stays the sound itself, for the loop and the listen record.
  */
 const scrubPlays = ref<boolean | null>(null);
 const buttonPlaying = computed(() => scrubPlays.value ?? playing.value);
@@ -528,7 +528,7 @@ let lockScreen: LockScreen | null = null;
  * lock screen's buttons change what the new one starts with.
  */
 let handoff: { t: number; resume: boolean } | null = null;
-/** Whether the singer wants the song playing: a drag or swipe pauses it only for the moment. */
+/** Whether the singer wants the song playing: a finger drag pauses it only for the moment. */
 const wantsPlaying = () => (drag?.moved ? drag.resume : mixer ? mixer.playing : handoff?.resume ?? false);
 /** The song's name and makers; the singing voice's credit too while it sings (AGENTS.md). */
 function showSongOnLockScreen() {
@@ -814,16 +814,22 @@ function wheelZoom(next: number) {
 /**
  * A Mac trackpad (#151). A pinch comes as a wheel with Ctrl held (Chrome,
  * Firefox, Edge) or as Safari's gesture events; either changes the note size, never the
- * page's zoom. In the one-line view a two-finger swipe moves through the song as a drag does.
+ * page's zoom. In the one-line view a two-finger swipe moves the song on or back without pausing it.
  */
 let pinchWheel = { zoom: 1, scale: 1 };
 let gesture: { zoom: number } | null = null;
 /**
- * A wheel's swipe moves the song as it plays, like the progress bar: no pause. Where it has got
- * to, and the timer that jumps there; a jump at most every SWIPE_SEEK_MS, so the sound keeps up.
+ * A wheel's swipe moves the song as it plays, like the progress bar: no pause. A jump at most every
+ * SWIPE_SEEK_MS, so the sound keeps up; the swipe's pixels in between wait in `px`, and are measured
+ * from where the music is when they land, never from an older place it has since played past.
  */
-let swipe: { t: number; timer: number } | null = null;
+let swipe: { px: number; timer: number } | null = null;
 const SWIPE_SEEK_MS = 100;
+function swipeBy(px: number) {
+  if (!mixer || !curve) return;
+  const from = mixer.time();
+  seek(Math.max(0, Math.min(duration.value, timeAtX(curve, curveAt(curve, from) + px, from))));
+}
 function onWheel(event: WheelEvent) {
   if (event.ctrlKey) {
     event.preventDefault();
@@ -840,14 +846,13 @@ function onWheel(event: WheelEvent) {
   const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
   if (raw === 0) return;
   event.preventDefault();
-  const from = swipe?.t ?? mixer.time();
-  const t = Math.max(0, Math.min(duration.value, timeAtX(curve, curveAt(curve, from) + wheelPixels(raw, event.deltaMode), from)));
-  if (swipe) { swipe.t = t; return; }
-  seek(t);
-  swipe = { t, timer: window.setTimeout(() => {
-    const last = swipe!.t;
+  const px = wheelPixels(raw, event.deltaMode);
+  if (swipe) { swipe.px += px; return; }
+  swipeBy(px);
+  swipe = { px: 0, timer: window.setTimeout(() => {
+    const rest = swipe!.px;
     swipe = null;
-    if (last !== t) seek(last);
+    if (rest) swipeBy(rest);
   }, SWIPE_SEEK_MS) };
 }
 /** Safari's own pinch (a Mac trackpad); an iPhone's pinch is already the touches'. */
@@ -1154,7 +1159,7 @@ let flagThanksTimer: number | undefined;
 
 function startFlag() {
   sheetOpen.value = false;
-  // A drag or swipe still under way lands paused too.
+  // A finger drag still under way lands paused too.
   if (drag?.moved) drag.resume = false;
   if (mixer?.playing) {
     mixer.pause();

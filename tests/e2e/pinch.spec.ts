@@ -158,6 +158,24 @@ test.describe("pinch zoom (#151)", () => {
     // It jumped ahead by more than the playing alone, and plays on with sound.
     expect(await position()).toBeGreaterThan(before + 0.6);
     await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1");
+    // A gentle swipe: a step, then a tiny one inside the same 100 ms batch. The batch's jump is
+    // measured from where the music has played on to, so it never pulls the song back. Every jump
+    // tells the lock screen its exact place, so those places are the jumps.
+    const jumps = await page.getByTestId("score-scroll").evaluate(async (el) => {
+      const places: number[] = [];
+      const set = navigator.mediaSession.setPositionState.bind(navigator.mediaSession);
+      navigator.mediaSession.setPositionState = (p) => { if (p?.position !== undefined) places.push(p.position); set(p); };
+      const wheel = (dx: number) => el.dispatchEvent(new WheelEvent("wheel", { deltaX: dx, bubbles: true, cancelable: true }));
+      wheel(20);
+      await new Promise((r) => setTimeout(r, 20));
+      wheel(1);
+      await new Promise((r) => setTimeout(r, 160));
+      navigator.mediaSession.setPositionState = set;
+      return places;
+    });
+    expect(jumps.length).toBeGreaterThanOrEqual(2);
+    // The music played on about 0.1 s between the two jumps; the second is past that, not behind it.
+    expect(jumps[jumps.length - 1]! - jumps[0]!).toBeGreaterThan(0.05);
     // Space right after the swipe pauses, and it stays paused.
     await page.keyboard.press("Space");
     await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
