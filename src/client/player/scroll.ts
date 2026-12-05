@@ -71,26 +71,32 @@ export function timeAfter(curve: ScrollCurve, from: number, distance: number): n
   const start = Math.min(last - 1, Math.max(0, Math.floor(from / step)));
   // Within the sample just before a jump the music is still on the near side of it.
   const x = (isCut(start + 1) ? xs[start]! : curveAt(curve, from)) + distance;
+  const spans = (k: number) => x >= Math.min(xs[k]!, xs[k + 1]!) && x <= Math.max(xs[k]!, xs[k + 1]!);
   /** The time in sample interval k (k to k + 1) that shows x, or null when it does not. */
   const within = (k: number): number | null => {
-    if (isCut(k + 1)) return null;
+    if (isCut(k + 1) || !spans(k)) return null;
     const a = xs[k]!;
     const b = xs[k + 1]!;
-    if (x < Math.min(a, b) || x > Math.max(a, b)) return null;
     return (k + (b !== a ? (x - a) / (b - a) : distance > 0 ? 0 : 1)) * step;
   };
+  // When no moment shows x (bars the music skips there, such as a first ending on the
+  // second time round), the drag lands on the far side of the first jump over x, not at
+  // the song's end or start.
+  let over: number | null = null;
   if (distance > 0) {
     for (let k = start; k < last; k++) {
       const t = within(k);
       if (t !== null && t >= from) return t;
+      if (over === null && isCut(k + 1) && spans(k)) over = (k + 1) * step;
     }
-    return last * step;
+    return over ?? last * step;
   }
   for (let k = start; k >= 0; k--) {
     const t = within(k);
     if (t !== null && t <= from) return t;
+    if (over === null && isCut(k + 1) && spans(k)) over = k * step;
   }
-  return 0;
+  return over ?? 0;
 }
 
 /**
