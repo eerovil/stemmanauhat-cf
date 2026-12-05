@@ -17,7 +17,15 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
 
 - **Who gets in:** a Google account on the choir's email list, or a browser that opened the choir's
   old link (`/?user=jm&passphrase=...`). The old link is checked against a hash in D1 and then
-  removed from the address bar. `public` is open to everyone. Admins manage the lists and the
+  removed from the address bar. The browser keeps that access in its session cookie and, signed by
+  the Worker, in its own storage too (#153): when the cookie is lost but the storage is not, the
+  next page hands it back (`/auth/restore`) and the singer is in again without the link
+  (usage event `link_restored`; a restore writes one `stemmanauhat_link_<choir>` cookie, never the
+  session). A new link ends both. Signing out writes the browser's sign-out time (`stemmanauhat_out_at`):
+  every session, restore, kept copy and Google sign-in made before it is refused from then on, even one
+  still on its way, and the page forgets its kept copies. One exception: a browser that loses all its
+  cookies (the sign-out time with them) while still holding copies from before a sign-out, because its
+  tab closed before the landing page ran, can bring those copies back. `public` is open to everyone. Admins manage the lists and the
   passphrases at `/admin`.
 - **Songs:** song-app writes each version to R2 under `songs/<choir>/<slug>/<version>/` and points
   a D1 `songs` row at it. The format is in song-app's `docs/stemmanauhat-site.md`.
