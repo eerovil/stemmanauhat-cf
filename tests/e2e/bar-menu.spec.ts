@@ -47,11 +47,19 @@ test("a finger held on a bar opens its menu, which repeats that bar and turns th
   await expect(menu).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
 
-  // Four bars from a bar near the screen's left edge (shorter at the song's end, bar 4).
+  // Up to four bars from a bar near the screen's left edge (shorter at the song's end, bar 4).
   await hold(page, 40, looped.y);
   const k = Number((await menu.locator(".press-title").textContent())!.match(/\d+/)![0]);
-  await menu.getByRole("menuitem", { name: "Toista 4 tahtia tästä" }).click();
-  await expect(page.getByTestId("loop-tag")).toHaveText(k === 4 ? "4" : `${k}–4`);
+  // Kokeilulaulu has four bars: from bar k there are 5 − k left, and with one left the item is not there.
+  const left = 5 - k;
+  if (left > 1) {
+    await menu.getByRole("menuitem", { name: `Toista ${left} tahtia tästä` }).click();
+    await expect(page.getByTestId("loop-tag")).toHaveText(`${k}–4`);
+  } else {
+    await expect(menu.getByRole("menuitem", { name: /tahtia tästä/ })).toHaveCount(0);
+    await menu.getByRole("menuitem", { name: "Toista tätä tahtia" }).click();
+    await expect(page.getByTestId("loop-tag")).toHaveText("4");
+  }
 
   // A right click opens the menu on a computer; Kertaus pois turns the loop off.
   const now = await centre(page.getByTestId("loop-area").first());
@@ -76,5 +84,27 @@ test("Soita tästä tahdista plays from the held bar (#158)", async ({ page }) =
   await menu.getByRole("menuitem", { name: "Soita tästä tahdista" }).click();
   await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
   await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", new RegExp(`^(${bar - 1}|${bar})$`));
+  await page.getByRole("button", { name: "Tauko" }).click();
+});
+
+test("Soita tästä tahdista on a bar outside the loop, paused, plays from that bar with the loop off (#158)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const menu = page.getByTestId("press-menu");
+  const at = await onScore(page, 0.6);
+  await hold(page, at.x, at.y);
+  const looped = Number((await menu.locator(".press-title").textContent())!.match(/\d+/)![0]);
+  await menu.getByRole("menuitem", { name: "Toista tätä tahtia" }).click();
+  await expect(page.getByTestId("loop-tag")).toHaveText(String(looped));
+  // The line has moved to the looped bar: the screen's left edge shows an earlier one.
+  const area = (await page.getByTestId("loop-area").first().boundingBox())!;
+  await hold(page, 40, area.y + area.height / 2);
+  const bar = Number((await menu.locator(".press-title").textContent())!.match(/\d+/)![0]);
+  expect(bar).toBeLessThan(looped);
+  await menu.getByRole("menuitem", { name: "Soita tästä tahdista" }).click();
+  await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+  await expect(page.getByTestId("loop-tag")).toHaveCount(0);
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", String(bar - 1));
   await page.getByRole("button", { name: "Tauko" }).click();
 });

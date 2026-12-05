@@ -597,6 +597,8 @@ function reload() {
  * checking every time scrolled the page back while they read ahead (#93).
  */
 function onResize() {
+  // A turned phone moves the score from under the menu (a browser bar showing does not).
+  if (pressMenu.value && pressMenu.value.width !== window.innerWidth) closePress();
   window.clearTimeout(resizeTimer);
   heightBefore ||= windowHeight;
   windowHeight = window.innerHeight;
@@ -1309,7 +1311,8 @@ function onPointerUp(event: PointerEvent) {
  * at the finger over a sheet from the bottom, which covered the bar (2026-12-05).
  */
 const PRESS_MS = 500;
-const pressMenu = ref<{ x: number; y: number; pass: number } | null>(null);
+/** The open menu: the point held, its bar, and the window width it was placed for. */
+const pressMenu = ref<{ x: number; y: number; pass: number; width: number } | null>(null);
 let press: { pointer: number; x: number; y: number; timer: number } | null = null;
 /** The menu opened under a finger still held: the click its release may send is not a tap (nor the menu's close). */
 let pressJustOpened = false;
@@ -1350,7 +1353,7 @@ function openPress(x: number, y: number, held: boolean) {
   }
   if (sheetOpen.value) closePanels();
   if (showHint.value) dismissHint();
-  pressMenu.value = { x, y, pass: at };
+  pressMenu.value = { x, y, pass: at, width: window.innerWidth };
 }
 function closePress() {
   pressMenu.value = null;
@@ -1367,7 +1370,11 @@ function onScrimClick() {
 /** The phone's own long-press menu (copy, save image) never shows on the score; a right click opens ours. */
 function onScoreContextMenu(event: MouseEvent) {
   event.preventDefault();
-  if (!pressMenu.value && !pressJustOpened && !press) openPress(event.clientX, event.clientY, false);
+  if (pressMenu.value || pressJustOpened || press) return;
+  // The keyboard's menu key gives no point (0, 0): it opens the menu for the bar playing now.
+  const c = cursor.value?.getBoundingClientRect();
+  if (event.clientX === 0 && event.clientY === 0 && c) openPress(c.left + c.width / 2, c.top + c.height / 2, false);
+  else openPress(event.clientX, event.clientY, false);
 }
 
 /** Repeats `bars` bars from the pressed one: the loop is on, and the music at its start. */
@@ -1398,6 +1405,10 @@ async function pressPlayFrom() {
   const m = pressMenu.value;
   closePress();
   if (!m || !mixer) return;
+  // A loop the bar is outside of would take the music back to its start: playing from
+  // here leaves the loop, playing or paused alike.
+  const l = loop.value;
+  if (loopOn.value && l && (m.pass < l.from || m.pass > l.to)) setLoopOn(false);
   seek(passes.value[m.pass]!.start);
   if (!mixer.playing) await togglePlay();
 }
@@ -1412,14 +1423,25 @@ function pressSettings() {
   closePress();
   sheetOpen.value = true;
 }
-/** The bubble stays on screen: above the finger, or below it in the top part of the screen. */
+/** How many bars "Toista N tahtia tästä" repeats from the pressed bar: fewer at the song's end. */
+const pressBars = computed(() => (pressMenu.value ? Math.min(FIRST_LOOP_BARS, passes.value.length - pressMenu.value.pass) : 0));
+/**
+ * The bubble stays on screen: on the side of the finger with more room (below it, or above
+ * it), and a menu taller than that room scrolls. A turned phone closes it (onResize).
+ */
 const PRESS_MENU_WIDTH = 248;
+const PRESS_GAP = 24;
 const pressBubbleStyle = computed(() => {
   const m = pressMenu.value;
   if (!m) return {};
-  const left = Math.min(Math.max(8, m.x - PRESS_MENU_WIDTH / 2), window.innerWidth - PRESS_MENU_WIDTH - 8);
-  const place = m.y < window.innerHeight * 0.45 ? { top: `${m.y + 24}px` } : { bottom: `${window.innerHeight - m.y + 24}px` };
-  return { left: `${left}px`, width: `${PRESS_MENU_WIDTH}px`, ...place };
+  const w = Math.min(PRESS_MENU_WIDTH, window.innerWidth - 16);
+  const left = Math.min(Math.max(8, m.x - w / 2), window.innerWidth - w - 8);
+  const below = window.innerHeight - m.y - PRESS_GAP - 8;
+  const above = m.y - PRESS_GAP - 8;
+  const place = below >= above
+    ? { top: `${m.y + PRESS_GAP}px`, maxHeight: `${Math.max(120, below)}px` }
+    : { bottom: `${window.innerHeight - m.y + PRESS_GAP}px`, maxHeight: `${Math.max(120, above)}px` };
+  return { left: `${left}px`, width: `${w}px`, ...place };
 });
 </script>
 
@@ -1466,7 +1488,7 @@ const pressBubbleStyle = computed(() => {
         <div class="press-menu" role="menu" :aria-label="passLabel(pressMenu.pass)" data-testid="press-menu" :style="pressBubbleStyle">
           <div class="press-title">{{ passLabel(pressMenu.pass) }}</div>
           <button type="button" role="menuitem" @click="pressLoopFrom(1)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBar }}</button>
-          <button type="button" role="menuitem" @click="pressLoopFrom(FIRST_LOOP_BARS)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBarsFrom(FIRST_LOOP_BARS) }}</button>
+          <button v-if="pressBars > 1" type="button" role="menuitem" @click="pressLoopFrom(pressBars)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBarsFrom(pressBars) }}</button>
           <template v-if="loopOn && loop">
             <button v-if="pressMenu.pass !== loop.from" type="button" role="menuitem" @click="pressLoopEnd('from')"><span class="ico">⇤</span>{{ t.loopStartHere }}</button>
             <button v-if="pressMenu.pass !== loop.to" type="button" role="menuitem" @click="pressLoopEnd('to')"><span class="ico">⇥</span>{{ t.loopEndHere }}</button>
