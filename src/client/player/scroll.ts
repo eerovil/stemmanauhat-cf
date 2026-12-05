@@ -12,6 +12,12 @@ const STEP = 0.05;
 export interface ScrollCurve {
   step: number;
   xs: number[];
+  /**
+   * How far the notes have moved by each sample, in play order: the forward steps
+   * added up, each jump (a repeat, a D.C., a skipped first ending) counted as none.
+   * A drag measures along this, so it carries on through a repeat (#157).
+   */
+  along?: number[];
 }
 
 /** `xAt` gives the note position at a time; `jump` is in the same pixels. */
@@ -21,9 +27,11 @@ export function buildCurve(duration: number, xAt: (seconds: number) => number, j
   const half = Math.round(SMOOTH_SECONDS / 2 / STEP);
   // Segments between jumps, each smoothed on its own with a running sum.
   const xs: number[] = new Array(count);
+  const cut = new Array<boolean>(count).fill(false);
   let start = 0;
   for (let i = 1; i <= count; i++) {
     if (i < count && Math.abs(raw[i]! - raw[i - 1]!) <= jump) continue;
+    if (i < count) cut[i] = true;
     const prefix = [0];
     for (let j = start; j < i; j++) prefix.push(prefix[prefix.length - 1]! + raw[j]!);
     for (let j = start; j < i; j++) {
@@ -33,7 +41,14 @@ export function buildCurve(duration: number, xAt: (seconds: number) => number, j
     }
     start = i;
   }
-  return { step: STEP, xs };
+  return { step: STEP, xs, along: alongOf(xs, (i) => cut[i]!) };
+}
+
+/** Forward steps added up, a cut counted as none; never going back, so it can be searched. */
+function alongOf(xs: number[], isCut: (i: number) => boolean): number[] {
+  const along = [0];
+  for (let i = 1; i < xs.length; i++) along.push(along[i - 1]! + (isCut(i) ? 0 : Math.max(0, xs[i]! - xs[i - 1]!)));
+  return along;
 }
 
 export function curveAt(curve: ScrollCurve, seconds: number): number {
@@ -48,27 +63,37 @@ export function curveAt(curve: ScrollCurve, seconds: number): number {
 }
 
 /**
- * The time at which the view shows `x`, found by walking the curve from `near`
- * (where playback is now) toward `x`. It stops at a repeat's jump, so dragging
- * moves through the music being played instead of leaping to another pass.
+ * Where a drag or swipe of `distance` pixels from `from` seconds lands: forward
+ * for a positive distance, back for a negative one. It follows the music in play
+ * order, so a drag goes on through a repeat sign into the next pass, and the view
+ * jumps back with it as it does when the music plays there (#157).
  */
-export function timeAtX(curve: ScrollCurve, x: number, near: number): number {
+export function timeAfter(curve: ScrollCurve, from: number, distance: number): number {
+  // No distance leaves it where it was, also inside a stretch where the notes stand still.
+  if (distance === 0) return from;
   const { xs, step } = curve;
-  const last = xs.length - 1;
-  let i = Math.min(last, Math.max(0, Math.round(near / step)));
-  const jump = (a: number, b: number) => xs[b]! < xs[a]!;
-  if (x >= xs[i]!) {
-    while (i < last && !jump(i, i + 1) && xs[i + 1]! <= x) i++;
-    if (i < last && !jump(i, i + 1) && xs[i + 1]! > xs[i]!) {
-      return (i + (x - xs[i]!) / (xs[i + 1]! - xs[i]!)) * step;
-    }
-  } else {
-    while (i > 0 && !jump(i - 1, i) && xs[i - 1]! >= x) i--;
-    if (i > 0 && !jump(i - 1, i) && xs[i]! > xs[i - 1]!) {
-      return (i - 1 + (x - xs[i - 1]!) / (xs[i]! - xs[i - 1]!)) * step;
-    }
+  const along = curve.along ?? alongOf(xs, (i) => xs[i]! < xs[i - 1]!);
+  const last = along.length - 1;
+  const f = Math.min(last, Math.max(0, from / step));
+  const i0 = Math.min(last, Math.floor(f));
+  const here = i0 < last ? along[i0]! + (along[i0 + 1]! - along[i0]!) * (f - i0) : along[last]!;
+  const goal = here + distance;
+  if (goal <= along[0]!) return 0;
+  if (goal >= along[last]!) {
+    // Past the last movement: the end.
+    return last * step;
   }
-  return i * step;
+  // The first sample at or past the goal; a stretch with no movement (a held cut) is skipped.
+  let lo = 0;
+  let hi = last;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (along[mid]! < goal) lo = mid + 1;
+    else hi = mid;
+  }
+  const a = along[lo - 1]!;
+  const b = along[lo]!;
+  return (lo - 1 + (b > a ? (goal - a) / (b - a) : 1)) * step;
 }
 
 /**
