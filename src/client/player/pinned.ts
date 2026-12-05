@@ -114,7 +114,7 @@ export class PinnedSignature {
       for (const line of lines[r]!) {
         const copy = line.el.cloneNode(false) as SVGPathElement;
         copy.removeAttribute("id");
-        copy.setAttribute("d", `M${box.vbX} ${line.y}L${width} ${line.y}`);
+        copy.setAttribute("d", `M${box.vbX} ${line.y}L${box.vbX + width} ${line.y}`);
         svg.appendChild(copy);
       }
       for (const kind of KINDS) {
