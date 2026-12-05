@@ -33,7 +33,7 @@ export function visitorId(): string {
 }
 
 export type EventName = "song_open" | "settings_open" | "sound_choice" | "setting" | "listen"
-  | "install_shown" | "install_dismiss" | "install_accept" | "app_open";
+  | "install_shown" | "install_dismiss" | "install_accept" | "app_open" | "link_restored";
 
 export function track(name: EventName, fields: EventFields): void {
   try {

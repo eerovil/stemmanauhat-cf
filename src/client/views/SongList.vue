@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { getJson, hasSungParts, listCredits, postForm, postJson, Refused, remembered, type Me, type Setlist, type SongOrder, type SongRequest,
+import { getJson, hasSungParts, loadMe, listCredits, postForm, postJson, Refused, remembered, type Me, type Setlist, type SongOrder, type SongRequest,
   songListKey, type SongSummary } from "../api";
 import Icon from "../components/Icon.vue";
 import LanguageSwitch from "../components/LanguageSwitch.vue";
@@ -69,8 +69,13 @@ try {
 }
 
 onMounted(async () => {
-  const fresh = getJson<Me>("/api/me");
-  const songsData = getJson<ListData>(listUrl);
+  const loaded = loadMe();
+  const fresh = loaded.then((l) => l.me);
+  // Asked at once; asked again if it was refused before loadMe brought this choir's link back from the device (#153).
+  const songsData = getJson<ListData>(listUrl).catch(async (error) => {
+    if (error instanceof Refused && (await loaded).restored.includes(props.choir)) return getJson<ListData>(listUrl);
+    throw error;
+  });
   songsData.catch(() => {}); // Awaited below; this only keeps an early failure from going unhandled.
   try {
     me.value = await fresh;

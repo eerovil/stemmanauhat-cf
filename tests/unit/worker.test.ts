@@ -62,7 +62,7 @@ describe("passphrases", () => {
 describe("session cookie", () => {
   const request = (cookie: string) => new Request("https://x.example/", { headers: { Cookie: cookie.split(";")[0]! } });
   it("round-trips and expires", async () => {
-    const cookie = await sessionCookie("secret", { email: "a@example.com", links: { jm: 1 } }, 1000);
+    const cookie = await sessionCookie("secret", { email: "a@example.com", links: { jm: 1 }, since: 0 }, 1000);
     expect(cookie).toContain("HttpOnly");
     const session = await readSession(request(cookie), "secret", 1001);
     expect(session?.email).toBe("a@example.com");
@@ -70,7 +70,7 @@ describe("session cookie", () => {
     expect(await readSession(request(cookie), "secret", 1000 + 181 * 86400)).toBeNull();
   });
   it("refuses a tampered or foreign cookie", async () => {
-    const cookie = await sessionCookie("secret", { email: "a@example.com" }, 1000);
+    const cookie = await sessionCookie("secret", { email: "a@example.com", since: 0 }, 1000);
     expect(await readSession(request(cookie), "other-secret", 1001)).toBeNull();
     const [name, value] = cookie.split(";")[0]!.split("=") as [string, string];
     const forged = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ email: "admin@example.com", exp: 9e9 })));

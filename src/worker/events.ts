@@ -6,7 +6,9 @@
 export const EVENT_NAMES = ["song_open", "settings_open", "sound_choice", "setting", "listen",
   // The song list's install notice (#91): shown, dismissed, installed from it, and
   // an open of the installed app (iPhones never say they installed).
-  "install_shown", "install_dismiss", "install_accept", "app_open"] as const;
+  "install_shown", "install_dismiss", "install_accept", "app_open",
+  // Link access the device kept in its own storage came back after the cookie was lost (#153).
+  "link_restored"] as const;
 /** `loop` (the practice loop, #147) is last: a listen from an app version older than it has no loop. */
 export const SETTING_NAMES = ["mode", "others", "rate", "staves", "zoom", "sound", "loop"] as const;
 export type SettingName = (typeof SETTING_NAMES)[number];

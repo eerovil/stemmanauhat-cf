@@ -1,5 +1,6 @@
 import { lang, words } from "./i18n";
 import type { Voice } from "./player/part";
+import { track } from "./track";
 
 export interface Choir {
   id: string;
@@ -18,6 +19,8 @@ export interface Me {
   choirs: Choir[];
   /** Choirs this browser is in only by link, which a Google sign-in would join. */
   joinable: string[];
+  /** The device's own copy of each choir link this browser holds (#153), by choir. */
+  keep?: Record<string, string>;
 }
 
 export interface Part {
@@ -300,4 +303,153 @@ export function carriedSettings(): CarriedSettings {
 
 export function carrySettings(change: CarriedSettings): void {
   localStorage.setItem("stemmanauhat:settings", JSON.stringify({ ...carriedSettings(), ...change }));
+}
+
+/**
+ * Link access kept in the device's own storage as well as in the session
+ * cookie (#153): a browser that lost the cookie but kept its storage gets back
+ * into the choirs it came into by link, without the link.
+ */
+const KEEP_KEY = "stemmanauhat:link-keep";
+
+function keptLinks(): Record<string, string> {
+  try {
+    const value = JSON.parse(localStorage.getItem(KEEP_KEY) ?? "{}") as unknown;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter(([, t]) => typeof t === "string")) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function saveKept(kept: Record<string, string>): void {
+  try {
+    if (Object.keys(kept).length) localStorage.setItem(KEEP_KEY, JSON.stringify(kept));
+    else localStorage.removeItem(KEEP_KEY);
+  } catch { /* no storage: only the cookie keeps the link */ }
+}
+
+/** When this browser last signed out (ms), so a request started before it writes nothing back. */
+const SIGNED_OUT_KEY = "stemmanauhat:signed-out";
+
+/** Signing out forgets the kept links too, or the next page would bring them back. */
+export function forgetKeptLinks(): void {
+  saveKept({});
+  try { localStorage.setItem(SIGNED_OUT_KEY, String(Date.now())); } catch { /* no storage: nothing was kept */ }
+}
+
+/** The Worker's sign-out time this page last tidied up after (`stemmanauhat_out_at`, #153). */
+const OUT_SEEN_KEY = "stemmanauhat:out-seen";
+
+/** Whether the Worker signed this browser out since the page last looked; marks it seen. */
+export function signedOutElsewhere(): boolean {
+  const at = Number(/(?:^|;\s*)stemmanauhat_out_at=(\d+)/.exec(document.cookie)?.[1] ?? 0);
+  try {
+    if (!at || at <= Number(localStorage.getItem(OUT_SEEN_KEY) ?? 0)) return false;
+    localStorage.setItem(OUT_SEEN_KEY, String(at));
+  } catch { return false; }
+  return true;
+}
+
+/** Whether any tab signed out since `started`: then an answer still in flight is stale. */
+function signedOutSince(started: number): boolean {
+  try { return Number(localStorage.getItem(SIGNED_OUT_KEY) ?? 0) >= started; } catch { return false; }
+}
+
+/** Keeps fresh copies from `/api/me`, unless a sign-out came while it was asked. */
+function keepFresh(me: Me, started: number): void {
+  if (!me.keep || me.agent || signedOutSince(started)) return;
+  const kept = keptLinks();
+  // A late answer never replaces a newer copy another tab saved meanwhile (a new link, a later visit).
+  for (const [choir, token] of Object.entries(me.keep)) if (!kept[choir] || newer(token, kept[choir])) kept[choir] = token;
+  saveKept(kept);
+}
+
+/**
+ * Whether copy `a` is newer than `b`: a later link generation, then a later expiry (the copy made
+ * later), and only for copies made in the same second the later sign-out time. A sign-out time
+ * from a cookie the browser has since lost never outranks a later copy (#153).
+ */
+function newer(a: string, b: string): boolean {
+  const [x, y] = [copyOrder(a), copyOrder(b)];
+  if (!y) return true;
+  if (!x) return false;
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i]! > y[i]!;
+  return false;
+}
+
+/** The signed copy's own generation, expiry and sign-out time (the Worker checks the signature). */
+function copyOrder(token: string): number[] | null {
+  try {
+    const payload = token.slice(0, token.indexOf(".")).replace(/-/g, "+").replace(/_/g, "/");
+    const v = JSON.parse(atob(payload)) as { generation?: unknown; since?: unknown; exp?: unknown };
+    const order = [v.generation, v.exp, v.since];
+    return order.every((n) => typeof n === "number") ? order as number[] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The choirs whose link the session holds and which still count: the Worker hands out a copy only for those. */
+const heldLinks = (me: Me): string[] => Object.keys(me.keep ?? {});
+
+/**
+ * Hands the kept links the cookie no longer holds back to the Worker; returns
+ * the choirs that came back. A copy the Worker refuses (a new link since, a
+ * choir gone) is forgotten, so it is not sent again on every page.
+ */
+export async function restoreKeptLinks(linked: string[]): Promise<string[]> {
+  const started = Date.now();
+  const kept = keptLinks();
+  // As many as the Worker reads in one go (KEEP_MAX in src/worker/index.ts); the rest wait for the next page.
+  const missing = Object.keys(kept).filter((choir) => !linked.includes(choir)).slice(0, 20);
+  if (!missing.length) return [];
+  let answer: { restored: string[]; refused: number[] };
+  try {
+    answer = await postJson<{ restored: string[]; refused: number[] }>("/auth/restore",
+      { keep: missing.map((choir) => kept[choir]) });
+  } catch {
+    return []; // Offline or refused: try again on the next page.
+  }
+  // Another tab signed out while this was on its way: keep nothing. The Worker refuses what this
+  // restore set, as it was made before the sign-out (#153).
+  if (signedOutSince(started)) return [];
+  const now = keptLinks();
+  for (const i of answer.refused ?? []) {
+    const choir = missing[i];
+    // Only the copy that was sent: another tab may have saved a newer link's copy meanwhile.
+    if (choir && now[choir] === kept[choir]) delete now[choir];
+  }
+  saveKept(now);
+  return answer.restored ?? [];
+}
+
+/**
+ * `/api/me`, keeping this browser's link access in its storage and bringing
+ * back any the cookie lost; `restored` names the choirs that came back. A
+ * choir counts as back only once `/api/me` shows it, so a browser that refuses
+ * the cookie never loops reloading the page.
+ */
+export async function loadMe(): Promise<{ me: Me; restored: string[] }> {
+  const started = Date.now();
+  let me = await getJson<Me>("/api/me");
+  if (me.agent) return { me: { ...me, keep: undefined }, restored: [] };
+  keepFresh(me, started);
+  // An old link the cookie still holds is not access: a newer kept copy is sent for it.
+  let restored = await restoreKeptLinks(heldLinks(me));
+  if (restored.length) {
+    me = await getJson<Me>("/api/me");
+    keepFresh(me, started);
+    restored = restored.filter((choir) => heldLinks(me).includes(choir));
+    for (const choir of restored) track("link_restored", { choir });
+  }
+  // The copies are as good as the link: nothing else gets them, not even a page's song-list cache.
+  const { keep: _copies, ...shown } = me;
+  return { me: shown, restored };
+}
+
+/** Only a path on this site, as the Worker's safeNext: never `//other.site` or a `\` trick. */
+export function safeNextPath(next: string): string {
+  if (!next.startsWith("/") || next.startsWith("//") || next.includes("\\") || /[\u0000-\u001f\u007f]/.test(next)) return "/";
+  return next;
 }
