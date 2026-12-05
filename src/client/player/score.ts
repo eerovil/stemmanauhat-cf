@@ -7,6 +7,7 @@ import type { Focus } from "./part";
 import { barAnchors, joinBars, xOnAnchors, type Anchor } from "./bar";
 import { biggestStep, cappedTargets, MAX_RATIO, needsWidening, nextFactors } from "./spacing";
 import { BarMap, splitLongBars } from "./split";
+import type { BarBox } from "./loop-handles";
 
 /** OSMD lays out in units of 10 px at zoom 1. */
 const UNIT = 10;
@@ -406,6 +407,15 @@ export class Score {
     box.style.height = `${(bb.height + 2 * pad) * k}px`;
     box.appendChild(copy);
     return box;
+  }
+
+  /** Every drawn bar piece with its song bar, in container pixels, in drawing order (the loop's handles, #152). */
+  barBoxes(): BarBox[] {
+    const out: BarBox[] = [];
+    this.bars.forEach((bar, i) => {
+      if (bar) out.push({ measure: this.pieces.fromPiece(i, 0).measure, x0: bar.x0, x1: bar.x1, top: bar.top, bottom: bar.bottom });
+    });
+    return out;
   }
 
   /** The bar under a point in container pixels. */

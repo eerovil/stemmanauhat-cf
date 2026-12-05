@@ -452,3 +452,22 @@ test("practice loop on a phone: Kertaus in Säädöt and the loop on the dock (#
   await page.getByRole("button", { name: "Tauko" }).click();
   await page.screenshot({ path: `${dir}/player-loop-phone.png` });
 });
+
+test("the practice loop's handles on the score, one line and own staff (#152)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await page.getByRole("group", { name: "Alku" }).getByRole("button", { name: "Tahti myöhemmin" }).click();
+  await page.getByRole("group", { name: "Loppu" }).getByRole("button", { name: "Tahti aiemmin" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await expect(page.getByTestId("loop-handle-mid")).toBeVisible();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${dir}/loop-handles-one-line-phone.png` });
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: `${dir}/loop-handles-own-staff-phone.png` });
+});

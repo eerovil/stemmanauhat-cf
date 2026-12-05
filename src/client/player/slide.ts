@@ -47,6 +47,8 @@ export class SlidingPieces {
   /** The marker and the lit notes go in here (positioned as in the drawn score). */
   readonly movers = document.createElement("div");
   private readonly holder = document.createElement("div");
+  /** Holds the pieces inside the clipping `holder`; size-less, moved only by `nudge`. */
+  private readonly shifter = document.createElement("div");
   private pieces: { x: number; el: HTMLCanvasElement }[] = [];
   /** Where the drawing and the movers sit in the box when the line is at its start. */
   private origin = { x: 0, y: 0 };
@@ -56,9 +58,12 @@ export class SlidingPieces {
   private built = -1;
   private building = -1;
   private hidden: SVGSVGElement | null = null;
+  private nudged = 0;
 
   constructor(private readonly box: HTMLElement) {
     this.holder.className = "score-pieces";
+    this.shifter.className = "shifter";
+    this.holder.appendChild(this.shifter);
     this.movers.className = "movers";
     box.style.position = "relative";
     box.appendChild(this.holder);
@@ -101,7 +106,7 @@ export class SlidingPieces {
         pieces.push({ x, el });
       }
       this.clearPieces();
-      this.holder.replaceChildren(...pieces.map((p) => p.el));
+      this.shifter.replaceChildren(...pieces.map((p) => p.el));
       this.pieces = pieces;
       this.origin = origin;
       this.moversOrigin = moversOrigin;
@@ -146,12 +151,25 @@ export class SlidingPieces {
     }
   }
 
+  /**
+   * Moves the line `px` further on than the music, on top of the slide (a loop handle held at
+   * the screen's edge, #152). Their holder is moved, so the running animations are kept: making
+   * them anew, or moving every piece, each frame stalled a long song's hundreds of pieces.
+   */
+  nudge(px: number): void {
+    if (px === this.nudged) return;
+    this.nudged = px;
+    const value = px ? `${-px}px 0` : "";
+    this.shifter.style.translate = value;
+    this.movers.style.translate = value;
+  }
+
   /** Back to the drawn score (the page view, or before a new layout's pieces). */
   stop(): void {
     this.building = -1;
     this.built = -1;
     this.clearPieces();
-    this.holder.replaceChildren();
+    this.shifter.replaceChildren();
     this.pieces = [];
   }
 
@@ -165,6 +183,7 @@ export class SlidingPieces {
     for (const a of this.animations) a.cancel();
     this.animations = [];
     this.key = "";
+    this.nudge(0);
     if (this.hidden) this.hidden.style.visibility = "";
     this.hidden = null;
   }
