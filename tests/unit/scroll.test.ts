@@ -60,6 +60,8 @@ describe("timeAfter", () => {
     expect(timeAfter(c, 3, 150)).toBeCloseTo(4.5, 1);
     expect(timeAfter(c, 7, 100)).toBeCloseTo(8, 1);
     expect(timeAfter(c, 7, -100)).toBeCloseTo(6, 1);
+    // From the last moment before the sign (4.975 s, still at 495 px), 100 px on is past it.
+    expect(timeAfter(c, 4.975, 100)).toBeCloseTo(10.95, 1);
   });
   it("a drag back to where it began stays there, even where the notes stand still", () => {
     // Still at the start (0–1 s) and in the middle (3–4 s), as bars with nothing drawn are.

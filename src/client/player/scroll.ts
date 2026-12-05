@@ -68,8 +68,9 @@ export function timeAfter(curve: ScrollCurve, from: number, distance: number): n
   const { xs, step } = curve;
   const last = xs.length - 1;
   const isCut = (i: number) => (curve.cuts ? curve.cuts[i] === true : xs[i]! < xs[i - 1]!);
-  const x = curveAt(curve, from) + distance;
   const start = Math.min(last - 1, Math.max(0, Math.floor(from / step)));
+  // Within the sample just before a jump the music is still on the near side of it.
+  const x = (isCut(start + 1) ? xs[start]! : curveAt(curve, from)) + distance;
   /** The time in sample interval k (k to k + 1) that shows x, or null when it does not. */
   const within = (k: number): number | null => {
     if (isCut(k + 1)) return null;
