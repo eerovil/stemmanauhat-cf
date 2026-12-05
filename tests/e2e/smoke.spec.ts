@@ -358,6 +358,24 @@ test("the public demo opens without signing in", async ({ page }) => {
   await expect(page.locator(".info-credits")).toHaveText("säv. Aino Esimerkki");
 });
 
+test("Säädöt › Lisäasetukset downloads the song's score as MusicXML, also on the public demo (#142)", async ({ page }) => {
+  await page.goto("/c/public");
+  await page.getByRole("link", { name: "Esittelylaulu" }).click();
+  await expect(page.getByTestId("score").locator("svg").first()).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Valitse oma stemma" });
+  if (await dialog.count()) await dialog.getByRole("button").first().click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  // Under Lisäasetukset, closed until tapped.
+  const link = page.getByRole("link", { name: "Lataa nuotti (MusicXML)" });
+  await expect(link).toBeHidden();
+  await page.getByText("Lisäasetukset").click();
+  await expect(link).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+  expect(download.suggestedFilename()).toBe("Esittelylaulu.musicxml");
+  const text = await (await download.createReadStream()).toArray().then((c) => Buffer.concat(c).toString("utf8"));
+  expect(text).toContain("<score-partwise");
+});
+
 test("a song published without composer, lyricist or arranger shows none", async ({ page }) => {
   await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
   expect(await page.evaluate(async () => (await (await fetch("/api/songs/jm/epatasainen")).json())))

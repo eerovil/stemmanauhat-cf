@@ -71,6 +71,11 @@ alone is not a test. Use the AgentDeck job queue for test runs as the poller bri
   (`test-results/shots` included). Check that each file is non-empty before uploading.
 - Set a free `PLAYWRIGHT_PORT` (default 8787) when another checkout holds the default port, and
   still run the test locally. Never leave a new browser test to CI as its first run.
+- When `wrangler d1 execute` in the container times out, query D1 through the Cloudflare HTTP API
+  instead, as `scripts/publish-songs.mjs` does: `POST https://api.cloudflare.com/client/v4/accounts/
+  $CLOUDFLARE_ACCOUNT_ID/d1/database/<database_id from wrangler.jsonc>/query` with
+  `Authorization: Bearer $CLOUDFLARE_API_TOKEN` and a `{"sql": …}` body. Both values come from
+  `~/.local/share/stemmanauhat/cloudflare.env`, and reach the container only with `scripts/run.sh --cloudflare`.
 
 ## Building a feature
 

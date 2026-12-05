@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { choosePartIfAsked, mixedVoices, PASSPHRASE, signInAs } from "./helpers";
+import { choosePartIfAsked, hold, mixedVoices, PASSPHRASE, signInAs } from "./helpers";
 
 // Evidence screenshots for a pull request. Skipped unless SCREENSHOTS_DIR is
 // set: ./scripts/run.sh env SCREENSHOTS_DIR=test-results/shots corepack pnpm exec playwright test screenshots
@@ -23,6 +23,9 @@ test("player on a phone: first visit, playing, settings, own staff", async ({ pa
   await page.screenshot({ path: `${dir}/player-phone.png` });
   await page.getByRole("button", { name: "Säädöt" }).click();
   await page.screenshot({ path: `${dir}/player-settings-phone.png` });
+  await page.getByText("Lisäasetukset").click();
+  await page.getByTestId("download-score").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${dir}/player-settings-download-phone.png` });
   await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
   await page.locator(".backdrop").click({ position: { x: 100, y: 100 } });
   await page.waitForTimeout(800);
@@ -430,4 +433,57 @@ test("Säädöt's Lisäasetukset open on a sung song (#117)", async ({ page }) =
   await page.screenshot({ path: `${dir}/advanced-open-phone.png` });
   await page.locator(".sheet").evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await page.screenshot({ path: `${dir}/advanced-open-bottom-phone.png` });
+});
+
+test("practice loop on a phone: Kertaus in Säädöt and the loop on the dock (#147)", async ({ page }) => {
+  // A narrow phone (390 px, an iPhone's width): the dock's tag and the steppers still fit.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.locator("input.progress").fill("2.5");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await page.getByRole("group", { name: "Loppu" }).getByRole("button", { name: "Tahti aiemmin" }).click();
+  await page.screenshot({ path: `${dir}/player-loop-settings-phone.png` });
+  await page.locator(".backdrop").click({ position: { x: 100, y: 100 } });
+  await page.getByRole("button", { name: "Soita" }).click();
+  await page.waitForTimeout(1500);
+  await page.getByRole("button", { name: "Tauko" }).click();
+  await page.screenshot({ path: `${dir}/player-loop-phone.png` });
+});
+
+test("the practice loop's handles on the score, one line and own staff (#152)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await page.getByRole("group", { name: "Alku" }).getByRole("button", { name: "Tahti myöhemmin" }).click();
+  await page.getByRole("group", { name: "Loppu" }).getByRole("button", { name: "Tahti aiemmin" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await expect(page.getByTestId("loop-handle-mid")).toBeVisible();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${dir}/loop-handles-one-line-phone.png` });
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: `${dir}/loop-handles-own-staff-phone.png` });
+});
+
+test("the bar menu: a finger held on a bar (#158)", async ({ page }) => {
+  await signInAs(page, "/c/jm/kokeilu", "laulaja@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.screenshot({ path: `${dir}/bar-menu-hint-phone.png` });
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const b = (await page.getByTestId("score").boundingBox())!;
+  await hold(page, b.x + b.width * 0.6, b.y + 60);
+  await expect(page.getByTestId("press-menu")).toBeVisible();
+  await page.screenshot({ path: `${dir}/bar-menu-phone.png` });
+  await page.getByRole("menuitem", { name: "Toista tätä tahtia" }).click();
+  const area = (await page.getByTestId("loop-area").first().boundingBox())!;
+  await hold(page, area.x + area.width / 2, area.y + area.height / 2);
+  await expect(page.getByRole("menuitem", { name: "Kertaus pois" })).toBeVisible();
+  await page.screenshot({ path: `${dir}/bar-menu-loop-on-phone.png` });
 });

@@ -151,6 +151,8 @@ export class MidiPlayer {
   /** Whether your own part sounds ("Ilman omaa" turns it off). */
   setOwn(on: boolean): void { this.own = on; this.applyGains(); this.applyUnisons(); }
   get playing(): boolean { return this.wanted; }
+  /** The audio clock, for waking the page at a song moment while the screen is off (player/loop.ts). */
+  get audioContext(): AudioContext | null { return this.context; }
   get running(): boolean { return this.wanted && !this.seq.paused; }
   time(): number {
     const r = this.reloading;

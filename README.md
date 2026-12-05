@@ -17,7 +17,15 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
 
 - **Who gets in:** a Google account on the choir's email list, or a browser that opened the choir's
   old link (`/?user=jm&passphrase=...`). The old link is checked against a hash in D1 and then
-  removed from the address bar. `public` is open to everyone. Admins manage the lists and the
+  removed from the address bar. The browser keeps that access in its session cookie and, signed by
+  the Worker, in its own storage too (#153): when the cookie is lost but the storage is not, the
+  next page hands it back (`/auth/restore`) and the singer is in again without the link
+  (usage event `link_restored`; a restore writes one `stemmanauhat_link_<choir>` cookie, never the
+  session). A new link ends both. Signing out writes the browser's sign-out time (`stemmanauhat_out_at`):
+  every session, restore, kept copy and Google sign-in made before it is refused from then on, even one
+  still on its way, and the page forgets its kept copies. One exception: a browser that loses all its
+  cookies (the sign-out time with them) while still holding copies from before a sign-out, because its
+  tab closed before the landing page ran, can bring those copies back. `public` is open to everyone. Admins manage the lists and the
   passphrases at `/admin`.
 - **Songs:** song-app writes each version to R2 under `songs/<choir>/<slug>/<version>/` and points
   a D1 `songs` row at it. The format is in song-app's `docs/stemmanauhat-site.md`.
@@ -56,6 +64,12 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
   parts' level, tempo, score size and staves. Tapping the score plays or pauses. Your part is
   remembered per song; how you listen, the tempo, the staves and the size carry from song to song.
   The size is a fixed staff height on the device, whatever the song or the view.
+  Two fingers on the score pinch the size smoothly within the −/+ range (#151); a pinch never
+  zooms the page on a phone (#92). On a computer, a trackpad pinch (Ctrl+wheel, or Safari's gestures) does the same,
+  a two-finger swipe moves the song forward or back in "Kaikki" without pausing it, like the
+  progress bar, and Space plays or pauses (not in a
+  text field, Säädöt or a dialog, which keep their own Space). Ctrl+wheel off the score still zooms a
+  computer's page, as browsers do.
   In "Kaikki" the clef, key and time signature in force stay pinned at the left edge as the line
   slides, as at the start of every printed line (`player/pinned.ts`, `player/signature.ts`). They are
   copies of the signs OSMD drew at the bars that start or change them, so the first bar looks the
@@ -118,7 +132,7 @@ To see whether singers find the singing and which settings they use
 (eerovil/eeron-omat-taskit#72), the player sends a few events to `/api/events`:
 opening a song, opening Säädöt, choosing Piano or Laulu, each settings change
 (sliders once, with the value they end on), and every listen of 3 seconds or
-more, with its length, the sound and the six settings it played with. A listen
+more, with its length, the sound and the settings it played with (the practice loop on or off too, #147; older app versions leave it out). A listen
 still playing is saved again each minute. They go to the `events` table in D1
 with the signed-in Google email, or for anyone without one only a random id
 the device keeps; no IP. Admins' own visits are kept, marked, and left out of the

@@ -4,7 +4,7 @@
  * the player and a failed one is simply lost; nothing is shown to the singer.
  * The worker adds who it was from the session (src/worker/events.ts).
  */
-export type SettingName = "mode" | "others" | "rate" | "staves" | "zoom" | "sound";
+export type SettingName = "mode" | "others" | "rate" | "staves" | "zoom" | "sound" | "loop";
 export type Settings = Record<SettingName, string>;
 
 export interface EventFields {
@@ -33,7 +33,7 @@ export function visitorId(): string {
 }
 
 export type EventName = "song_open" | "settings_open" | "sound_choice" | "setting" | "listen"
-  | "install_shown" | "install_dismiss" | "install_accept" | "app_open";
+  | "install_shown" | "install_dismiss" | "install_accept" | "app_open" | "link_restored";
 
 export function track(name: EventName, fields: EventFields): void {
   try {

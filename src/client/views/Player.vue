@@ -1,22 +1,27 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
-  carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, postJson, problemLabels, Refused, remembered,
+  carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered,
   rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Song,
 } from "../api";
 import Icon from "../components/Icon.vue";
 import { lang, t, words } from "../i18n";
 import { FilePlayer, wantsFilePlayback } from "../player/file-player";
 import { MidiPlayer } from "../player/midi";
+import { LockScreen } from "../player/lock-screen";
 import { DEFAULT_PIVOT, OCTAVE_DB, type Pivot } from "../player/balance";
 import type { SungPlayer } from "../player/sung";
 import { focusOf, keepChoirPart, partLabel, staffOf, startingPart, visibleStaves } from "../player/part";
 import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
-import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAtX, type ScrollCurve } from "../player/scroll";
-import { barLengths, nearest, parseTiming, positionAt, startsOf, timeOf, type Timing } from "../player/timing";
+import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
+import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
+import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
+import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
+import { typesText } from "../no-zoom";
+import { nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
 import RefusedView from "./Refused.vue";
 
 const props = defineProps<{ choir: string; slug: string }>();
@@ -32,6 +37,12 @@ const loadingNote = ref("");
 const myPart = ref(0);
 const rate = ref(1);
 const playing = ref(false);
+/**
+ * What a finger drag under way will do when it lands (play or stay paused), or null. The play
+ * button shows this mid-drag; `playing` stays the sound itself, for the loop and the listen record.
+ */
+const scrubPlays = ref<boolean | null>(null);
+const buttonPlaying = computed(() => scrubPlays.value ?? playing.value);
 const now = ref(0);
 const bar = ref(1);
 const barCount = ref(1);
@@ -128,10 +139,160 @@ let heightBefore = 0;
 let laidOutWidth = 0;
 
 const duration = computed(() => song.value?.duration ?? 0);
+
+/**
+ * The practice loop (#147): Säädöt's Kertaus keeps playing a section of whole bars over and
+ * over. The section is remembered for the song on this device; the song always opens with
+ * the loop off, and one tap brings the remembered section back.
+ */
+const passes = ref<Pass[]>([]);
+const loop = ref<Loop | null>(null);
+const loopOn = ref(false);
+/** The loop's start and end in song seconds, while it is on. */
+const loopSpan = computed((): [number, number] | null =>
+  loopOn.value && loop.value ? spanOf(passes.value, loop.value, duration.value) : null);
+/** Sees the music reach the loop's end, past the player's stale reports after a seek. */
+const loopGuard = new LoopGuard();
+/** How many times the loop has started over (on the dock for tests: it changes with no frames drawn). */
+const loopStarts = ref(0);
+
+/*
+ * The loop on the score (#152): its bars shaded, with handles to drag. The start's handle
+ * moves its first bar, the end's its last, and the one on the bottom edge the whole loop.
+ * The layer sits where the cursor does: in the score, or with Firefox's moving pieces.
+ */
+const loopLayer = ref<HTMLElement | null>(null);
+/** The score's layout (`Score.version`), so the shaded bars follow a new one. */
+const layoutVersion = ref(-1);
+/**
+ * A handle being dragged. `draft` is the loop it shows; the playing loop (`loop`, `loopSpan`)
+ * stays as it was until the handle is let go, so the music never jumps mid-drag.
+ */
+interface HandleDrag { which: Handle; pointer: number; start: Loop; grab: number; x: number; y: number; draft: Loop }
+const handleDrag = ref<HandleDrag | null>(null);
+/** The loop the score and the dock show: the dragged one while a handle is held. */
+const shownLoop = computed(() => handleDrag.value?.draft ?? loop.value);
+/** In the one-line view, how far a handle held at the edge has scrolled the line past the music, in px. */
+let peek = 0;
+let peekFrame = 0;
+const loopBoxes = computed(() => {
+  void layoutVersion.value;
+  const l = shownLoop.value;
+  if (!loopOn.value || !l || !score) return [];
+  const bars = measuresOf(passes.value, l);
+  return score.barBoxes().filter((b) => bars.has(b.measure));
+});
+const handles = computed(() => {
+  const l = shownLoop.value;
+  const first = l && passes.value[l.from];
+  const last = l && passes.value[l.to];
+  return first && last ? handleSpots(loopBoxes.value, first.measure, last.measure, singleLine.value) : null;
+});
+// A handle taken away while held (the loop turned off with another finger) never gets its
+// pointerup: end the drag, or it would keep the other handles from working.
+watch(handles, (h) => { if (!h && handleDrag.value) endHandleDrag(); });
+
+/** Ends a handle's drag, leaving the loop as it was before the drag unless `onHandleUp` saves it. */
+function endHandleDrag() {
+  handleDrag.value = null;
+  peek = 0;
+  window.removeEventListener("pointermove", onHandleMove);
+  window.removeEventListener("pointerup", onHandleUp);
+  window.removeEventListener("pointercancel", onHandleCancel);
+}
+
+/** The play-through under a point on the screen, nearest `near`. */
+function passAtPoint(clientX: number, clientY: number, near: number): number | null {
+  const layer = loopLayer.value;
+  if (!layer || !score) return null;
+  // The layer's corner is the score's, wherever the line has been moved (pieces included).
+  const r = layer.getBoundingClientRect();
+  const m = barNear(score.barBoxes(), clientX - r.left, clientY - r.top);
+  return m === null ? null : passOfMeasure(passes.value, m, near);
+}
+
+function onHandleDown(which: Handle, event: PointerEvent) {
+  // The score under it would seek, or slide the line.
+  event.stopPropagation();
+  event.preventDefault();
+  const l = loop.value;
+  if (!l || handleDrag.value) return;
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  // On the window, not the handle: moving the layer (Firefox's pieces) drops the capture.
+  window.addEventListener("pointermove", onHandleMove);
+  window.addEventListener("pointerup", onHandleUp);
+  window.addEventListener("pointercancel", onHandleCancel);
+  const grab = which === "mid" ? passAtPoint(event.clientX, event.clientY, Math.round((l.from + l.to) / 2)) ?? l.from : 0;
+  handleDrag.value = { which, pointer: event.pointerId, start: { ...l }, grab, x: event.clientX, y: event.clientY, draft: { ...l } };
+  peek = 0;
+}
+
+function onHandleMove(event: PointerEvent) {
+  const h = handleDrag.value;
+  if (!h || event.pointerId !== h.pointer) return;
+  event.stopPropagation();
+  h.x = event.clientX;
+  h.y = event.clientY;
+  followHandle();
+}
+
+/** Puts the dragged handle's end (or the whole loop) at the bar under the finger. */
+function followHandle() {
+  const h = handleDrag.value;
+  const l = loop.value;
+  if (!h || !l) return;
+  const near = h.which === "mid" ? h.grab + (h.draft.from - h.start.from) : h.draft[h.which];
+  const at = passAtPoint(h.x, h.y, near);
+  if (at === null) return;
+  // An end's handle keeps the other end as it is now (a stepper may have moved it meanwhile).
+  const next = dragTo(h.which, h.which === "mid" ? h.start : l, at, h.grab, passes.value.length);
+  if (next.from !== h.draft.from || next.to !== h.draft.to) h.draft = next;
+}
+
+function onHandleUp(event: PointerEvent) {
+  const h = handleDrag.value;
+  if (!h || event.pointerId !== h.pointer) return;
+  endHandleDrag();
+  // Only now does the music take the new loop.
+  const l = loop.value;
+  if (l && (h.draft.from !== l.from || h.draft.to !== l.to)) saveLoop(h.draft);
+  intoLoop();
+}
+
+/** The browser took the pointer (a scroll, a call): the drag is dropped and the loop stays. */
+function onHandleCancel(event: PointerEvent) {
+  const h = handleDrag.value;
+  if (h && event.pointerId === h.pointer) endHandleDrag();
+}
+
+/**
+ * One-line view: a handle held near the line's edge scrolls the line along, so a loop can
+ * reach bars off the screen. Called every frame; the line goes back to the music on letting go.
+ */
+function scrollUnderHandle(frameTime: number) {
+  const h = handleDrag.value;
+  const box = scrollBox.value;
+  const since = peekFrame ? Math.min(0.1, (frameTime - peekFrame) / 1000) : 0;
+  peekFrame = frameTime;
+  if (!h || !box || !singleLine.value || !curve || !mixer) return;
+  const r = box.getBoundingClientRect();
+  const speed = edgeSpeed(h.x, r.left, r.right);
+  if (!speed) return;
+  // Never past the line's start or its end.
+  const base = Math.max(0, curveAt(curve, mixer.time()) - box.clientWidth * PLAYHEAD);
+  const wrap = box.firstElementChild as HTMLElement | null;
+  const width = score?.barBoxes().reduce((w, b) => Math.max(w, b.x1), 0) ?? wrap?.scrollWidth ?? 0;
+  const most = Math.max(0, width - box.clientWidth + 16 - base);
+  peek = Math.max(-base, Math.min(most, peek + speed * since));
+  followHandle();
+}
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 onMounted(async () => {
-  me.value = await getJson<Me>("/api/me");
+  // Added before anything is awaited, so leaving during the load removes them too.
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("keyup", onKey);
+  me.value = (await loadMe()).me;
   try {
     song.value = await getJson<Song>(`/api/songs/${encodeURIComponent(props.choir)}/${encodeURIComponent(props.slug)}`);
   } catch (error) {
@@ -175,11 +336,15 @@ onMounted(async () => {
       fetch(s.base + "timing.json").then((r) => r.json()),
       createPiano(s),
     ]);
+    // Left while loading: no player, and nothing left on the phone's lock screen.
+    if (gone) { piano.destroy(); return; }
     timing = parseTiming(timingJson);
     barCount.value = timing.measures;
+    passes.value = passesOf(timing);
+    loop.value = validLoop(memory.loop, passes.value);
     mixer = piano;
     mixer.setMaster(myPart.value);
-    mixer.onEnded = () => { playing.value = false; };
+    mixer.onEnded = onEnded;
     setMode(carried.mode ?? "focus", false);
     if (carried.others !== undefined && carried.mode !== "minus" && carried.mode !== "solo") setOthers(carried.others, false);
     // Before tempo carried, each song kept its own: the first song opened after
@@ -189,6 +354,14 @@ onMounted(async () => {
     if (carriedRate) setRate(carriedRate, false);
     else if (oldRate) { setRate(oldRate, false); carrySettings({ rate: oldRate }); }
     loading.value = false;
+    lockScreen = new LockScreen({
+      play: () => { if (!wantsPlaying()) void togglePlay(); },
+      pause: () => { if (wantsPlaying()) void togglePlay(); },
+      seek: (seconds) => { if (mixer) seek(seconds); else if (handoff) handoff.t = seconds; },
+      time: () => mixer?.time() ?? handoff?.t ?? 0,
+    });
+    showSongOnLockScreen();
+    lockScreen.setRate(rate.value);
     track("song_open", where());
     window.addEventListener("pagehide", leaving);
     if (sound.value === "sung" && hasSung.value) void loadSung();
@@ -226,15 +399,60 @@ async function createPiano(s: Song): Promise<MidiPlayer | FilePlayer> {
 async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer, t: number, resume: boolean) {
   mixer = next;
   mixer.setMaster(myPart.value);
-  mixer.onEnded = () => { playing.value = false; };
+  mixer.onEnded = onEnded;
   setMode(mode.value, false);
   if (mode.value !== "minus" && mode.value !== "solo") setOthers(others.value, false);
   mixer.setRate(rate.value);
-  mixer.seek(t);
+  seek(t);
   if (resume) await mixer.play();
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
+  // The lock screen's bar ran on through the load; with the screen off no frame corrects it.
+  // `t`, not the player's clock, which may still say 0 straight after the seek (midi.ts).
+  lockScreen?.playing(mixer.playing, t);
+  // The old player's loop wake may have gone off while the new one loaded: start one on this player.
+  watchLoop();
 }
+
+/** The song played to its end: a loop that reaches the end (or was left behind) starts over. */
+function onEnded() {
+  const span = loopSpan.value;
+  if (span && mixer) {
+    seek(span[0]);
+    void mixer.play();
+    return;
+  }
+  playing.value = false;
+}
+
+/**
+ * Starts the loop over once the music reaches its end. Called every frame, and on the audio
+ * clock just before the end (`wakeAfter`), since with the screen off no frames are drawn (#148).
+ */
+function checkLoop() {
+  const span = loopSpan.value;
+  if (!span || !mixer?.running || drag?.moved) return;
+  if (loopGuard.reached(mixer.time(), span[1], performance.now(), rate.value)) {
+    seek(span[0]);
+    loopStarts.value++;
+  }
+}
+
+let cancelLoopWake: (() => void) | null = null;
+/** Keeps a loop check waiting on the audio clock while a loop plays, each timed to just before the end. */
+function watchLoop() {
+  cancelLoopWake?.();
+  cancelLoopWake = null;
+  const span = loopSpan.value;
+  if (!span || !mixer?.playing) return;
+  const wait = mixer.running ? checkWait(loopGuard.place(mixer.time()), span[1], rate.value) : LOOP_CHECK_MAX;
+  cancelLoopWake = wakeAfter(wait, mixer.audioContext, () => {
+    cancelLoopWake = null;
+    checkLoop();
+    watchLoop();
+  });
+}
+watch([loopSpan, playing], watchLoop);
 
 /** Counts sung loads, so a load the singer has since cancelled (Piano) is thrown away. */
 let sungLoad = 0;
@@ -274,13 +492,22 @@ async function loadSung() {
 }
 
 onBeforeUnmount(() => {
+  gone = true;
+  endHandleDrag();
   leaving();
   window.removeEventListener("pagehide", leaving);
   cancelAnimationFrame(frame);
+  cancelLoopWake?.();
   dockObserver.disconnect();
   window.removeEventListener("resize", onResize);
+  window.removeEventListener("keydown", onKey);
+  window.removeEventListener("keyup", onKey);
+  if (swipe) window.clearTimeout(swipe.timer);
+  window.clearTimeout(pinchSettle);
+  cancelPress();
   mixer?.destroy();
   pieces?.destroy();
+  lockScreen?.destroy();
 });
 
 /** The screen stays on while playing: singers sing along without touching the phone. */
@@ -296,7 +523,27 @@ async function keepAwake(on: boolean) {
     }
   } catch { /* not allowed (battery saver, hidden tab): the screen may sleep */ }
 }
-watch(playing, (on) => { void keepAwake(on); });
+watch(playing, (on) => { void keepAwake(on); lockScreen?.playing(on); });
+
+/** The phone's lock screen and notification: the song's name and its play, pause and seek buttons (#148). */
+let lockScreen: LockScreen | null = null;
+/**
+ * While the piano is rebuilt (singing → piano) there is no player: Soita, Tauko and the
+ * lock screen's buttons change what the new one starts with.
+ */
+let handoff: { t: number; resume: boolean } | null = null;
+/** Whether the singer wants the song playing: a finger drag pauses it only for the moment. */
+const wantsPlaying = () => (drag?.moved ? drag.resume : mixer ? mixer.playing : handoff?.resume ?? false);
+/** The song's name and makers; the singing voice's credit too while it sings (AGENTS.md). */
+function showSongOnLockScreen() {
+  const s = song.value;
+  if (!s || !lockScreen) return;
+  const made = [credits(s), playerKind.value === "sung" ? sungCredit(s.parts) : ""].filter(Boolean).join(" · ");
+  lockScreen.setSong({ title: s.title, credits: made, site: words().siteName }, duration.value);
+}
+watch(playerKind, showSongOnLockScreen);
+/** The page was left: a load still under way is thrown away. */
+let gone = false;
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && playing.value) void keepAwake(true);
 });
@@ -312,7 +559,7 @@ const playingSound = (): "piano" | "sung" => (playerKind.value === "sung" ? "sun
 function settingsNow(): Settings {
   return {
     mode: mode.value, others: settingValue(others.value), rate: settingValue(rate.value), staves: staffMode.value,
-    zoom: settingValue(zoom.value), sound: playingSound(),
+    zoom: settingValue(zoom.value), sound: playingSound(), loop: loopOn.value ? "on" : "off",
   };
 }
 const listens = new ListenTimer<"piano" | "sung">((id, seconds, played) =>
@@ -354,6 +601,8 @@ function reload() {
  * checking every time scrolled the page back while they read ahead (#93).
  */
 function onResize() {
+  // A turned phone moves the score from under the menu (a browser bar showing does not).
+  if (pressMenu.value && pressMenu.value.width !== window.innerWidth) closePress();
   window.clearTimeout(resizeTimer);
   heightBefore ||= windowHeight;
   windowHeight = window.innerHeight;
@@ -378,13 +627,19 @@ function tick(frameTime: number) {
   frame = requestAnimationFrame(tick);
   if (!mixer || !timing || !score) return;
   const late = mixer.running ? ((performance.now() - frameTime) / 1000) * rate.value : 0;
+  checkLoop();
+  if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
+  scrollUnderHandle(frameTime);
   const t = drag?.moved ? drag.t : smoothClock.read(mixer.time() - late, mixer.running, rate.value, frameTime);
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
   if (shown !== now.value) now.value = shown;
   playing.value = mixer.playing;
+  scrubPlays.value = drag?.moved ? drag.resume : null;
   if (mixer.running && frame % 15 === 0) sounding.value = mixer.sounding();
+  // A seek or a drag on the page moves the lock screen's bar too.
+  if (frame % 60 === 0) lockScreen?.showPosition();
   const position = positionAt(timing, t);
   bar.value = position.measure + 1;
   const started = t > 0 || mixer.playing;
@@ -446,7 +701,8 @@ function scrollTo(t: number) {
   }
   const shift = box.clientWidth * PLAYHEAD;
   const vertical = verticalOffset(box.clientHeight);
-  const offset = Math.max(0, curveAt(curve, t) - shift);
+  // A drag past a repeat sign peeks the line sideways (#157): the pinned signs follow it too.
+  const offset = Math.max(0, curveAt(curve, t) - shift) + peek;
   score.pin(offset, vertical, shift);
   if (wantsFilePlayback() && mixer) {
     pieces ??= new SlidingPieces(box);
@@ -454,9 +710,11 @@ function scrollTo(t: number) {
     // Until the pieces are drawn the line moves itself, below.
     if (pieces.ready(score.version)) {
       if (cursor.value && cursor.value.parentElement !== pieces.movers) pieces.movers.appendChild(cursor.value);
+      if (loopLayer.value && loopLayer.value.parentElement !== pieces.movers) pieces.movers.appendChild(loopLayer.value);
       score.highlightInto(pieces.movers);
       wrap.style.transform = "";
       wrap.style.willChange = "auto";
+      pieces.nudge(peek);
       pieces.follow(curve, `${curveVersion}:${shift}:${vertical}`, shift, vertical, box.clientWidth * JUMP_FRACTION,
         t, mixer.running && !drag?.moved, rate.value);
       return;
@@ -472,6 +730,7 @@ function leavePieces(wrap: HTMLElement | null) {
   score?.highlightInto(null);
   if (wrap) wrap.style.willChange = "";
   if (wrap && cursor.value && cursor.value.parentElement !== wrap) wrap.appendChild(cursor.value);
+  if (wrap && loopLayer.value && loopLayer.value.parentElement !== wrap) wrap.insertBefore(loopLayer.value, cursor.value ?? null);
 }
 
 /**
@@ -492,15 +751,140 @@ function verticalOffset(clientHeight: number): number {
   return Math.min(room, Math.max(0, (span.top + span.bottom) / 2 - boxHeight / 2));
 }
 
-function changeZoom(step: number) {
-  const i = ZOOMS.findIndex((z) => z >= zoom.value - 1e-6);
-  const next = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, (i < 0 ? ZOOMS.length - 1 : i) + step))]!;
-  if (next === zoom.value) return;
+/** Sets the note size from the −/+ buttons, or, with `final` false, while a pinch goes on. */
+function applyZoom(next: number, final = true) {
+  if (Math.abs(next - zoom.value) < 1e-3) return;
   zoom.value = next;
-  remembered.setZoom(next);
-  noteSetting("zoom", () => settingValue(zoom.value), true);
-  score?.setZoom(next);
+  score?.setZoom(next, final);
   lastTop = -1;
+  if (final) keepZoom();
+}
+/** Remembers the size and notes it for the usage events. */
+function keepZoom() {
+  remembered.setZoom(zoom.value);
+  noteSetting("zoom", () => settingValue(zoom.value), true);
+}
+/** A pinch has ended: lay the page lines out for the size it left, and keep it. */
+function endPinch() {
+  pinching.value = false;
+  score?.setZoom(zoom.value);
+  keepZoom();
+}
+
+/**
+ * Pinch zoom (#151): two fingers on the score change the note size, following the
+ * fingers smoothly; never the page's own zoom (#92). The −/+ buttons still step
+ * through ZOOMS from wherever a pinch left the size.
+ */
+const pinching = ref(false);
+let pinch: { distance: number; zoom: number } | null = null;
+function fingerGap(event: TouchEvent): number {
+  const [a, b] = [event.touches[0]!, event.touches[1]!];
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+}
+function onTouchStart(event: TouchEvent) {
+  if (event.touches.length !== 2) return;
+  cancelPress();
+  // A drag the first finger began gives way to the pinch.
+  if (drag) {
+    if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
+    drag = null;
+    scrubPlays.value = null;
+  }
+  pinch = { distance: Math.max(fingerGap(event), 1), zoom: zoom.value };
+  pinching.value = true;
+}
+function onTouchMove(event: TouchEvent) {
+  if (!pinch || event.touches.length !== 2) return;
+  if (event.cancelable) event.preventDefault();
+  applyZoom(pinchTo(pinch.zoom, fingerGap(event) / pinch.distance), false);
+}
+function onTouchEnd(event: TouchEvent) {
+  if (!pinch || event.touches.length >= 2) return;
+  pinch = null;
+  endPinch();
+  dragJustEnded = true;
+  window.setTimeout(() => { dragJustEnded = false; }, 0);
+}
+
+/** A pinch's size within the −/+ range. */
+function pinchTo(from: number, scale: number): number {
+  return pinchZoom(from, scale, ZOOMS[0]!, ZOOMS[ZOOMS.length - 1]!);
+}
+let pinchSettle: number | undefined;
+/** Shows the size while a Ctrl+wheel pinch goes on, and keeps it once the wheel stops (it has no end event). */
+function wheelZoom(next: number) {
+  applyZoom(next, false);
+  pinching.value = true;
+  window.clearTimeout(pinchSettle);
+  pinchSettle = window.setTimeout(endPinch, 300);
+}
+
+/**
+ * A Mac trackpad (#151). A pinch comes as a wheel with Ctrl held (Chrome,
+ * Firefox, Edge) or as Safari's gesture events; either changes the note size, never the
+ * page's zoom. In the one-line view a two-finger swipe moves the song on or back without pausing it.
+ */
+let pinchWheel = { zoom: 1, scale: 1 };
+let gesture: { zoom: number } | null = null;
+/**
+ * A wheel's swipe moves the song as it plays, like the progress bar: no pause. A jump at most every
+ * SWIPE_SEEK_MS, so the sound keeps up; the swipe's pixels in between wait in `px`, and are measured
+ * from where the music is when they land, never from an older place it has since played past.
+ */
+let swipe: { px: number; timer: number } | null = null;
+const SWIPE_SEEK_MS = 100;
+function swipeBy(px: number) {
+  if (!mixer || !curve) return;
+  const from = mixer.time();
+  seek(Math.max(0, Math.min(duration.value, timeAfter(curve, from, px))));
+}
+function onWheel(event: WheelEvent) {
+  if (event.ctrlKey) {
+    event.preventDefault();
+    if (gesture) return;
+    if (!pinching.value) pinchWheel = { zoom: zoom.value, scale: 1 };
+    // Kept within the sizes, so a pinch back from the limit acts at once.
+    pinchWheel.scale = Math.min(ZOOMS[ZOOMS.length - 1]! / pinchWheel.zoom,
+      Math.max(ZOOMS[0]! / pinchWheel.zoom, pinchWheel.scale * wheelScale(event.deltaY, event.deltaMode)));
+    wheelZoom(pinchTo(pinchWheel.zoom, pinchWheel.scale));
+    return;
+  }
+  if (!singleLine.value || !mixer || !curve || drag) return;
+  // Sideways is the swipe; a plain mouse wheel's up-down moves the same way.
+  const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+  if (raw === 0) return;
+  event.preventDefault();
+  const px = wheelPixels(raw, event.deltaMode);
+  if (swipe) { swipe.px += px; return; }
+  swipeBy(px);
+  swipe = { px: 0, timer: window.setTimeout(() => {
+    const rest = swipe!.px;
+    swipe = null;
+    if (rest) swipeBy(rest);
+  }, SWIPE_SEEK_MS) };
+}
+/** Safari's own pinch (a Mac trackpad); an iPhone's pinch is already the touches'. */
+function onGestureStart(event: Event) {
+  event.preventDefault();
+  gesture = pinch ? null : { zoom: zoom.value };
+}
+// Safari says when its pinch ends, so it needs no timer: the page lines re-wrap and the
+// badge goes only at gestureend, however long the fingers rest.
+function onGestureChange(event: Event) {
+  event.preventDefault();
+  if (!gesture || pinch) return;
+  applyZoom(pinchTo(gesture.zoom, (event as Event & { scale: number }).scale), false);
+  pinching.value = true;
+}
+function onGestureEnd(event: Event) {
+  event.preventDefault();
+  if (gesture && pinching.value) endPinch();
+  gesture = null;
+}
+
+function changeZoom(step: number) {
+  applyZoom(nextZoom(ZOOMS, zoom.value, step));
 }
 
 /** Saved bar widths for the one-line view (#137), by which parts are drawn. */
@@ -601,6 +985,7 @@ function setRate(value: number, save = true) {
     noteSetting("rate", () => settingValue(rate.value), true);
   }
   mixer?.setRate(value);
+  lockScreen?.setRate(value);
 }
 
 function setBalance(db: number, mid: Pivot) {
@@ -633,23 +1018,115 @@ async function setSound(next: "piano" | "sung") {
   sungLoad++;
   switching.value = false;
   if (playerKind.value !== "sung") return;
-  const resume = mixer.playing;
-  const t = mixer.time();
+  handoff = { resume: mixer.playing, t: mixer.time() };
+  lockScreen?.showPosition(handoff.t);
   mixer.pause();
   mixer.destroy();
   mixer = null;
-  await takeOver(await createPiano(song.value), t, resume);
+  try {
+    const piano = await createPiano(song.value);
+    await takeOver(piano, handoff.t, handoff.resume);
+  } finally {
+    handoff = null;
+  }
 }
 
 function stepTempo(delta: number) {
   setRate(Math.min(1.5, Math.max(0.5, Math.round((rate.value + delta) * 100) / 100)));
 }
 
+/** Turns the loop on (at the remembered section, else four bars from here) or off. */
+function setLoopOn(on: boolean) {
+  if (!mixer || !passes.value.length || on === loopOn.value) return;
+  if (on && !loop.value) saveLoop(loopFrom(passes.value, mixer.time()));
+  loopOn.value = on;
+  noteSetting("loop", () => (on ? "on" : "off"));
+  if (on) intoLoop();
+}
+
+/** Moves the loop's first or last bar one step. */
+function stepLoop(which: "from" | "to", delta: number) {
+  if (!loop.value) return;
+  saveLoop(moveEnd(loop.value, which, delta, passes.value.length));
+  intoLoop();
+}
+
+/** Puts the loop's first or last bar at the bar playing now. */
+function loopHere(which: "from" | "to") {
+  if (!loop.value || !mixer) return;
+  const here = loopFrom(passes.value, mixer.time()).from;
+  saveLoop(moveEnd(loop.value, which, here - loop.value[which], passes.value.length));
+  intoLoop();
+}
+
+function saveLoop(next: Loop) {
+  loop.value = next;
+  rememberSong(props.choir, props.slug, { loop: next });
+}
+
+/** When the music is outside the loop, it moves to the loop's start. */
+function intoLoop() {
+  const span = loopSpan.value;
+  if (!span || !mixer) return;
+  const t = loopGuard.place(mixer.time());
+  if (t < span[0] - 0.01 || t >= span[1] - 0.05) seek(span[0]);
+  else loopGuard.moved(t, performance.now());
+}
+
+/** "Tahti 12", or "Tahti 12 (2.)" for the second time a repeat plays it. */
+function passLabel(index: number): string {
+  const p = passes.value[index];
+  if (!p) return "";
+  const repeated = passes.value.some((q) => q.measure === p.measure && q.round > 1);
+  return `${t.value.bar} ${p.measure + 1}${repeated ? ` (${p.round}.)` : ""}`;
+}
+
+/** The loop's bars as the dock shows them: "5–8". */
+const loopBars = computed(() => {
+  const l = shownLoop.value;
+  const a = l && passes.value[l.from];
+  const b = l && passes.value[l.to];
+  return a && b ? (l.from === l.to ? `${a.measure + 1}` : `${a.measure + 1}–${b.measure + 1}`) : "";
+});
+
+/**
+ * Space plays and pauses on a computer (#151). The keyup is cancelled too, or a button
+ * last clicked would also be pressed. Text fields, ticks, sliders and the open
+ * Säädöt sheet or a dialog keep their own Space, so it still ticks a box or presses "Lähetä".
+ */
+function spacePlays(el: Element): boolean {
+  if (typesText(el)) return false;
+  if (el instanceof HTMLInputElement || el.closest("summary")) return false;
+  return !el.closest('.sheet, [role="dialog"]');
+}
+function onKey(event: KeyboardEvent) {
+  if (event.key === "Escape" && pressMenu.value) { closePress(); return; }
+  if (event.code !== "Space" && event.key !== " ") return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  // With a panel open Space is the panel's, wherever the focus was left.
+  if (sheetOpen.value || askPart.value || flagging.value || pressMenu.value) return;
+  if (event.target instanceof Element && !spacePlays(event.target)) return;
+  event.preventDefault();
+  if (event.type === "keydown" && !event.repeat) void togglePlay();
+}
+
 async function togglePlay() {
-  if (!mixer) return;
+  if (!mixer) {
+    if (handoff) playing.value = handoff.resume = !handoff.resume;
+    return;
+  }
+  // During a drag the sound only waits: a press decides whether letting go plays.
+  if (drag?.moved) {
+    drag.resume = !drag.resume;
+    scrubPlays.value = drag.resume;
+    return;
+  }
   if (mixer.playing) mixer.pause();
   else {
-    if (duration.value && mixer.time() >= duration.value - 0.05) mixer.seek(0);
+    if (loopSpan.value) intoLoop();
+    else if (duration.value && mixer.time() >= duration.value - 0.05) seek(0);
+    // Before anything is awaited: an iPhone starts the silent element only from the tap.
+    lockScreen?.playing(true);
     await mixer.play();
   }
   playing.value = mixer.playing;
@@ -660,11 +1137,22 @@ async function togglePlay() {
 function jumpTo(barIndex: number) {
   if (!timing || !mixer) return;
   const t = nearest(startsOf(timing, barIndex), mixer.time());
-  if (t !== null) mixer.seek(t);
+  if (t !== null) seek(t);
 }
 
 function seekTo(event: Event) {
-  mixer?.seek(Number((event.target as HTMLInputElement).value));
+  const t = Number((event.target as HTMLInputElement).value);
+  if (mixer) seek(t);
+  else if (handoff) handoff.t = t;
+}
+
+/** Moves the music: a move past the loop's end is not the loop reaching it. */
+function seek(t: number) {
+  mixer?.seek(t);
+  loopGuard.moved(t, performance.now());
+  // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
+  // `t`, not the player's clock, which may still give the old place (midi.ts).
+  lockScreen?.showPosition(t);
 }
 
 /**
@@ -681,6 +1169,8 @@ let flagThanksTimer: number | undefined;
 
 function startFlag() {
   sheetOpen.value = false;
+  // A finger drag still under way lands paused too.
+  if (drag?.moved) drag.resume = false;
   if (mixer?.playing) {
     mixer.pause();
     playing.value = false;
@@ -751,6 +1241,8 @@ function closePanels() {
  * moves there instead. With a panel open it just closes the panel.
  */
 function onScoreClick(event: MouseEvent) {
+  if (pressJustOpened) { pressJustOpened = false; return; }
+  if (pressMenu.value) { closePress(); return; }
   if (dragJustEnded) { dragJustEnded = false; return; }
   if (showHint.value) dismissHint();
   if (sheetOpen.value) { closePanels(); return; }
@@ -766,7 +1258,7 @@ function seekToNote(event: MouseEvent): boolean {
   const note = score.noteAt(event.clientX - rect.left, event.clientY - rect.top);
   const t = note ? timeOf(timing, note.measure, note.beat, mixer.time()) : null;
   if (t === null) return false;
-  mixer.seek(t);
+  seek(t);
   return true;
 }
 
@@ -780,37 +1272,212 @@ let dragJustEnded = false;
 const DRAG_THRESHOLD = 8;
 
 function onPointerDown(event: PointerEvent) {
+  // A new press replaces a drag left by a press let go off the score.
+  if (pinch || !event.isPrimary) { cancelPress(); return; }
+  startPress(event);
   if (!singleLine.value || !mixer || !curve) return;
   const t = mixer.time();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
 }
 
 function onPointerMove(event: PointerEvent) {
-  if (!drag || event.pointerId !== drag.pointer || !curve || !mixer) return;
+  movePress(event);
+  if (pinch || !drag || event.pointerId !== drag.pointer || !curve || !mixer) return;
   const dx = event.clientX - drag.startX;
   if (!drag.moved && Math.abs(dx) < DRAG_THRESHOLD) return;
   if (!drag.moved) {
     drag.moved = true;
+    // A drag is never also a hold: one threshold, so the two cannot both start.
+    cancelPress();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     // The sound waits while the score is dragged and starts again where it is let go.
     drag.resume = mixer.playing;
     if (drag.resume) mixer.pause();
   }
-  drag.t = Math.min(duration.value, timeAtX(curve, curveAt(curve, drag.startT) - dx, drag.startT));
+  drag.t = Math.min(duration.value, timeAfter(curve, drag.startT, -dx));
 }
 
 function onPointerUp(event: PointerEvent) {
+  cancelPress();
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
-    mixer.seek(drag.t);
-    if (drag.resume) void mixer.play();
+    seek(drag.t);
+    if (drag.resume) { lockScreen?.playing(true); void mixer.play(); }
     // Swallow the click that may end a drag, but only that one: browsers do not
     // always send it, and a stale flag would eat the next real tap.
     dragJustEnded = true;
     window.setTimeout(() => { dragJustEnded = false; }, 0);
   }
   drag = null;
+  scrubPlays.value = null;
 }
+
+/**
+ * The bar menu (#158): a finger held still on the score for PRESS_MS opens a small menu by
+ * it for the bar under it: repeat that bar (or FIRST_LOOP_BARS from it), move the loop's ends
+ * there, play from there, flag it. A right click opens it on a computer. Eero picked the bubble
+ * at the finger over a sheet from the bottom, which covered the bar (2026-12-05).
+ */
+const PRESS_MS = 500;
+/**
+ * The open menu: the point held, its bar, the bar's top and bottom on the screen (the bubble
+ * keeps clear of them), and the window width it was placed for.
+ */
+const pressMenu = ref<{ x: number; y: number; pass: number; top: number; bottom: number; width: number } | null>(null);
+let press: { pointer: number; x: number; y: number; timer: number } | null = null;
+/** The menu opened under a finger still held: the click its release may send is not a tap (nor the menu's close). */
+let pressJustOpened = false;
+/** The pressed bar, shaded while the menu is open. */
+const pressBoxes = computed(() => {
+  void layoutVersion.value;
+  const m = pressMenu.value && passes.value[pressMenu.value.pass]?.measure;
+  if (m === undefined || m === null || !score) return [];
+  return score.barBoxes().filter((b) => b.measure === m);
+});
+
+function startPress(event: PointerEvent) {
+  cancelPress();
+  // The click a held release may send comes after its pointerup, in a task of its own, and
+  // may not come at all: the next press ends the wait for it.
+  pressJustOpened = false;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  const { pointerId, clientX, clientY } = event;
+  press = { pointer: pointerId, x: clientX, y: clientY, timer: window.setTimeout(() => openPress(clientX, clientY, true), PRESS_MS) };
+}
+function movePress(event: PointerEvent) {
+  if (press && event.pointerId === press.pointer && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= DRAG_THRESHOLD) cancelPress();
+}
+/** A press let go off the score never reaches its pointerup: leaving the score ends it. */
+function onPointerLeave(event: PointerEvent) {
+  if (press && event.pointerId === press.pointer) cancelPress();
+}
+function cancelPress() {
+  if (press) window.clearTimeout(press.timer);
+  press = null;
+}
+function openPress(x: number, y: number, held: boolean) {
+  press = null;
+  if (pinch || handleDrag.value || !mixer || !passes.value.length) return;
+  const at = passAtPoint(x, y, loopFrom(passes.value, mixer.time()).from);
+  if (at === null) return;
+  if (held) {
+    // A one-line drag that never moved is now the press: letting go neither taps nor seeks.
+    drag = null;
+    pressJustOpened = true;
+    navigator.vibrate?.(15);
+  }
+  if (sheetOpen.value) closePanels();
+  if (showHint.value) dismissHint();
+  // The piece of the bar on the row held (a bar broken over two rows has two).
+  const r = loopLayer.value!.getBoundingClientRect();
+  const measure = passes.value[at]!.measure;
+  const pieces = score!.barBoxes().filter((b) => b.measure === measure);
+  const piece = pieces.sort((a, b) => Math.abs((a.top + a.bottom) / 2 + r.top - y) - Math.abs((b.top + b.bottom) / 2 + r.top - y))[0];
+  const top = piece ? piece.top + r.top - AREA_PAD : y;
+  const bottom = piece ? piece.bottom + r.top + AREA_PAD : y;
+  pressMenu.value = { x, y, pass: at, top, bottom, width: window.innerWidth };
+}
+function closePress() {
+  pressMenu.value = null;
+  menuDown = false;
+}
+/**
+ * The finger that opened the menu lets go over the backdrop or, on a short screen, over an item,
+ * and that release's click lands there: only a press begun on the backdrop or the menu counts.
+ * A tap beside the menu closes it. A keyboard's click (detail 0) has no press and always counts.
+ */
+let menuDown = false;
+function onScrimClick() {
+  if (menuDown) closePress();
+}
+function onMenuClick(event: MouseEvent) {
+  if (!menuDown && event.detail > 0) event.stopPropagation();
+}
+/** The phone's own long-press menu (copy, save image) never shows on the score; a right click opens ours. */
+function onScoreContextMenu(event: MouseEvent) {
+  event.preventDefault();
+  if (pressMenu.value || pressJustOpened || press) return;
+  // The keyboard's menu key gives no point (0, 0): it opens the menu for the bar playing now.
+  const c = cursor.value?.getBoundingClientRect();
+  if (event.clientX === 0 && event.clientY === 0 && c) openPress(c.left + c.width / 2, c.top + c.height / 2, false);
+  else openPress(event.clientX, event.clientY, false);
+}
+
+/** Repeats `bars` bars from the pressed one: the loop is on, and the music at its start. */
+function pressLoopFrom(bars: number) {
+  const m = pressMenu.value;
+  closePress();
+  if (!m || !mixer) return;
+  saveLoop({ from: m.pass, to: Math.min(passes.value.length - 1, m.pass + bars - 1) });
+  if (!loopOn.value) {
+    loopOn.value = true;
+    noteSetting("loop", () => "on");
+  }
+  seek(passes.value[m.pass]!.start);
+}
+/** Puts the loop's first or last bar at the pressed bar (the other end moves too if they would cross). */
+function pressLoopEnd(which: "from" | "to") {
+  const m = pressMenu.value;
+  closePress();
+  if (!m || !loop.value) return;
+  saveLoop(moveEnd(loop.value, which, m.pass - loop.value[which], passes.value.length));
+  intoLoop();
+}
+function pressLoopOff() {
+  closePress();
+  setLoopOn(false);
+}
+async function pressPlayFrom() {
+  const m = pressMenu.value;
+  closePress();
+  if (!m || !mixer) return;
+  // A loop the bar is outside of would take the music back to its start: playing from
+  // here leaves the loop, playing or paused alike.
+  const l = loop.value;
+  if (loopOn.value && l && (m.pass < l.from || m.pass > l.to)) setLoopOn(false);
+  seek(passes.value[m.pass]!.start);
+  if (!mixer.playing) await togglePlay();
+}
+function pressFlag() {
+  const m = pressMenu.value;
+  closePress();
+  if (!m) return;
+  startFlag();
+  if (flagging.value) flagging.value.bar = String(passes.value[m.pass]!.measure + 1);
+}
+function pressSettings() {
+  closePress();
+  sheetOpen.value = true;
+}
+/** How many bars "Toista N tahtia tästä" repeats from the pressed bar: fewer at the song's end. */
+const pressBars = computed(() => (pressMenu.value ? Math.min(FIRST_LOOP_BARS, passes.value.length - pressMenu.value.pass) : 0));
+/**
+ * The bubble stays on screen and off the pressed bar: below the bar (above the dock) when
+ * the menu fits there or there is more room there than above it, else above the bar. A menu
+ * taller than its room scrolls, and on a screen too short for either it may cover the bar
+ * rather than go off the screen. A turned phone closes it (onResize).
+ */
+const PRESS_MENU_WIDTH = 248;
+/** About the menu's height with every item: below the bar when this fits. */
+const PRESS_MENU_FITS = 300;
+const PRESS_GAP = 8;
+const PRESS_MIN_ROOM = 160;
+const pressBubbleStyle = computed(() => {
+  const m = pressMenu.value;
+  if (!m) return {};
+  const w = Math.min(PRESS_MENU_WIDTH, window.innerWidth - 16);
+  const left = Math.min(Math.max(8, m.x - w / 2), window.innerWidth - w - 8);
+  const floor = window.innerHeight - dockHeight.value;
+  const below = floor - m.bottom - 2 * PRESS_GAP;
+  const above = m.top - 2 * PRESS_GAP;
+  if (below >= PRESS_MENU_FITS || below >= above) {
+    const top = Math.min(m.bottom + PRESS_GAP, Math.max(PRESS_GAP, floor - PRESS_GAP - PRESS_MIN_ROOM));
+    return { left: `${left}px`, width: `${w}px`, top: `${top}px`, maxHeight: `${floor - PRESS_GAP - top}px` };
+  }
+  // Its lower edge: just above the bar, but low enough for PRESS_MIN_ROOM (covering the bar if it must).
+  const edge = Math.max(m.top - PRESS_GAP, Math.min(PRESS_GAP + PRESS_MIN_ROOM, floor - PRESS_GAP));
+  return { left: `${left}px`, width: `${w}px`, bottom: `${window.innerHeight - edge}px`, maxHeight: `${edge - PRESS_GAP}px` };
+});
 </script>
 
 <template>
@@ -825,15 +1492,49 @@ function onPointerUp(event: PointerEvent) {
     </p>
 
     <template v-else-if="song">
+      <div v-if="pinching" class="pinch-size" aria-hidden="true">{{ Math.round(zoom * 100) }} %</div>
       <div ref="scrollBox" class="score-scroll" :class="{ 'single-line': singleLine }" data-testid="score-scroll"
         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
-        @pointercancel="onPointerUp">
+        @pointercancel="onPointerUp" @pointerleave="onPointerLeave" @touchstart.passive="onTouchStart" @touchmove="onTouchMove"
+        @touchend="onTouchEnd" @touchcancel="onTouchEnd" @wheel="onWheel" @gesturestart="onGestureStart"
+        @gesturechange="onGestureChange" @gestureend="onGestureEnd" @contextmenu="onScoreContextMenu">
         <div class="score-wrap">
           <div ref="scoreBox" class="score" data-testid="score" @click="onScoreClick"></div>
+          <div ref="loopLayer" class="loop-layer" aria-hidden="true">
+            <div v-for="(b, i) in pressBoxes" :key="`p${i}`" class="press-area"
+              :style="{ transform: `translate(${b.x0}px, ${b.top - AREA_PAD}px)`, width: `${b.x1 - b.x0}px`, height: `${b.bottom - b.top + 2 * AREA_PAD}px` }"></div>
+            <div v-for="(b, i) in loopBoxes" :key="i" class="loop-area" data-testid="loop-area"
+              :style="{ transform: `translate(${b.x0}px, ${b.top - AREA_PAD}px)`, width: `${b.x1 - b.x0}px`, height: `${b.bottom - b.top + 2 * AREA_PAD}px` }"></div>
+            <template v-if="handles">
+              <div v-for="w in (['from', 'to', 'mid'] as const)" :key="w" class="loop-handle" :class="[w, { active: handleDrag?.which === w }]"
+                :data-testid="`loop-handle-${w}`"
+                :style="{ transform: `translate(${handles[w].x}px, ${handles[w].top}px)`, height: `${handles[w].bottom - handles[w].top}px` }"
+                @pointerdown="onHandleDown(w, $event)" @click.stop><span class="grip"></span><span v-if="w === 'mid'" class="arrows">‹ ›</span></div>
+            </template>
+          </div>
           <div ref="cursor" class="cursor" data-testid="cursor" aria-hidden="true"></div>
         </div>
         <div ref="signatureBox" class="signature" data-testid="signature" aria-hidden="true" hidden></div>
       </div>
+
+
+      <!-- The bar menu (#158): a finger held on the score opens it by the finger. -->
+      <template v-if="pressMenu">
+        <div class="press-scrim" @pointerdown="menuDown = true" @click="onScrimClick" @contextmenu.prevent="closePress"></div>
+        <div class="press-menu" role="menu" @pointerdown="menuDown = true" @click.capture="onMenuClick" :aria-label="passLabel(pressMenu.pass)" data-testid="press-menu" :style="pressBubbleStyle">
+          <div class="press-title">{{ passLabel(pressMenu.pass) }}</div>
+          <button type="button" role="menuitem" @click="pressLoopFrom(1)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBar }}</button>
+          <button v-if="pressBars > 1" type="button" role="menuitem" @click="pressLoopFrom(pressBars)"><span class="ico"><Icon name="loop" :size="20" /></span>{{ t.repeatBarsFrom(pressBars) }}</button>
+          <template v-if="loopOn && loop">
+            <button v-if="pressMenu.pass !== loop.from" type="button" role="menuitem" @click="pressLoopEnd('from')"><span class="ico">⇤</span>{{ t.loopStartHere }}</button>
+            <button v-if="pressMenu.pass !== loop.to" type="button" role="menuitem" @click="pressLoopEnd('to')"><span class="ico">⇥</span>{{ t.loopEndHere }}</button>
+            <button type="button" role="menuitem" @click="pressLoopOff"><span class="ico">✕</span>{{ t.loopOffNow }}</button>
+          </template>
+          <button type="button" role="menuitem" @click="pressPlayFrom"><span class="ico">▶</span>{{ t.playFromBar }}</button>
+          <button v-if="canFlag" type="button" role="menuitem" @click="pressFlag"><span class="ico">⚑</span>{{ t.flagBar }}</button>
+          <button type="button" role="menuitem" @click="pressSettings"><span class="ico">⚙</span>{{ t.settings }}…</button>
+        </div>
+      </template>
 
       <!-- A one-time hint: a small card above the dock, like the other sheets. -->
       <div v-if="showHint && !askPart && !sheetOpen && !flagging" class="hint-card" role="note" :style="{ bottom: `${dockHeight + 12}px` }">
@@ -841,6 +1542,7 @@ function onPointerUp(event: PointerEvent) {
           <li v-if="singleLine"><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapPlay }}</span></li>
           <li v-else><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapMove }}</span></li>
           <li v-if="singleLine"><Icon name="scroll" :size="20" /><span><b>{{ t.dragWord }}</b>{{ t.dragMove }}</span></li>
+          <li><Icon name="loop" :size="20" /><span><b>{{ t.holdWord }}</b>{{ t.holdMenu }}</span></li>
         </ul>
         <button type="button" @click="dismissHint">{{ t.gotIt }}</button>
       </div>
@@ -884,6 +1586,28 @@ function onPointerUp(event: PointerEvent) {
             <button type="button" :aria-label="t.faster" :disabled="rate >= 1.5" @click="stepTempo(0.05)">+</button>
           </div>
         </div>
+        <!-- Kertaus (#147): repeat a section of whole bars. The steppers move a bar at a time; a tap
+             on the bar number puts that end at the bar playing now. -->
+        <div class="setting">
+          <span class="row-label">{{ t.loop }}</span>
+          <div class="segmented two" role="group" :aria-label="t.loop">
+            <button type="button" :class="{ on: !loopOn }" :aria-pressed="!loopOn" @click="setLoopOn(false)">{{ t.loopOff }}</button>
+            <button type="button" :class="{ on: loopOn }" :aria-pressed="loopOn" @click="setLoopOn(true)">{{ t.loopOn }}</button>
+          </div>
+        </div>
+        <template v-if="loopOn && loop">
+          <div v-for="end in (['from', 'to'] as const)" :key="end" class="setting">
+            <span class="row-label">{{ end === "from" ? t.loopStart : t.loopEnd }}</span>
+            <div class="stepper" role="group" :aria-label="end === 'from' ? t.loopStart : t.loopEnd">
+              <button type="button" :aria-label="t.barEarlier" :disabled="loop[end] <= 0" @click="stepLoop(end, -1)">−</button>
+              <button type="button" class="value" :aria-label="`${end === 'from' ? t.loopStart : t.loopEnd}: ${t.loopHere}`"
+                :data-testid="`loop-${end}`" @click="loopHere(end)">{{ passLabel(loop[end]) }}</button>
+              <button type="button" :aria-label="t.barLater" :disabled="loop[end] >= passes.length - 1"
+                @click="stepLoop(end, 1)">+</button>
+            </div>
+          </div>
+          <div class="mode-hint">{{ t.loopHint }}</div>
+        </template>
         <div class="divider"></div>
         <div class="section-label">{{ t.score }}</div>
         <div class="setting">
@@ -905,7 +1629,7 @@ function onPointerUp(event: PointerEvent) {
           </div>
         </div>
         <!-- Lisäasetukset (#117): closed until tapped. Muut stemmat for every song; on a sung song
-             also the singing's balance by pitch and each sung part's volume. -->
+             also the singing's balance by pitch and each sung part's volume; last, the score download. -->
         <details class="advanced">
           <summary>{{ t.advanced }}</summary>
           <div v-if="mode !== 'solo'" class="others-row">
@@ -937,6 +1661,11 @@ function onPointerUp(event: PointerEvent) {
               <span class="others-value">{{ Math.round((volumes[i] ?? 1) * 100) }} %</span>
             </div>
           </template>
+          <!-- The song's score as a file (#142), under Lisäasetukset (Eero): MusicXML, which MuseScore opens. Whoever may open
+               the song may download it, as the player already fetches the same file. -->
+          <a class="download" :href="song.base + 'score.musicxml'" :download="`${song.title}.musicxml`"
+            data-testid="download-score">{{ t.downloadScore }}</a>
+          <div class="mode-hint">{{ t.downloadScoreHint }}</div>
         </details>
         <template v-if="canFlag">
           <div class="divider"></div>
@@ -950,7 +1679,10 @@ function onPointerUp(event: PointerEvent) {
       </div>
 
       <!-- The dock: the position line on its top edge, then one row. -->
-      <section ref="dock" class="dock" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind">
+      <section ref="dock" class="dock" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
+        :data-loop-starts="loopStarts">
+        <div v-if="loopSpan && duration" class="loop-band" data-testid="loop-band" aria-hidden="true"
+          :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
         <input class="progress" type="range" min="0" :max="duration" step="0.1" :value="now"
           :style="{ '--fill': `${duration ? (now / duration) * 100 : 0}%` }" :aria-label="t.position"
           @input="seekTo" />
@@ -960,16 +1692,19 @@ function onPointerUp(event: PointerEvent) {
           <div class="info">
             <span class="info-title">{{ song.title }}</span>
             <span v-if="credits(song)" class="info-credits">{{ credits(song) }}</span>
+            <!-- While the loop is on, its bars take the time's place: the dock has no room for both on a phone. -->
             <span class="info-meta">{{ t.bar }} {{ bar }} / {{ barCount }} ·
-              <span data-testid="time">{{ clock(now) }}</span> / {{ clock(duration) }}</span>
+              <button v-if="loopOn" type="button" class="loop-tag" data-testid="loop-tag"
+                :aria-label="`${t.loop}: ${t.bar} ${loopBars}`" @click="sheetOpen = true"><Icon name="loop" :size="13" />{{ loopBars }}</button>
+              <template v-else><span data-testid="time">{{ clock(now) }}</span> / {{ clock(duration) }}</template></span>
             <!-- The voice's terms: credit it wherever its singing plays (AGENTS.md). -->
             <span v-if="switching && sound === 'sung'" class="info-credits sung-loading">{{ t.loadingSinging }}</span>
             <span v-else-if="playerKind === 'sung'" class="info-credits sung-credit">{{ sungCredit(song.parts) }}</span>
           </div>
           <button type="button" class="own" :aria-label="t.changePart" @click="askPart = true">
             <span class="own-tag">{{ t.ownTag }}</span><span class="own-name">{{ labelOf(song.parts[myPart]?.name) }}</span></button>
-          <button type="button" class="play" :aria-label="playing ? t.pause : t.play"
-            :data-sounding="sounding ? '1' : '0'" @click="togglePlay"><Icon :name="playing ? 'pause' : 'play'" :size="24" /></button>
+          <button type="button" class="play" :aria-label="buttonPlaying ? t.pause : t.play"
+            :data-sounding="sounding ? '1' : '0'" @click="togglePlay"><Icon :name="buttonPlaying ? 'pause' : 'play'" :size="24" /></button>
           <button type="button" class="settings" :class="{ on: sheetOpen }" :aria-expanded="sheetOpen"
             :aria-label="sheetOpen ? t.closeSettings : t.settings" @click="sheetOpen = !sheetOpen">
             <Icon :name="sheetOpen ? 'close' : 'more'" :size="22" />

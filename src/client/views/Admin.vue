@@ -49,7 +49,7 @@ interface Usage {
   installed: number;
 }
 
-type SettingName = "mode" | "others" | "rate" | "staves" | "zoom" | "sound";
+type SettingName = "mode" | "others" | "rate" | "staves" | "zoom" | "sound" | "loop";
 interface SettingUse {
   setting: SettingName;
   default: string;
@@ -147,7 +147,7 @@ const USAGE_LINES = [
   ["usageChoseSung", "choseSung"], ["usagePlayedSung", "playedSung"], ["usagePlayedSungMinute", "playedSungMinute"],
   ["usageSawInstall", "sawInstall"], ["usageInstalled", "installed"],
 ] as const;
-const SETTING_LABELS = { mode: "listening", others: "otherParts", rate: "tempo", staves: "staves", zoom: "scoreSize", sound: "sound" } as const;
+const SETTING_LABELS = { mode: "listening", others: "otherParts", rate: "tempo", staves: "staves", zoom: "scoreSize", sound: "sound", loop: "loop" } as const;
 /** A setting's value as Säädöt shows it. */
 function settingText(setting: SettingName, value: string): string {
   const w = t.value;
@@ -158,6 +158,7 @@ function settingText(setting: SettingName, value: string): string {
     case "rate": case "zoom": return `${Math.round(n * 100)} %`;
     case "staves": return value === "own" ? w.ownStaff : w.allStaves;
     case "sound": return value === "sung" ? w.sung : w.piano;
+    case "loop": return value === "on" ? w.loopOn : w.loopOff;
   }
 }
 function settingLine(s: SettingUse): string {

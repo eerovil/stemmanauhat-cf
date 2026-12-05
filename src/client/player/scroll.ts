@@ -12,6 +12,11 @@ const STEP = 0.05;
 export interface ScrollCurve {
   step: number;
   xs: number[];
+  /**
+   * Where the view jumps (a repeat, a D.C., a skipped first ending): `cuts[i]` is a
+   * jump between samples i - 1 and i. A drag never lands inside one (#157).
+   */
+  cuts?: boolean[];
 }
 
 /** `xAt` gives the note position at a time; `jump` is in the same pixels. */
@@ -21,9 +26,11 @@ export function buildCurve(duration: number, xAt: (seconds: number) => number, j
   const half = Math.round(SMOOTH_SECONDS / 2 / STEP);
   // Segments between jumps, each smoothed on its own with a running sum.
   const xs: number[] = new Array(count);
+  const cut = new Array<boolean>(count).fill(false);
   let start = 0;
   for (let i = 1; i <= count; i++) {
     if (i < count && Math.abs(raw[i]! - raw[i - 1]!) <= jump) continue;
+    if (i < count) cut[i] = true;
     const prefix = [0];
     for (let j = start; j < i; j++) prefix.push(prefix[prefix.length - 1]! + raw[j]!);
     for (let j = start; j < i; j++) {
@@ -33,7 +40,7 @@ export function buildCurve(duration: number, xAt: (seconds: number) => number, j
     }
     start = i;
   }
-  return { step: STEP, xs };
+  return { step: STEP, xs, cuts: cut };
 }
 
 export function curveAt(curve: ScrollCurve, seconds: number): number {
@@ -48,27 +55,48 @@ export function curveAt(curve: ScrollCurve, seconds: number): number {
 }
 
 /**
- * The time at which the view shows `x`, found by walking the curve from `near`
- * (where playback is now) toward `x`. It stops at a repeat's jump, so dragging
- * moves through the music being played instead of leaping to another pass.
+ * Where a drag or swipe of `distance` pixels from `from` seconds lands: forward
+ * for a positive distance, back for a negative one. It follows the picture: the
+ * line moves by the distance, and the music goes to the next moment (or, going
+ * back, the last one) that shows that place. So a drag forward over a repeat sign
+ * lands on the bars after the sign, as they are played after the repeat, not in
+ * the repeated bars; a short drag stays in the pass being played (#157).
  */
-export function timeAtX(curve: ScrollCurve, x: number, near: number): number {
+export function timeAfter(curve: ScrollCurve, from: number, distance: number): number {
+  // No distance leaves it where it was, also inside a stretch where the notes stand still.
+  if (distance === 0) return from;
   const { xs, step } = curve;
   const last = xs.length - 1;
-  let i = Math.min(last, Math.max(0, Math.round(near / step)));
-  const jump = (a: number, b: number) => xs[b]! < xs[a]!;
-  if (x >= xs[i]!) {
-    while (i < last && !jump(i, i + 1) && xs[i + 1]! <= x) i++;
-    if (i < last && !jump(i, i + 1) && xs[i + 1]! > xs[i]!) {
-      return (i + (x - xs[i]!) / (xs[i + 1]! - xs[i]!)) * step;
+  const isCut = (i: number) => (curve.cuts ? curve.cuts[i] === true : xs[i]! < xs[i - 1]!);
+  const start = Math.min(last - 1, Math.max(0, Math.floor(from / step)));
+  // Within the sample just before a jump the music is still on the near side of it.
+  const x = (isCut(start + 1) ? xs[start]! : curveAt(curve, from)) + distance;
+  const spans = (k: number) => x >= Math.min(xs[k]!, xs[k + 1]!) && x <= Math.max(xs[k]!, xs[k + 1]!);
+  /** The time in sample interval k (k to k + 1) that shows x, or null when it does not. */
+  const within = (k: number): number | null => {
+    if (isCut(k + 1) || !spans(k)) return null;
+    const a = xs[k]!;
+    const b = xs[k + 1]!;
+    return (k + (b !== a ? (x - a) / (b - a) : distance > 0 ? 0 : 1)) * step;
+  };
+  // When no moment shows x (bars the music skips there, such as a first ending on the
+  // second time round), the drag lands on the far side of the first jump over x, not at
+  // the song's end or start.
+  let over: number | null = null;
+  if (distance > 0) {
+    for (let k = start; k < last; k++) {
+      const t = within(k);
+      if (t !== null && t >= from) return t;
+      if (over === null && isCut(k + 1) && spans(k)) over = (k + 1) * step;
     }
-  } else {
-    while (i > 0 && !jump(i - 1, i) && xs[i - 1]! >= x) i--;
-    if (i > 0 && !jump(i - 1, i) && xs[i]! > xs[i - 1]!) {
-      return (i - 1 + (x - xs[i - 1]!) / (xs[i]! - xs[i - 1]!)) * step;
-    }
+    return over ?? last * step;
   }
-  return i * step;
+  for (let k = start; k >= 0; k--) {
+    const t = within(k);
+    if (t !== null && t <= from) return t;
+    if (over === null && isCut(k + 1) && spans(k)) over = k * step;
+  }
+  return over ?? 0;
 }
 
 /**

@@ -90,6 +90,13 @@ export class FilePlayer {
   setOthers(level: number): void { this.others = level; this.mixLater(); }
   setOwn(on: boolean): void { this.own = on; this.mixLater(); }
   get playing(): boolean { return this.wanted; }
+  /**
+   * An <audio> element plays the file, so the audio clock is a silent one of its own: it
+   * wakes the page on time for a practice loop with the screen off (player/loop.ts), where
+   * a hidden page's timers come late. Made at the first play, from the singer's tap.
+   */
+  private clock: AudioContext | null = null;
+  get audioContext(): AudioContext | null { return this.clock; }
   get running(): boolean { return this.wanted && !this.swapping && !this.audio.paused; }
 
   time(): number {
@@ -99,6 +106,10 @@ export class FilePlayer {
   /** Must be called straight from the singer's tap, like the Web Audio player's. */
   async play(): Promise<void> {
     this.wanted = true;
+    try {
+      this.clock ??= new AudioContext();
+      void this.clock.resume().catch(() => {});
+    } catch { /* no Web Audio: a loop then wakes on a timer */ }
     if (this.swapping || !this.url) return;
     this.moveTo(this.position);
     await this.audio.play();
@@ -138,6 +149,7 @@ export class FilePlayer {
 
   destroy(): void {
     window.clearTimeout(this.remix);
+    void this.clock?.close().catch(() => {});
     this.audio.pause();
     this.worker.terminate();
     if (this.url) URL.revokeObjectURL(this.url);
