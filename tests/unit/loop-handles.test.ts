@@ -45,23 +45,43 @@ describe("measuresOf", () => {
 });
 
 describe("handleSpots", () => {
-  it("puts the middle handle halfway along the bottom edge of a one-row loop", () => {
-    const spots = handleSpots(boxes.slice(0, 2))!;
+  it("puts the middle handle halfway along the bottom edge in the one-line view", () => {
+    const spots = handleSpots(boxes.slice(0, 2), 0, 1, true)!;
     expect(spots.from).toEqual({ x: 0, top: -AREA_PAD, bottom: 50 + AREA_PAD });
     expect(spots.to).toEqual({ x: 200, top: -AREA_PAD, bottom: 50 + AREA_PAD });
     expect(spots.mid).toEqual({ x: 100, top: 50 + AREA_PAD - MID_HANDLE / 2, bottom: 50 + AREA_PAD + MID_HANDLE / 2 });
   });
 
-  it("puts it under the last bar when the loop runs over two rows", () => {
-    const spots = handleSpots(boxes.slice(1, 3))!;
+  it("puts it under the last bar in the page view, on one row or over two", () => {
+    expect(handleSpots(boxes.slice(0, 2), 0, 1, false)!.mid.x).toBe(150);
+    const spots = handleSpots(boxes.slice(1, 3), 1, 2, false)!;
     expect(spots.from.x).toBe(100);
     expect(spots.to).toEqual({ x: 100, top: 100 - AREA_PAD, bottom: 150 + AREA_PAD });
     expect(spots.mid.x).toBe(50);
     expect(spots.mid.top).toBe(150 + AREA_PAD - MID_HANDLE / 2);
   });
 
+  it("puts the ends on the loop's first and last play-through across a repeat, not the first and last bar drawn", () => {
+    // Bar 3, then back over the repeat to bar 1: drawn bar 1 comes first.
+    const spots = handleSpots([boxes[0]!, boxes[2]!, boxes[3]!], 2, 0, false)!;
+    expect(spots.from.x).toBe(0);
+    expect(spots.from.top).toBe(100 - AREA_PAD);
+    expect(spots.to.x).toBe(100);
+    expect(spots.to.top).toBe(-AREA_PAD);
+    expect(spots.mid.x).toBe(50);
+  });
+
+  it("puts each end on its own piece of a bar drawn in several", () => {
+    const pieces: BarBox[] = [
+      { measure: 5, x0: 0, x1: 100, top: 0, bottom: 50 },
+      { measure: 5, x0: 100, x1: 200, top: 0, bottom: 50 },
+    ];
+    const spots = handleSpots(pieces, 5, 5, true)!;
+    expect([spots.from.x, spots.to.x, spots.mid.x]).toEqual([0, 200, 100]);
+  });
+
   it("is none with nothing drawn", () => {
-    expect(handleSpots([])).toBeNull();
+    expect(handleSpots([], 0, 0, true)).toBeNull();
   });
 });
 

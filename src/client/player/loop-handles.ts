@@ -62,16 +62,17 @@ export function measuresOf(passes: Pass[], loop: Loop): Set<number> {
 }
 
 /**
- * Where the three handles go on the loop's boxes (in drawing order): the start at the first
- * box's left edge, the end at the last box's right edge, and the middle on the bottom edge —
- * halfway along it when the loop is on one row, else centred under the last bar.
+ * Where the three handles go on the loop's boxes (in drawing order). The start sits at the left
+ * edge of its first bar (`firstMeasure`, the loop's first play-through) and the end at the right
+ * edge of its last (`lastMeasure`): across a repeat these need not be the first and last boxes
+ * drawn. The middle sits on the bottom edge: halfway along it in the one-line view, else centred
+ * under the last bar.
  */
-export function handleSpots(boxes: BarBox[]): Record<Handle, Spot> | null {
-  const first = boxes[0];
-  const last = boxes[boxes.length - 1];
+export function handleSpots(boxes: BarBox[], firstMeasure: number, lastMeasure: number, oneLine: boolean): Record<Handle, Spot> | null {
+  const first = boxes.find((b) => b.measure === firstMeasure);
+  const last = boxes.filter((b) => b.measure === lastMeasure).pop();
   if (!first || !last) return null;
-  const oneRow = boxes.every((b) => b.top === first.top);
-  const x = oneRow ? (Math.min(...boxes.map((b) => b.x0)) + Math.max(...boxes.map((b) => b.x1))) / 2 : (last.x0 + last.x1) / 2;
+  const x = oneLine ? (Math.min(...boxes.map((b) => b.x0)) + Math.max(...boxes.map((b) => b.x1))) / 2 : (last.x0 + last.x1) / 2;
   const edge = last.bottom + AREA_PAD;
   return {
     from: { x: first.x0, top: first.top - AREA_PAD, bottom: first.bottom + AREA_PAD },
@@ -81,8 +82,8 @@ export function handleSpots(boxes: BarBox[]): Record<Handle, Spot> | null {
 }
 
 /**
- * The loop while a handle is dragged to play-through `at`. `start` is the loop when the drag
- * began and `grab` the play-through the middle handle was taken at. The start never passes the
+ * The loop while a handle is dragged to play-through `at`. `start` is the loop now for an end's
+ * handle, and the loop when the drag began for the middle one, taken at play-through `grab`. The start never passes the
  * end (nor the end the start), and the moved loop keeps its length inside the song's `count`.
  */
 export function dragTo(which: Handle, start: Loop, at: number, grab: number, count: number): Loop {

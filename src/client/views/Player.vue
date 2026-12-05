@@ -166,7 +166,15 @@ const loopBoxes = computed(() => {
   const bars = measuresOf(passes.value, l);
   return score.barBoxes().filter((b) => bars.has(b.measure));
 });
-const handles = computed(() => handleSpots(loopBoxes.value));
+const handles = computed(() => {
+  const l = loop.value;
+  const first = l && passes.value[l.from];
+  const last = l && passes.value[l.to];
+  return first && last ? handleSpots(loopBoxes.value, first.measure, last.measure, singleLine.value) : null;
+});
+// A handle taken away while held (the loop turned off with another finger) never gets its
+// pointerup: end the drag, or it would keep the other handles from working.
+watch(handles, (h) => { if (!h && handleDrag.value) { handleDrag.value = null; peek = 0; } });
 
 /** The play-through under a point on the screen, nearest `near`. */
 function passAtPoint(clientX: number, clientY: number, near: number): number | null {
@@ -207,7 +215,8 @@ function followHandle() {
   const near = h.which === "mid" ? h.grab + (l.from - h.start.from) : l[h.which];
   const at = passAtPoint(h.x, h.y, near);
   if (at === null) return;
-  const next = dragTo(h.which, h.start, at, h.grab, passes.value.length);
+  // An end's handle keeps the other end as it is now (a stepper may have moved it meanwhile).
+  const next = dragTo(h.which, h.which === "mid" ? h.start : l, at, h.grab, passes.value.length);
   if (next.from !== l.from || next.to !== l.to) saveLoop(next);
 }
 
@@ -1113,6 +1122,7 @@ function onPointerUp(event: PointerEvent) {
                 :data-testid="`loop-handle-${w}`"
                 :style="{ transform: `translate(${handles[w].x}px, ${handles[w].top}px)`, height: `${handles[w].bottom - handles[w].top}px` }"
                 @pointerdown="onHandleDown(w, $event)" @pointermove="onHandleMove" @pointerup="onHandleUp" @pointercancel="onHandleUp"
+                @lostpointercapture="onHandleUp"
                 @click.stop><span class="grip"></span><span v-if="w === 'mid'" class="arrows">‹ ›</span></div>
             </template>
           </div>
