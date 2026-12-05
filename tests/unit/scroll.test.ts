@@ -60,6 +60,13 @@ describe("timeAfter", () => {
     expect(timeAfter(c, 7, 100)).toBeCloseTo(8, 1);
     expect(timeAfter(c, 2, 100)).toBeCloseTo(3, 1);
   });
+  it("a drag back to where it began stays there, even where the notes stand still", () => {
+    // Still at the start (0–1 s) and in the middle (3–4 s), as bars with nothing drawn are.
+    const xs = Array.from({ length: 101 }, (_, i) => Math.max(0, Math.min(i, 60) - 20) * 5 + Math.max(0, i - 80) * 5);
+    const c = { step: 0.05, xs };
+    expect(timeAfter(c, 0.5, 0)).toBe(0.5);
+    expect(timeAfter(c, 3.5, 0)).toBe(3.5);
+  });
   it("crosses the repeat on a built curve too, where the scroll eases into the jump", () => {
     const c = buildCurve(10, (t) => (t < 5 ? t * 100 : (t - 5) * 100), 200);
     const on = timeAfter(c, 3, 400);

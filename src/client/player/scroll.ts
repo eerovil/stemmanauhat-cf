@@ -69,6 +69,8 @@ export function curveAt(curve: ScrollCurve, seconds: number): number {
  * jumps back with it as it does when the music plays there (#157).
  */
 export function timeAfter(curve: ScrollCurve, from: number, distance: number): number {
+  // No distance leaves it where it was, also inside a stretch where the notes stand still.
+  if (distance === 0) return from;
   const { xs, step } = curve;
   const along = curve.along ?? alongOf(xs, (i) => xs[i]! < xs[i - 1]!);
   const last = along.length - 1;
@@ -78,8 +80,8 @@ export function timeAfter(curve: ScrollCurve, from: number, distance: number): n
   const goal = here + distance;
   if (goal <= along[0]!) return 0;
   if (goal >= along[last]!) {
-    // Past the last movement: the end (no distance at all leaves it where it was).
-    return distance > 0 ? last * step : from;
+    // Past the last movement: the end.
+    return last * step;
   }
   // The first sample at or past the goal; a stretch with no movement (a held cut) is skipped.
   let lo = 0;
