@@ -80,6 +80,8 @@ const firstAsk = ref(false);
 const showHint = ref(false);
 
 const scrollBox = ref<HTMLElement | null>(null);
+/** The one-line view's pinned clef, key and time signature is drawn in here (player/pinned.ts). */
+const signatureBox = ref<HTMLElement | null>(null);
 /** As tall as the window with the phone's address bar shown (`100svh`). */
 const smallViewport = ref<HTMLElement | null>(null);
 const scoreBox = ref<HTMLElement | null>(null);
@@ -370,6 +372,7 @@ onMounted(async () => {
     score.barLengths = barLengths(timing);
     score.savedFactors = savedFactors;
     score.onFactors = saveFactors;
+    score.signatureHost = signatureBox.value;
     if (dock.value) dockObserver.observe(dock.value);
     score.singleLine = singleLine.value;
     score.zoom = zoom.value;
@@ -698,6 +701,11 @@ function scrollTo(t: number) {
   }
   const shift = box.clientWidth * PLAYHEAD;
   const vertical = verticalOffset(box.clientHeight);
+  // A drag past a repeat sign peeks the line sideways (#157): the pinned signs follow it too.
+  const offset = Math.max(0, curveAt(curve, t) - shift) + peek;
+  // The practice loop's handles must stay seen and held: the pinned signs give way to them.
+  const h = handles.value;
+  score.pin(offset, vertical, shift, h ? [h.from.x - offset, h.to.x - offset, h.mid.x - offset] : []);
   if (wantsFilePlayback() && mixer) {
     pieces ??= new SlidingPieces(box);
     pieces.build(score.version, scoreBox.value?.querySelector("svg:not(.highlights)") ?? null, wrap);
@@ -714,7 +722,6 @@ function scrollTo(t: number) {
       return;
     }
   }
-  const offset = Math.max(0, curveAt(curve, t) - shift) + peek;
   wrap.style.transform = `translate3d(${-offset}px, ${-vertical}px, 0)`;
 }
 
@@ -1509,6 +1516,7 @@ const pressBubbleStyle = computed(() => {
           </div>
           <div ref="cursor" class="cursor" data-testid="cursor" aria-hidden="true"></div>
         </div>
+        <div ref="signatureBox" class="signature" data-testid="signature" aria-hidden="true" hidden></div>
       </div>
 
 
