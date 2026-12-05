@@ -488,7 +488,8 @@ function tick(frameTime: number) {
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
   if (shown !== now.value) now.value = shown;
-  playing.value = mixer.playing;
+  // What the singer asked for: a drag or swipe silences the sound only for the moment.
+  playing.value = wantsPlaying();
   if (mixer.running && frame % 15 === 0) sounding.value = mixer.sounding();
   // A seek or a drag on the page moves the lock screen's bar too.
   if (frame % 60 === 0) lockScreen?.showPosition();

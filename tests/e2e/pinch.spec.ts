@@ -149,24 +149,40 @@ test.describe("pinch zoom (#151)", () => {
     await page.keyboard.press("Space");
     await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
     // The swipe and the Space go in one go, well inside the swipe's 250 ms settle time;
-    // between them the sound waits and the time shown has moved on.
+    // between them the time shown has moved on and the button still says what was asked for.
     const during = await page.getByTestId("score-scroll").evaluate(async (el) => {
       const time = () => document.querySelector("[data-testid=time]")?.textContent;
       const before = time();
       el.dispatchEvent(new WheelEvent("wheel", { deltaX: 40, bubbles: true, cancelable: true }));
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const swiped = { moved: time() !== before, paused: !!document.querySelector("button[aria-label='Soita']") };
+      const swiped = { moved: time() !== before, label: document.querySelector("button.play")?.getAttribute("aria-label") };
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
       document.body.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, cancelable: true }));
       return swiped;
     });
-    expect(during).toEqual({ moved: true, paused: true });
+    expect(during).toEqual({ moved: true, label: "Tauko" });
     await page.waitForTimeout(400);
     await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
     const at = await page.getByTestId("time").innerText();
     expect(at).not.toBe(start);
     await page.waitForTimeout(600);
     await expect(page.getByTestId("time")).toHaveText(at);
+
+    // Mid-swipe the play button shows what was asked for, not the moment's silence,
+    // and pressing it does what it shows: playing, it says "Tauko" and stops the song.
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+    const shown = await page.getByTestId("score-scroll").evaluate(async (el) => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaX: -40, bubbles: true, cancelable: true }));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const button = document.querySelector<HTMLButtonElement>("button.play")!;
+      const label = button.getAttribute("aria-label");
+      button.click();
+      return label;
+    });
+    expect(shown).toBe("Tauko");
+    await page.waitForTimeout(400);
+    await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
 
     // With Säädöt open, Space is the sheet's even with the focus left on the page.
     await page.getByRole("button", { name: "Säädöt" }).click();
