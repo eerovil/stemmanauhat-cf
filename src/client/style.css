@@ -336,7 +336,7 @@ footer { margin-top: 1.5rem; }
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); padding: 6px; -webkit-user-select: none; user-select: none;
   overflow-y: auto; overscroll-behavior: contain; }
 .press-menu > button { flex: none; display: flex; align-items: center; justify-content: flex-start; width: 100%; gap: 12px; text-align: left;
-  background: none; border: 0; font: inherit; padding: 10px; border-radius: 8px; color: inherit; min-height: 44px; }
+  background: none; border: 0; font: inherit; padding: 8px 10px; border-radius: 8px; color: inherit; min-height: 40px; }
 .press-menu > button:active, .press-menu > button:hover { background: rgba(0, 0, 0, 0.07); }
 .press-menu .ico { width: 22px; display: inline-flex; justify-content: center; flex: none; }
 .press-title { font-weight: 600; padding: 4px 10px 4px; color: #555; font-size: 0.9em; }

@@ -1311,8 +1311,11 @@ function onPointerUp(event: PointerEvent) {
  * at the finger over a sheet from the bottom, which covered the bar (2026-12-05).
  */
 const PRESS_MS = 500;
-/** The open menu: the point held, its bar, and the window width it was placed for. */
-const pressMenu = ref<{ x: number; y: number; pass: number; width: number } | null>(null);
+/**
+ * The open menu: the point held, its bar, the bar's top and bottom on the screen (the bubble
+ * keeps clear of them), and the window width it was placed for.
+ */
+const pressMenu = ref<{ x: number; y: number; pass: number; top: number; bottom: number; width: number } | null>(null);
 let press: { pointer: number; x: number; y: number; timer: number } | null = null;
 /** The menu opened under a finger still held: the click its release may send is not a tap (nor the menu's close). */
 let pressJustOpened = false;
@@ -1353,7 +1356,14 @@ function openPress(x: number, y: number, held: boolean) {
   }
   if (sheetOpen.value) closePanels();
   if (showHint.value) dismissHint();
-  pressMenu.value = { x, y, pass: at, width: window.innerWidth };
+  // The piece of the bar on the row held (a bar broken over two rows has two).
+  const r = loopLayer.value!.getBoundingClientRect();
+  const measure = passes.value[at]!.measure;
+  const pieces = score!.barBoxes().filter((b) => b.measure === measure);
+  const piece = pieces.sort((a, b) => Math.abs((a.top + a.bottom) / 2 + r.top - y) - Math.abs((b.top + b.bottom) / 2 + r.top - y))[0];
+  const top = piece ? piece.top + r.top - AREA_PAD : y;
+  const bottom = piece ? piece.bottom + r.top + AREA_PAD : y;
+  pressMenu.value = { x, y, pass: at, top, bottom, width: window.innerWidth };
 }
 function closePress() {
   pressMenu.value = null;
@@ -1426,22 +1436,30 @@ function pressSettings() {
 /** How many bars "Toista N tahtia tästä" repeats from the pressed bar: fewer at the song's end. */
 const pressBars = computed(() => (pressMenu.value ? Math.min(FIRST_LOOP_BARS, passes.value.length - pressMenu.value.pass) : 0));
 /**
- * The bubble stays on screen: on the side of the finger with more room (below it, or above
- * it), and a menu taller than that room scrolls. A turned phone closes it (onResize).
+ * The bubble stays on screen and off the pressed bar: below the bar (above the dock) when
+ * the menu fits there or there is more room there than above it, else above the bar. A menu
+ * taller than its room scrolls, and on a screen too short for either it may cover the bar
+ * rather than go off the screen. A turned phone closes it (onResize).
  */
 const PRESS_MENU_WIDTH = 248;
-const PRESS_GAP = 24;
+/** About the menu's height with every item: below the bar when this fits. */
+const PRESS_MENU_FITS = 300;
+const PRESS_GAP = 8;
+const PRESS_MIN_ROOM = 160;
 const pressBubbleStyle = computed(() => {
   const m = pressMenu.value;
   if (!m) return {};
   const w = Math.min(PRESS_MENU_WIDTH, window.innerWidth - 16);
   const left = Math.min(Math.max(8, m.x - w / 2), window.innerWidth - w - 8);
-  const below = window.innerHeight - m.y - PRESS_GAP - 8;
-  const above = m.y - PRESS_GAP - 8;
-  const place = below >= above
-    ? { top: `${m.y + PRESS_GAP}px`, maxHeight: `${Math.max(120, below)}px` }
-    : { bottom: `${window.innerHeight - m.y + PRESS_GAP}px`, maxHeight: `${Math.max(120, above)}px` };
-  return { left: `${left}px`, width: `${w}px`, ...place };
+  const floor = window.innerHeight - dockHeight.value;
+  const below = floor - m.bottom - 2 * PRESS_GAP;
+  const above = m.top - 2 * PRESS_GAP;
+  if (below >= PRESS_MENU_FITS || below >= above) {
+    const top = Math.min(m.bottom + PRESS_GAP, Math.max(PRESS_GAP, floor - PRESS_GAP - PRESS_MIN_ROOM));
+    return { left: `${left}px`, width: `${w}px`, top: `${top}px`, maxHeight: `${floor - PRESS_GAP - top}px` };
+  }
+  const bottom = Math.max(PRESS_GAP, window.innerHeight - m.top + PRESS_GAP);
+  return { left: `${left}px`, width: `${w}px`, bottom: `${bottom}px`, maxHeight: `${Math.max(PRESS_MIN_ROOM, m.top - 2 * PRESS_GAP)}px` };
 });
 </script>
 
