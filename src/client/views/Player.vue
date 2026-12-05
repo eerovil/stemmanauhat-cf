@@ -144,6 +144,191 @@ const loopSpan = computed((): [number, number] | null =>
 const loopGuard = new LoopGuard();
 /** How many times the loop has started over (on the dock for tests: it changes with no frames drawn). */
 const loopStarts = ref(0);
+
+/* ---------- PROTOTYPE: editing the loop on the score (three variants behind a switch) ---------- */
+type Variant = "handles" | "taps" | "press";
+const VARIANTS: { id: Variant; label: string; help: string }[] = [
+  { id: "handles", label: "1 Kahvat", help: "Vedä reunojen kahvoista alkua ja loppua, keskikahvasta koko aluetta." },
+  { id: "taps", label: "2 Napautus", help: "Paina \"Valitse nuotista\", napauta ensimmäistä ja sitten viimeistä tahtia." },
+  { id: "press", label: "3 Pitkä painallus", help: "Paina tahtia pitkään ja vedä sormi viimeiseen tahtiin." },
+];
+const variant = ref<Variant>((localStorage.getItem("proto:loop-variant") as Variant) || "handles");
+watch(variant, (v) => { localStorage.setItem("proto:loop-variant", v); picking.value = null; pressing.value = null; });
+const variantHelp = computed(() => VARIANTS.find((v) => v.id === variant.value)?.help ?? "");
+/** The score's layout, to redraw the loop's bars when it changes. */
+const layoutVersion = ref(-1);
+const piecesOn = ref(false);
+/** Variant 2: null when not choosing; else the first bar's pass once tapped (-1 before). */
+const picking = ref<number | null>(null);
+/** Variant 3: the bars being pressed over. */
+const pressing = ref<{ from: number; to: number } | null>(null);
+/** Variant 1: the handle being dragged and the loop it is shaping. */
+const handleDrag = ref<{ which: "from" | "to" | "mid"; pointer: number; grab?: number; start?: Loop } | null>(null);
+let press: { pointer: number; x: number; y: number; timer: number } | null = null;
+
+/** The pass of a song bar nearest a reference pass (the same bar can play twice with repeats). */
+function passOfMeasure(measure: number, near: number): number | null {
+  let best: number | null = null;
+  passes.value.forEach((p, i) => {
+    if (p.measure === measure && (best === null || Math.abs(i - near) < Math.abs(best - near))) best = i;
+  });
+  return best;
+}
+function passNow(): number {
+  return mixer ? loopFrom(passes.value, mixer.time()).from : 0;
+}
+function pointInScore(clientX: number, clientY: number): { x: number; y: number } | null {
+  const box = scoreBox.value;
+  if (!box) return null;
+  const r = box.getBoundingClientRect();
+  return { x: clientX - r.left, y: clientY - r.top };
+}
+function passAtPoint(clientX: number, clientY: number, near: number): number | null {
+  const p = pointInScore(clientX, clientY);
+  const m = p && score ? score.barNear(p.x, p.y) : null;
+  return m === null ? null : passOfMeasure(m, near);
+}
+/** Sets the loop to these passes and turns it on. */
+function setLoopTo(a: number, b: number) {
+  const next = { from: Math.min(a, b), to: Math.max(a, b) };
+  saveLoop(next);
+  if (!loopOn.value) { loopOn.value = true; noteSetting("loop", () => "on"); }
+  intoLoop();
+}
+/** What the score shades: the chosen loop, or the bars being chosen right now. */
+const shownRange = computed((): { from: number; to: number; live: boolean } | null => {
+  if (pressing.value) return { ...pressing.value, live: true };
+  if (picking.value !== null && picking.value >= 0) return { from: picking.value, to: picking.value, live: true };
+  if (loopOn.value && loop.value) return { ...loop.value, live: false };
+  return null;
+});
+const loopBoxes = computed(() => {
+  void layoutVersion.value;
+  const r = shownRange.value;
+  if (!r || !score || piecesOn.value) return [];
+  const measures = new Set<number>();
+  for (let i = r.from; i <= r.to; i++) { const p = passes.value[i]; if (p) measures.add(p.measure); }
+  return score.barBoxes(measures);
+});
+/** The handles sit at the first box's left edge and the last box's right edge. */
+const handleSpots = computed(() => {
+  const boxes = loopBoxes.value;
+  if (variant.value !== "handles" || !boxes.length || shownRange.value?.live) return null;
+  const first = boxes[0]!;
+  const last = boxes[boxes.length - 1]!;
+  // The middle handle: halfway along the loop's bars, on the row of the middle one.
+  const widths = boxes.map((b) => b.x1 - b.x0);
+  let left = widths.reduce((a, b) => a + b, 0) / 2;
+  let mid = { x: first.x0, top: first.top, bottom: first.bottom };
+  const oneRow = boxes.every((b) => b.top === first.top);
+  if (!oneRow) { const b = last; left = -1; mid = { x: (b.x0 + b.x1) / 2, top: b.top, bottom: b.bottom }; }
+  for (let i = 0; oneRow && i < boxes.length; i++) {
+    if (left <= widths[i]! || i === boxes.length - 1) { const b = boxes[i]!; mid = { x: b.x0 + Math.min(left, widths[i]!), top: b.top, bottom: b.bottom }; break; }
+    left -= widths[i]!;
+  }
+  // On the area's lower edge: the handle's box is centred on the edge line (6 px below the bar).
+  mid = { x: mid.x, top: mid.bottom - 11, bottom: mid.bottom + 23 };
+  return { from: { x: first.x0, top: first.top, bottom: first.bottom }, to: { x: last.x1, top: last.top, bottom: last.bottom }, mid };
+});
+
+function onHandleDown(which: "from" | "to" | "mid", event: PointerEvent) {
+  event.stopPropagation();
+  event.preventDefault();
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  const l = loop.value;
+  const grab = which === "mid" && l ? passAtPoint(event.clientX, event.clientY, Math.round((l.from + l.to) / 2)) ?? l.from : undefined;
+  handleDrag.value = { which, pointer: event.pointerId, grab, start: l ? { ...l } : undefined };
+}
+function onHandleMove(event: PointerEvent) {
+  const h = handleDrag.value;
+  if (!h || event.pointerId !== h.pointer || !loop.value) return;
+  const l = loop.value;
+  if (h.which === "mid") {
+    // The whole loop moves with the finger, keeping its length.
+    const s0 = h.start!;
+    const at = passAtPoint(event.clientX, event.clientY, h.grab! + (l.from - s0.from));
+    if (at === null) return;
+    const shift = Math.max(-s0.from, Math.min(passes.value.length - 1 - s0.to, at - h.grab!));
+    if (s0.from + shift !== l.from) saveLoop({ from: s0.from + shift, to: s0.to + shift });
+    return;
+  }
+  const at = passAtPoint(event.clientX, event.clientY, l[h.which]);
+  if (at === null) return;
+  const next = h.which === "from" ? { from: Math.min(at, l.to), to: l.to } : { from: l.from, to: Math.max(at, l.from) };
+  if (next.from !== l.from || next.to !== l.to) saveLoop(next);
+}
+function onHandleUp(event: PointerEvent) {
+  const h = handleDrag.value;
+  if (!h || event.pointerId !== h.pointer) return;
+  handleDrag.value = null;
+  intoLoop();
+}
+
+function startPicking() {
+  sheetOpen.value = false;
+  picking.value = picking.value === null ? -1 : null;
+}
+/** Variant 2: anywhere on the score area, while choosing. */
+function onPickClick(event: MouseEvent) {
+  if (dragJustEnded) return;
+  if (pickTap(event)) { event.stopPropagation(); event.preventDefault(); }
+}
+/** Variant 2: a tap while choosing picks a bar; true when it did. */
+function pickTap(event: MouseEvent): boolean {
+  if (variant.value !== "taps" || picking.value === null) return false;
+  const at = passAtPoint(event.clientX, event.clientY, picking.value >= 0 ? picking.value : passNow());
+  if (at === null) return true;
+  if (picking.value < 0) picking.value = at;
+  else { setLoopTo(picking.value, at); picking.value = null; }
+  return true;
+}
+
+/** Variant 3: a long press on a bar starts choosing; moving first is a scroll or a drag. */
+function pressDown(event: PointerEvent) {
+  if (variant.value !== "press" || !mixer) return;
+  cancelPress();
+  const { clientX, clientY, pointerId } = event;
+  const target = event.currentTarget as HTMLElement;
+  press = { pointer: pointerId, x: clientX, y: clientY, timer: window.setTimeout(() => {
+    const at = passAtPoint(clientX, clientY, passNow());
+    press = null;
+    if (at === null) return;
+    drag = null;
+    try { target.setPointerCapture(pointerId); } catch { /* the pointer may be gone */ }
+    navigator.vibrate?.(15);
+    pressing.value = { from: at, to: at };
+    pressAnchor = at;
+    pressPointer = pointerId;
+  }, 450) };
+}
+let pressAnchor = 0;
+let pressPointer = -1;
+function cancelPress() {
+  if (press) window.clearTimeout(press.timer);
+  press = null;
+}
+/** True while variant 3 owns this pointer. */
+function pressMove(event: PointerEvent): boolean {
+  if (press && event.pointerId === press.pointer && Math.hypot(event.clientX - press.x, event.clientY - press.y) > DRAG_THRESHOLD) cancelPress();
+  if (!pressing.value || event.pointerId !== pressPointer) return false;
+  const at = passAtPoint(event.clientX, event.clientY, pressing.value.to);
+  if (at !== null) pressing.value = { from: Math.min(pressAnchor, at), to: Math.max(pressAnchor, at) };
+  return true;
+}
+function pressUp(event: PointerEvent): boolean {
+  if (press && event.pointerId === press.pointer) cancelPress();
+  if (!pressing.value || event.pointerId !== pressPointer) return false;
+  const r = pressing.value;
+  pressing.value = null;
+  if (event.type !== "pointercancel") setLoopTo(r.from, r.to);
+  dragJustEnded = true;
+  window.setTimeout(() => { dragJustEnded = false; }, 0);
+  return true;
+}
+/** The page would scroll under a long press's drag: hold it still while choosing. */
+function holdPage(event: TouchEvent) {
+  if (pressing.value) event.preventDefault();
+}
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 onMounted(async () => {
@@ -471,6 +656,8 @@ function onResize() {
 function tick(frameTime: number) {
   frame = requestAnimationFrame(tick);
   if (!mixer || !timing || !score) return;
+  if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
+  piecesOn.value = !!pieces?.ready(score.version) && singleLine.value;
   const late = mixer.running ? ((performance.now() - frameTime) / 1000) * rate.value : 0;
   checkLoop();
   const t = drag?.moved ? drag.t : smoothClock.read(mixer.time() - late, mixer.running, rate.value, frameTime);
@@ -953,12 +1140,14 @@ let dragJustEnded = false;
 const DRAG_THRESHOLD = 8;
 
 function onPointerDown(event: PointerEvent) {
+  pressDown(event);
   if (!singleLine.value || !mixer || !curve) return;
   const t = mixer.time();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
 }
 
 function onPointerMove(event: PointerEvent) {
+  if (pressMove(event)) return;
   if (!drag || event.pointerId !== drag.pointer || !curve || !mixer) return;
   const dx = event.clientX - drag.startX;
   if (!drag.moved && Math.abs(dx) < DRAG_THRESHOLD) return;
@@ -973,6 +1162,7 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp(event: PointerEvent) {
+  if (pressUp(event)) return;
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
     seek(drag.t);
@@ -1000,10 +1190,35 @@ function onPointerUp(event: PointerEvent) {
     <template v-else-if="song">
       <div ref="scrollBox" class="score-scroll" :class="{ 'single-line': singleLine }" data-testid="score-scroll"
         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
-        @pointercancel="onPointerUp">
-        <div class="score-wrap">
+        @pointercancel="onPointerUp" @touchmove="holdPage" @click.capture="onPickClick" @contextmenu="variant === 'press' && $event.preventDefault()">
+        <div class="score-wrap" :class="{ 'proto-press': variant === 'press' }">
           <div ref="scoreBox" class="score" data-testid="score" @click="onScoreClick"></div>
+          <div class="proto-loop-layer" aria-hidden="true">
+            <div v-for="(b, i) in loopBoxes" :key="i" class="proto-loop-box" :class="{ live: shownRange?.live }"
+              :style="{ transform: `translate(${b.x0}px, ${b.top - 6}px)`, width: `${b.x1 - b.x0}px`, height: `${b.bottom - b.top + 12}px` }"></div>
+            <template v-if="handleSpots">
+              <div v-for="w in (['from', 'mid', 'to'] as const)" :key="w" class="proto-handle" :class="[w, { active: handleDrag?.which === w }]"
+                :style="{ transform: `translate(${handleSpots[w].x}px, ${handleSpots[w].top - 6}px)`, height: `${handleSpots[w].bottom - handleSpots[w].top + 12}px` }"
+                @pointerdown="onHandleDown(w, $event)" @pointermove="onHandleMove" @pointerup="onHandleUp" @pointercancel="onHandleUp"
+                @click.stop><span class="grip"></span><span v-if="w === 'mid'" class="arrows">‹ ›</span></div>
+            </template>
+          </div>
           <div ref="cursor" class="cursor" data-testid="cursor" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <div class="proto-bar">
+        <div class="proto-switch" role="group" aria-label="Prototyyppi">
+          <button v-for="v in VARIANTS" :key="v.id" type="button" :class="{ on: variant === v.id }" @click="variant = v.id">{{ v.label }}</button>
+        </div>
+        <p class="proto-help">
+          <template v-if="variant === 'taps' && picking !== null">{{ picking < 0 ? "Napauta ensimmäistä tahtia." : "Napauta viimeistä tahtia." }}</template>
+          <template v-else>{{ variantHelp }}</template>
+        </p>
+        <div class="proto-actions">
+          <button v-if="variant === 'taps'" type="button" :class="{ on: picking !== null }" @click="startPicking">
+            {{ picking === null ? "Valitse nuotista" : "Peru" }}</button>
+          <button type="button" @click="setLoopOn(!loopOn)">{{ loopOn ? "Kertaus pois" : "Kertaus päälle" }}</button>
         </div>
       </div>
 

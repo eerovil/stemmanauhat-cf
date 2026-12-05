@@ -300,3 +300,32 @@ footer { margin-top: 1.5rem; }
   pointer-events: none; }
 .dock .loop-tag { display: inline-flex; align-items: center; gap: 3px; padding: 0 7px; vertical-align: middle;
   border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }
+
+/* ---------- PROTOTYPE: the loop on the score ---------- */
+.proto-loop-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.proto-loop-box { position: absolute; left: 0; top: 0; background: rgba(230, 140, 20, 0.16);
+  border-top: 3px solid rgba(230, 140, 20, 0.75); border-bottom: 3px solid rgba(230, 140, 20, 0.75);
+  pointer-events: none; }
+.proto-loop-box.live { background: rgba(230, 140, 20, 0.3); }
+.proto-handle { position: absolute; left: -22px; top: 0; width: 44px; touch-action: none; cursor: ew-resize;
+  display: flex; align-items: center; justify-content: center; z-index: 3; }
+.proto-handle::before { content: ""; position: absolute; left: 20px; top: 0; bottom: 0; width: 4px;
+  background: rgb(230, 140, 20); border-radius: 2px; }
+.proto-handle .grip { position: relative; width: 22px; height: 34px; border-radius: 11px; background: rgb(230, 140, 20);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+.proto-handle .grip::after { content: ""; position: absolute; left: 7px; right: 7px; top: 11px; bottom: 11px;
+  border-left: 2px solid #fff; border-right: 2px solid #fff; }
+.proto-handle.active .grip { transform: scale(1.2); }
+.proto-press, .proto-press * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.proto-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 50; background: #fff8ec; border-bottom: 2px solid rgb(230, 140, 20);
+  padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 14px; }
+.proto-switch { display: flex; gap: 4px; }
+.proto-bar button { min-height: 34px; padding: 0 10px; font-size: 14px; }
+.proto-bar button.on { background: rgb(230, 140, 20); color: #fff; border-color: rgb(230, 140, 20); }
+.proto-help { margin: 0; flex: 1 1 14rem; }
+.proto-actions { display: flex; gap: 4px; }
+.proto-handle.mid::before { display: none; }
+.proto-handle.mid .grip { width: 34px; height: 34px; border-radius: 17px; }
+.proto-handle.mid .grip::after { display: none; }
+.proto-handle.mid .arrows { position: absolute; color: #fff; font-weight: 700; font-size: 16px; letter-spacing: 2px;
+  pointer-events: none; }

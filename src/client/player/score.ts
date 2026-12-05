@@ -405,6 +405,28 @@ export class Score {
     return box;
   }
 
+  /** PROTOTYPE (loop on the score): the boxes the given song bars are drawn in, in container pixels. */
+  barBoxes(songMeasures: Set<number>): { x0: number; x1: number; top: number; bottom: number }[] {
+    const out: { x0: number; x1: number; top: number; bottom: number }[] = [];
+    this.bars.forEach((bar, i) => {
+      if (bar && songMeasures.has(this.pieces.fromPiece(i, 0).measure)) out.push({ x0: bar.x0, x1: bar.x1, top: bar.top, bottom: bar.bottom });
+    });
+    return out;
+  }
+
+  /** PROTOTYPE: the song bar nearest a point (its row first, then sideways), or null with nothing drawn. */
+  barNear(x: number, y: number): number | null {
+    let best: { i: number; d: number } | null = null;
+    this.bars.forEach((bar, i) => {
+      if (!bar) return;
+      const dy = y < bar.top ? bar.top - y : y > bar.bottom ? y - bar.bottom : 0;
+      const dx = x < bar.x0 ? bar.x0 - x : x > bar.x1 ? x - bar.x1 : 0;
+      const d = dy * 1000 + dx;
+      if (!best || d < best.d) best = { i, d };
+    });
+    return best ? this.pieces.fromPiece((best as { i: number }).i, 0).measure : null;
+  }
+
   /** The bar under a point in container pixels. */
   barAt(x: number, y: number): number | null {
     for (let i = 0; i < this.bars.length; i++) {
