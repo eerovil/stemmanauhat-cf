@@ -372,7 +372,11 @@ export async function restoreKeptLinks(linked: string[]): Promise<string[]> {
     return [];
   }
   const now = keptLinks();
-  for (const i of answer.refused ?? []) if (missing[i]) delete now[missing[i]];
+  for (const i of answer.refused ?? []) {
+    const choir = missing[i];
+    // Only the copy that was sent: another tab may have saved a newer link's copy meanwhile.
+    if (choir && now[choir] === kept[choir]) delete now[choir];
+  }
   saveKept(now);
   return answer.restored ?? [];
 }
@@ -386,7 +390,7 @@ export async function restoreKeptLinks(linked: string[]): Promise<string[]> {
 export async function loadMe(): Promise<{ me: Me; restored: string[] }> {
   const started = Date.now();
   let me = await getJson<Me>("/api/me");
-  if (me.agent) return { me, restored: [] };
+  if (me.agent) return { me: { ...me, keep: undefined }, restored: [] };
   keepFresh(me, started);
   let restored = await restoreKeptLinks(me.linked);
   if (restored.length) {
@@ -395,7 +399,9 @@ export async function loadMe(): Promise<{ me: Me; restored: string[] }> {
     restored = restored.filter((choir) => me.linked.includes(choir));
     for (const choir of restored) track("link_restored", { choir });
   }
-  return { me, restored };
+  // The copies are as good as the link: nothing else gets them, not even a page's song-list cache.
+  const { keep: _copies, ...shown } = me;
+  return { me: shown, restored };
 }
 
 /** Only a path on this site, as the Worker's safeNext: never `//other.site` or a `\` trick. */

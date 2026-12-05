@@ -14,6 +14,19 @@ async function joinJm(page: import("@playwright/test").Page) {
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), KEEP_KEY)).not.toBeNull();
 }
 
+/** submit() skips the app's own submit handler, as a tab still running an older app would. */
+async function signOut(page: import("@playwright/test").Page) {
+  await page.evaluate(`(() => {
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = "/auth/logout";
+    document.body.appendChild(form);
+    form.submit();
+  })()`);
+  await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/$/);
+  await page.waitForLoadState("load");
+}
+
 const stored = (page: import("@playwright/test").Page) =>
   page.evaluate((key) => localStorage.getItem(key), KEEP_KEY);
 
@@ -56,16 +69,8 @@ test("signing out forgets the kept link too", async ({ page }) => {
   await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
   await expect(page.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), KEEP_KEY)).not.toBeNull();
-  // submit() skips the app's own submit handler, as a tab still running an older app
-  // would: the Worker's landing page forgets the copy all the same.
-  await page.evaluate(`(() => {
-    const form = document.createElement("form");
-    form.method = "post";
-    form.action = "/auth/logout";
-    document.body.appendChild(form);
-    form.submit();
-  })()`);
-  await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/$/);
+  // The Worker's landing page forgets the copy even without the app's submit handler.
+  await signOut(page);
   await expect.poll(() => stored(page)).toBeNull();
   expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(401);
 });
@@ -107,14 +112,7 @@ test("a sign-out in another tab wins over a restore still on its way", async ({ 
   // The other tab brings the access back for itself, then signs out.
   await other.goto("/");
   await expect(other.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
-  await other.evaluate(`(() => {
-    const form = document.createElement("form");
-    form.method = "post";
-    form.action = "/auth/logout";
-    document.body.appendChild(form);
-    form.submit();
-  })()`);
-  await expect(other).toHaveURL(/127\.0\.0\.1:\d+\/$/);
+  await signOut(other);
   await expect.poll(() => stored(other)).toBeNull();
 
   const restored = page.waitForResponse("**/auth/restore");
@@ -151,4 +149,69 @@ test("a copy brought back is renewed, also on a page that does not reload", asyn
   const now = (JSON.parse((await stored(page)) ?? "{}") as Record<string, string>).jm;
   expect(now).toBeTruthy();
   expect(now).not.toBe(old);
+});
+
+test("an /api/me answer that arrives after another tab signed out saves nothing", async ({ page, context }) => {
+  await joinJm(page);
+  // The Worker answers with the copies while the cookie still holds them; the answer is held back.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/me", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  const asked = page.waitForRequest("**/api/me");
+  await page.goto("/c/jm");
+  await asked;
+
+  const other = await context.newPage();
+  await other.goto("/c/jm");
+  await expect(other.getByRole("heading", { name: "Joensuun Mieslaulajat" })).toBeVisible();
+  await signOut(other);
+  await expect.poll(() => stored(other)).toBeNull();
+
+  const answered = page.waitForResponse("**/api/me");
+  release();
+  await answered;
+  // Refused, the list page goes on to sign-in; read the shared storage from the other tab.
+  await page.waitForLoadState("networkidle");
+  expect(await stored(other)).toBeNull();
+  expect((await fetchIn(other, "/api/songs?choir=jm")).status).toBe(401);
+});
+
+test("the song list's cache holds no copy of the link", async ({ page }) => {
+  await joinJm(page);
+  await page.waitForLoadState("networkidle");
+  const cached = await page.evaluate(() =>
+    Object.keys(sessionStorage).filter((key) => key.startsWith("stemmanauhat:list:")).map((key) => sessionStorage.getItem(key)!));
+  expect(cached.length).toBeGreaterThan(0);
+  for (const value of cached) expect(JSON.parse(value).me.keep).toBeUndefined();
+});
+
+test("a refusal still on its way leaves a newer copy another tab saved", async ({ page, context }) => {
+  await page.goto("/signin");
+  await page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ jm: "eyJrZWVwIjoibGluayJ9.forged" })), KEEP_KEY);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/auth/restore", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  const asked = page.waitForRequest("**/auth/restore");
+  await page.goto("/");
+  await asked;
+
+  // Meanwhile another tab opens the choir's current link, which saves its own copy.
+  const other = await context.newPage();
+  await joinJm(other);
+  await expect.poll(async () => JSON.parse((await stored(other)) ?? "{}").jm).not.toBe("eyJrZWVwIjoibGluayJ9.forged");
+  const newer = JSON.parse((await stored(other))!).jm as string;
+
+  const answered = page.waitForResponse("**/auth/restore");
+  release();
+  await answered;
+  await page.waitForLoadState("networkidle");
+  expect(JSON.parse((await stored(page)) ?? "{}").jm).toBe(newer);
 });
