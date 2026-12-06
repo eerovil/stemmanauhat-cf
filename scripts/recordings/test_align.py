@@ -136,6 +136,14 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(points, sorted(points))
         # verse 2's sung bar 2 still starts where it is sung
         self.assertNear([points[2], points[11]], [1.5, 7.5])
+        # verse 1's end (point 8) and verse 2's start (point 9) meet in the middle of the 6-7 s pause:
+        # both rests want 1.5 s
+        self.assertNear(points[8:10], [6.5, 6.5], within=0.15)
+        # a 0.5 s closing rest and a 1.5 s opening one split the 7-8 s pause 1:3, not at its middle
+        v = sung(2.0)[int(1.5 * SR):int(7.5 * SR)]
+        out, points = run([silence(1), v, silence(1), v, silence(1)], 2, rest=1.5, tail=0.5, every=True)
+        self.assertEqual(points, sorted(points))
+        self.assertNear(points[8:10], [7.25, 7.25], within=0.1)
 
     def test_verse_end_and_next_start_apart(self):
         """The last bar's end waits in its own verse; the next verse starts after the breath."""
