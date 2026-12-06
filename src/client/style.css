@@ -158,6 +158,18 @@ footer { margin-top: 1.5rem; }
 /* ---------- Player: the dock (design A, round 2) ---------- */
 .dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 4; background: var(--surface);
   border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+/* Playing on a phone held sideways, the dock slides away (eeron-omat-taskit#346), and a thin line on
+   the bottom edge shows how far the song has gone, with the practice loop's band. */
+.dock { transition: transform 0.2s ease; }
+/* Past its own height: the position line's knob stands above the dock's top edge. */
+.dock.hidden { transform: translateY(calc(100% + 12px)); }
+.mini-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 4; pointer-events: none;
+  padding-bottom: env(safe-area-inset-bottom); }
+.mini-progress { position: relative; height: 3px;
+  background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--line) var(--fill, 0%)); }
+.mini-credit { padding: 0 10px; background: var(--surface); color: var(--muted); font-size: 11.5px; line-height: 21px;
+  text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-progress .mini-loop { position: absolute; top: 0; bottom: 0; background: rgba(42, 95, 171, 0.35); }
 .dock button, .sheet button, .picker button { min-height: 0; border: none; background: none; padding: 0; color: var(--fg);
   border-radius: 0; font: inherit; }
 
