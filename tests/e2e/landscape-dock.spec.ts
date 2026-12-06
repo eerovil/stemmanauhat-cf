@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { choosePartIfAsked, shownScore } from "./helpers";
+import { choosePartIfAsked, mixedVoices, shownScore } from "./helpers";
 
 // On a phone held sideways the dock slides away while the song plays, so more staves fit, and
 // comes back on any pause (eeron-omat-taskit#346).
@@ -39,6 +39,14 @@ test("held sideways, the dock hides while playing and comes back on pause, and t
   await expect(mini).toHaveCount(0);
   await expect.poll(boxHeight).toBeCloseTo(shownBox, 0);
   expect(await scoreTop()).toBeCloseTo(top, 0);
+
+  // A tap on the blank room below the line, where the dock was, pauses too.
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(dock).toHaveClass(/hidden/);
+  const below = await page.evaluate(() => document.elementFromPoint(300, 395)?.getAttribute("data-testid"));
+  expect(below).toBe("score-scroll");
+  await page.mouse.click(300, 395);
+  await expect(dock).not.toHaveClass(/hidden/);
 
   // Space plays again; the song's end brings the dock back by itself.
   await page.keyboard.press("Space");
@@ -95,4 +103,46 @@ test.describe("with a mouse", () => {
     await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
     await expect(page.locator(".dock")).not.toHaveClass(/hidden/);
   });
+});
+
+test("while the singing plays with the dock hidden, its voices' credit stays on screen", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("stemmanauhat:settings", JSON.stringify({ sound: "sung" })));
+  await page.route("**/api/songs/public/laulettu", mixedVoices);
+  await page.setViewportSize({ width: 839, height: 412 });
+  await page.goto("/c/public/laulettu");
+  await choosePartIfAsked(page, "Tenori");
+  await expect(page.locator(".dock")).toHaveAttribute("data-player", "sung");
+  const box = page.getByTestId("score-scroll");
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.locator(".dock")).toHaveClass(/hidden/);
+  const credit = page.getByTestId("mini-credit");
+  await expect(credit).toHaveText(
+    "Tekoälyn laulama · Ääni: LYSE, UTAU French Resources (valshamr); REMY, UTAU French Resources (Hisa!)");
+  const strip = (await credit.boundingBox())!;
+  expect(strip.y + strip.height).toBeLessThanOrEqual(412);
+  // The strip has its own room: the score's box ends above it.
+  await expect.poll(async () => { const b = (await box.boundingBox())!; return b.y + b.height; }).toBeCloseTo(412 - 21, 0);
+});
+
+test("the piano with the dock hidden shows no credit strip", async ({ page }) => {
+  await page.setViewportSize({ width: 839, height: 412 });
+  await page.goto("/c/public/esittely");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.locator(".dock")).toHaveClass(/hidden/);
+  await expect(page.getByTestId("mini-credit")).toHaveCount(0);
+});
+
+test("in \"Oma\" the first-use hint says a tap pauses while the dock is hidden", async ({ page }) => {
+  await page.setViewportSize({ width: 839, height: 412 });
+  await page.goto("/c/public/pitka");
+  await choosePartIfAsked(page, "Basso");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  const hint = page.getByRole("note");
+  await expect(hint).toContainText("nuottia: siirry siihen");
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.locator(".dock")).toHaveClass(/hidden/);
+  await expect(hint).toContainText("nuottia: soita tai pysäytä");
 });

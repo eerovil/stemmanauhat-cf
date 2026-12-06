@@ -106,8 +106,11 @@ sidewaysQuery.addEventListener("change", onSideways);
  * back on any pause (eeron-omat-taskit#346). A finger drag that will play on keeps it away.
  */
 const dockHidden = computed(() => sideways.value && buttonPlaying.value && !sheetOpen.value && !askPart.value && !flagging.value);
-/** The room the dock takes at the bottom of the screen now: none while it is hidden. */
-const dockRoom = computed(() => (dockHidden.value ? 0 : dockHeight.value));
+/** The sung voices' credit must show whenever they play (AGENTS.md): a strip of its own while the dock is hidden. */
+const creditStrip = computed(() => dockHidden.value && playerKind.value === "sung");
+const CREDIT_STRIP = 21;
+/** The room the dock takes at the bottom of the screen now: only the credit strip's while it is hidden. */
+const dockRoom = computed(() => (dockHidden.value ? (creditStrip.value ? CREDIT_STRIP : 0) : dockHeight.value));
 // "Oma": the line being sung may sit where the returning dock goes, so the next frame checks it again.
 watch(dockHidden, () => { lastTop = -1; });
 
@@ -923,7 +926,7 @@ function verticalOffset(clientHeight: number): number {
   const boxHeight = clientHeight + applied - dockRoom.value - Math.max(0, window.innerHeight - small);
   const span = score.partSpan(staffOf(song.value!.parts, myPart.value));
   if (!dockHidden.value) return lineOffset(boxHeight, score.height, span);
-  const shown = lineOffset(boxHeight - dockHeight.value, score.height, span);
+  const shown = lineOffset(boxHeight - (dockHeight.value - dockRoom.value), score.height, span);
   return hiddenDockOffset(shown, boxHeight, score.height);
 }
 
@@ -1479,6 +1482,15 @@ function onScoreClick(event: MouseEvent) {
   void togglePlay();
 }
 
+/**
+ * A tap on the blank room around the score (below a line that fits, once the dock is hidden) pauses
+ * too: it is the way back to the dock. Taps on the score itself, or on what sits on it, are its own.
+ */
+function onBlankClick(event: MouseEvent) {
+  const wrap = scrollBox.value?.firstElementChild;
+  if (dockHidden.value && (event.target === scrollBox.value || event.target === wrap)) onScoreClick(event);
+}
+
 /** Moves to the note tapped, in the play-through nearest now; playing or paused stays as it was. */
 function seekToNote(event: MouseEvent): boolean {
   const box = scoreBox.value;
@@ -1722,7 +1734,7 @@ const pressBubbleStyle = computed(() => {
 
     <template v-else-if="song">
       <div v-if="pinching" class="pinch-size" aria-hidden="true">{{ Math.round(zoom * 100) }} %</div>
-      <div ref="scrollBox" class="score-scroll" :class="{ 'single-line': singleLine }" data-testid="score-scroll"
+      <div ref="scrollBox" class="score-scroll" :class="{ 'single-line': singleLine }" data-testid="score-scroll" @click="onBlankClick"
         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
         @pointercancel="onPointerUp" @pointerleave="onPointerLeave" @touchstart.passive="onTouchStart" @touchmove="onTouchMove"
         @touchend="onTouchEnd" @touchcancel="onTouchEnd" @wheel="onWheel" @gesturestart="onGestureStart"
@@ -1768,7 +1780,8 @@ const pressBubbleStyle = computed(() => {
       <!-- A one-time hint: a small card above the dock, like the other sheets. -->
       <div v-if="showHint && !askPart && !sheetOpen && !flagging" class="hint-card" role="note" :style="{ bottom: `${dockRoom + 12}px` }">
         <ul>
-          <li v-if="singleLine"><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapPlay }}</span></li>
+          <!-- With the dock hidden a tap pauses in "Oma" too (onScoreClick). -->
+          <li v-if="singleLine || dockHidden"><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapPlay }}</span></li>
           <li v-else><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapMove }}</span></li>
           <li v-if="singleLine"><Icon name="scroll" :size="20" /><span><b>{{ t.dragWord }}</b>{{ t.dragMove }}</span></li>
           <li><Icon name="loop" :size="20" /><span><b>{{ t.holdWord }}</b>{{ t.holdMenu }}</span></li>
@@ -1932,6 +1945,7 @@ const pressBubbleStyle = computed(() => {
         <div v-if="loopSpan && duration" class="mini-loop"
           :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
       </div>
+      <div v-if="creditStrip" class="mini-credit" data-testid="mini-credit" :style="{ height: `${CREDIT_STRIP}px` }">{{ sungCredit(song.parts) }}</div>
 
       <section ref="dock" class="dock" :class="{ hidden: dockHidden }" :inert="dockHidden" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
         :data-loop-starts="loopStarts">
