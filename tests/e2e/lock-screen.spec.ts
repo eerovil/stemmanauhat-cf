@@ -128,21 +128,25 @@ test("the sung parts' voice is credited on the lock screen, and its buttons work
   const at = (await state()).positions.length;
   release2();
   await expect(gains(page)).toHaveAttribute("data-player", "midi");
-  // At the switch the lock screen is told the old player's place, then the same place again as the
-  // place the new piano starts from (Player.vue's setSound and takeOver).
+  // At the switch the lock screen is told the place the old player stopped at (setSound's
+  // `showPosition(handoff.t)`), then the place the new piano starts from twice (takeOver's `seek(t)`
+  // and `playing(…, t)`), with at most a stray frame's report among them. The singing played on at
+  // full tempo from `sung.t`, so it stopped between there and where it had got to by the switch;
+  // the song's end, where the bar stops and repeats, is not the switch.
+  const end = Number(await page.locator("input.progress").getAttribute("max")) - 0.25;
   const handover = async () => {
     const { positions, stamps } = await state();
     for (let i = at; i < positions.length; i++) {
-      const p = positions[i]!;
-      if (positions.slice(i + 1, i + 4).some((q) => Math.abs(q - p) < 0.05)) return { p, after: (stamps[i]! - sung.at) / 1000 };
+      const stop = positions[i]!;
+      const by = sung.t + (stamps[i]! - sung.at) / 1000;
+      if (stop < sung.t - 0.3 || stop > by + 0.3 || stop >= end) continue;
+      const starts = positions.slice(i + 1, i + 5).filter((q) => Math.abs(q - stop) < 0.05);
+      if (starts.length >= 2) return { stop, starts };
     }
-    return null;
+    return { stop: null, positions: positions.slice(at), sung };
   };
-  await expect.poll(handover).not.toBeNull();
-  const { p, after } = (await handover())!;
-  // The singing played on at full tempo from `sung.t` until the switch: the piano starts there.
-  expect(p).toBeGreaterThanOrEqual(sung.t - 0.3);
-  expect(p).toBeLessThanOrEqual(sung.t + after + 0.3);
+  // On a failure the received value lists every position after the release.
+  await expect.poll(handover).toMatchObject({ stop: expect.any(Number) });
   await expect.poll(state).toMatchObject({ playback: "playing" });
   await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
 });
