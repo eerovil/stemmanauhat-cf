@@ -24,18 +24,18 @@ CHORDS = [[60, 64, 67], [65, 69, 72], [67, 71, 74], [57, 60, 64]]  # C, F, G, Am
 BAR = 2.0  # seconds per bar in the score
 
 
-def score(folder: str, rest: float = 0.0, rest_bars: tuple = (0,)) -> dict:
+def score(folder: str, rest: float = 0.0, rest_bars: tuple = (0,), bar: float = BAR) -> dict:
     """A 4-bar score, one chord a bar; with rest, the first rest seconds of rest_bars are silent.
     Its timing ends with a point at the last bar's end, as song-app's does."""
     pm = pretty_midi.PrettyMIDI()
     inst = pretty_midi.Instrument(0)
     for i, chord in enumerate(CHORDS):
         for p in chord:
-            inst.notes.append(pretty_midi.Note(80, p, i * BAR + (rest if i in rest_bars else 0), (i + 1) * BAR - 0.05))
+            inst.notes.append(pretty_midi.Note(80, p, i * bar + (rest if i in rest_bars else 0), (i + 1) * bar - 0.05))
     pm.instruments.append(inst)
     pm.write(os.path.join(folder, "score.mid"))
-    timing = {"version": 1, "measures": 4, "duration": 4 * BAR,
-              "points": [[i * BAR + b * BAR / 2, i, float(b)] for i in range(4) for b in range(2)] + [[4 * BAR, 3, 2.0]]}
+    timing = {"version": 1, "measures": 4, "duration": 4 * bar,
+              "points": [[i * bar + b * bar / 2, i, float(b)] for i in range(4) for b in range(2)] + [[4 * bar, 3, 2.0]]}
     json.dump(timing, open(os.path.join(folder, "timing.json"), "w"))
     return timing
 
@@ -62,12 +62,12 @@ def sung(bar: float, loud: float = 0.2, rest: float = 0.0, rest_bars: tuple = ()
 
 
 def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tuple = (0,),
-        every: bool = False) -> tuple[str, list]:
+        every: bool = False, bar: float = BAR) -> tuple[str, list]:
     """align.py's printout and the bar starts it wrote (every point with every), for audio made of parts."""
     with tempfile.TemporaryDirectory() as d:
         song = os.path.join(d, "song")
         os.mkdir(song)
-        score(song, rest, rest_bars)
+        score(song, rest, rest_bars, bar)
         wav = os.path.join(d, "concert.wav")
         y = np.concatenate(parts)
         soundfile.write(wav, y, SR)
@@ -115,14 +115,17 @@ class EndToEnd(unittest.TestCase):
     def test_rest_in_a_split_second_verse(self):
         """Each verse lined up on its own keeps its opening rest too."""
         v = sung(2.0, rest=1.0, rest_bars=(0,))[int(1.0 * SR):]
-        out, bars = run([silence(2), v, silence(3), v, silence(1)], 2, rest=1.0)
+        out, points = run([silence(2), v, silence(3), v, silence(1)], 2, rest=1.0, every=True)
         self.assertNotIn("no pause", out)
-        self.assertNear(bars, [1, 3, 5, 7, 11, 13, 15, 17])
+        # each verse: its rest, its first sounding beat, bars 2-4 and their halves, the last bar's end
+        self.assertNear(points, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19])
 
     def test_verse_end_and_next_start_apart(self):
         """The last bar's end waits in its own verse; the next verse starts after the breath."""
-        out, points = run([silence(1), sung(2.0), silence(2), sung(2.0), silence(1)], 2, every=True)
-        self.assertNear([points[8], points[9]], [9, 11])
+        out, points = run([silence(1), sung(1.7), silence(2), sung(1.7), silence(1)], 2, every=True, bar=1.7)
+        # a score 6.8 s long, so verse 2 starts at no whole multiple of a second
+        want = [1 + 0.85 * i for i in range(9)]
+        self.assertNear(points, want + [w + 8.8 for w in want])
 
     def test_loud_applause_and_a_rest_inside(self):
         """Applause far louder than quiet singing does not make the singing look like a rest."""
