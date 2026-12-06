@@ -40,6 +40,8 @@ FPS = SR / HOP
 # How loud (dB under the cut's loudest moment) counts as singing; the breaths between verses
 # measured -32 to -47 dB on Kevätkonsertti 2025, the singing above -25.
 QUIET_DB = -30
+APPLAUSE_FLATNESS = 0.06
+APPLAUSE_MIN = 1.5  # seconds
 QUIET_MIN = 0.4   # seconds of quiet that make a pause between verses
 SILENCE_WEIGHT = 0.7  # 0.7 and 1.5 gave the same path on Ankarata
 MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down: its matrices
@@ -60,17 +62,38 @@ def pool(chroma: np.ndarray, k: int) -> np.ndarray:
     return chroma[:, :n].reshape(chroma.shape[0], -1, k).mean(axis=2)
 
 
-def quiet_runs(y: np.ndarray) -> tuple[np.ndarray, float]:
-    """Where the cut is quiet, in 0.1 s frames, and the frame length."""
+def quiet_runs(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    """Where the cut is quiet and where it is applause, in 0.1 s frames, and the frame length.
+
+    Applause is noise: its spectrum is flat. Over a second, its flatness measured 0.075-0.13 on
+    three concerts, where singing stayed under 0.04 nineteen times in twenty. Applause as loud as
+    the singing otherwise passed for singing, and the score started with it (Eero, #344)."""
     step = SR // 10
     rms = librosa.feature.rms(y=y, frame_length=2 * step, hop_length=step)[0]
-    db = 20 * np.log10(rms / (rms.max() + 1e-12) + 1e-12)
-    return db < QUIET_DB, step / SR
+    flat = librosa.feature.spectral_flatness(y=y, n_fft=4096, hop_length=step)[0][:len(rms)]
+    flat = np.convolve(flat, np.ones(10) / 10, "same")
+    applause = runs_of(flat > APPLAUSE_FLATNESS, APPLAUSE_MIN * 10)
+    ref = rms[~applause].max() if (~applause).any() else rms.max()
+    db = 20 * np.log10(rms / (ref + 1e-12) + 1e-12)
+    return db < QUIET_DB, applause, step / SR
+
+
+def runs_of(mask: np.ndarray, n: float) -> np.ndarray:
+    """mask kept only where it holds for n frames or more in a row."""
+    out, i = np.zeros_like(mask), 0
+    while i < len(mask):
+        j = i
+        while j < len(mask) and mask[j] == mask[i]:
+            j += 1
+        if mask[i] and j - i >= n:
+            out[i:j] = True
+        i = j
+    return out
 
 
 def sung_span(quiet: np.ndarray, dt: float) -> tuple[float, float]:
     """The first and last moment of singing."""
-    loud = np.flatnonzero(~quiet)
+    loud = np.flatnonzero(runs_of(~quiet, 5))  # half a second of sound, not one blip
     if len(loud) == 0:
         return 0.0, len(quiet) * dt
     return loud[0] * dt, (loud[-1] + 1) * dt
@@ -150,6 +173,8 @@ def main() -> None:
                     help="seconds to move every bar earlier: the match lands a little after the sound "
                          "(the smoothing and the sung onsets), and the score came 0.2 s late (Eero, 2026-12-06)")
     a = ap.parse_args()
+    if a.verses < 1:
+        ap.error("--verses must be 1 or more")
     os.makedirs(a.out, exist_ok=True)
     length = a.end - a.start
     mp3 = os.path.join(a.out, "audio.mp3")
@@ -158,8 +183,8 @@ def main() -> None:
     y, _ = librosa.load(mp3, sr=SR)
     duration = len(y) / SR
 
-    quiet, dt = quiet_runs(y)
-    sung_from, sung_to = sung_span(quiet, dt)
+    quiet, applause, dt = quiet_runs(y)
+    sung_from, sung_to = sung_span(quiet | applause, dt)
     spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses)
     print(f"singing {sung_from:.1f}-{sung_to:.1f} s; " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in spans))
 
@@ -177,6 +202,10 @@ def main() -> None:
     roll = pm.get_piano_roll(fs=FPS)[:, :frames]
     rests = np.pad((roll.sum(axis=0) == 0).astype(float), (0, max(0, frames - roll.shape[1])), constant_values=1)
     M1 = with_silence(M1, rests)
+    # The score's own rests before its first and after its last note: the singing starts and ends
+    # on notes, so those rests are left out of the line-up and put before and after it.
+    sounding = np.flatnonzero(rests == 0)
+    head, tail = (int(sounding[0]), frames - 1 - int(sounding[-1])) if len(sounding) else (0, 0)
 
     # Each span holds one verse, or all of them; the first span picks the key for the rest.
     per = a.verses // len(spans)
@@ -184,6 +213,9 @@ def main() -> None:
     for s0, e0 in spans:
         A = A_all[:, int(s0 * FPS):int(e0 * FPS)]
         M = np.tile(M1, per)
+        first, last = len(maps) == 0, len(maps) == len(spans) - 1
+        lead = head if first else 0
+        M = M[:, lead:M.shape[1] - (tail if last else 0)]
         # The score stretched to the sung length first: the path's steps allow only half or double
         # speed around that, and a choir may sing a song much slower or faster than its marking
         # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06).
@@ -194,7 +226,7 @@ def main() -> None:
         cost, shift, wp = line_up(A, M, shift)
         cost_sum, cost_frames = cost_sum + cost, cost_frames + M.shape[1]
         # The score's time to the recording's, one value per score time, never back.
-        score_t, rec_t = wp[:, 0] * k / FPS / f, s0 + wp[:, 1] * k / FPS
+        score_t, rec_t = (lead + wp[:, 0] * k / f) / FPS, s0 + wp[:, 1] * k / FPS
         u, idx = np.unique(score_t, return_inverse=True)
         r = np.maximum.accumulate(np.bincount(idx, rec_t) / np.bincount(idx))
         r[0] = s0  # the first note where the singing starts

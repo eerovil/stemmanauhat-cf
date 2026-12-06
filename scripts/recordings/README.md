@@ -17,8 +17,9 @@ python3 -m venv ~/.local/share/stemmanauhat/align-venv
 ```
 
 `--start` and `--end` are seconds into the concert; `--verses` is how many times the printed
-music is sung. It also needs `ffmpeg`. A little applause or quiet at either end is fine: the
-score starts where the singing starts. With more than one verse, each verse is lined up on its
+music is sung. It also needs `ffmpeg`. Quiet at either end is fine: the score starts where the
+singing starts. Applause at either end is left out too: it is told from singing by its
+flat, noise-like sound. With more than one verse, each verse is lined up on its
 own between the pauses the choir takes between them; it prints where it found the singing and
 each verse, or says it lined them up together when a pause was missing. Rests where the whole
 choir is silent are matched to quiet in the recording, which keeps a song sung almost as speech
