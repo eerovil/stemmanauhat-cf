@@ -4,7 +4,7 @@ import LanguageSwitch from "../components/LanguageSwitch.vue";
 import SiteCredit from "../components/SiteCredit.vue";
 import { byTitle, t } from "../i18n";
 import { computed, onMounted, ref } from "vue";
-import { getJson, hasSungParts, listCredits, loadMe, type Me, type SongSummary } from "../api";
+import { getJson, listCredits, loadMe, type Me, type SongSummary } from "../api";
 
 const me = ref<Me | null>(null);
 const openSongs = ref<SongSummary[]>([]);
@@ -34,7 +34,7 @@ const songUrl = (slug: string) => `/c/${encodeURIComponent(openChoir.value!.id)}
         <h2>{{ openChoir.name }}</h2>
         <p class="hint">{{ t.homeOpenHint }}</p>
         <ul class="songs open-songs">
-          <li v-for="s in openSongs" :key="s.slug"><a :href="songUrl(s.slug)"><span class="song-title">{{ s.title }}<span v-if="hasSungParts(s.parts)" class="sung-mark" role="img" :aria-label="t.sungVersion" :title="t.sungVersion"><Icon name="voice" :size="15" /></span></span>
+          <li v-for="s in openSongs" :key="s.slug"><a :href="songUrl(s.slug)"><span class="song-title">{{ s.title }}</span>
             <span class="credits">{{ listCredits(s) }}</span></a></li>
         </ul>
       </template>

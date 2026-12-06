@@ -397,9 +397,15 @@ async function songList(ctx: Ctx, choir: string): Promise<Response> {
   if (access !== "ok") return json({ error: access }, statusOf(access));
   const choirRow = await ctx.env.DB.prepare("SELECT name FROM choirs WHERE id = ?").bind(choir)
     .first<{ name: string }>();
+  // Whether a song has a concert recording lined up with the version live now, as its page lists
+  // them (listedRecordings): the list marks those (Eero, 2026-12-06). Never on the open list.
   const { results } = await ctx.env.DB.prepare(
-    `SELECT slug, title, parts, duration, published_at, ${CREDITS} FROM songs WHERE choir = ?`,
-  ).bind(choir).all<SongRow>();
+    `SELECT slug, title, parts, duration, published_at, ${CREDITS},
+       EXISTS (SELECT 1 FROM recordings r WHERE r.choir = songs.choir AND r.slug = songs.slug
+         AND r.song_prefix = songs.prefix AND substr(r.prefix, -length(r.content) - 2) = '/' || r.content || '/') AS recorded
+      FROM songs WHERE choir = ?`,
+  ).bind(choir).all<SongRow & { recorded: number }>();
+  const open = await isPublicChoir(ctx, choir);
   const lists = await ctx.env.DB.prepare(
     "SELECT id, name, songs FROM setlists WHERE choir = ? ORDER BY updated_at DESC, id DESC",
   ).bind(choir).all<{ id: number; name: string; songs: string }>();
@@ -427,7 +433,7 @@ async function songList(ctx: Ctx, choir: string): Promise<Response> {
   const slugs = new Set(results.map((r) => r.slug));
   return json({
     choir: { id: choir, name: choirRow?.name ?? choir },
-    songs: results.map((r) => ({ ...r, parts: JSON.parse(r.parts) })),
+    songs: results.map((r) => ({ ...r, parts: JSON.parse(r.parts), recorded: !open && r.recorded === 1 })),
     setlists: lists.results.map((l) => ({
       id: l.id, name: l.name, songs: (JSON.parse(l.songs) as string[]).filter((slug) => slugs.has(slug)),
     })),
