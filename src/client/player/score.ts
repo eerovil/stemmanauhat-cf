@@ -8,6 +8,7 @@ import { barAnchors, joinBars, xOnAnchors, type Anchor } from "./bar";
 import { biggestStep, cappedTargets, MAX_RATIO, needsWidening, nextFactors } from "./spacing";
 import { PinnedSignature } from "./pinned";
 import { BarMap, splitLongBars } from "./split";
+import { withLyrics } from "./vertical";
 import type { BarBox } from "./loop-handles";
 
 /** OSMD lays out in units of 10 px at zoom 1. */
@@ -371,7 +372,7 @@ export class Score {
     return { x0: centre - this.noteWidth, x1: centre + this.noteWidth, top: bar.top, bottom: bar.bottom };
   }
 
-  /** Where a staff is, by MusicXML part, in container pixels (meaningful in the one-line view). */
+  /** Where a staff is, with the lyrics under it, by MusicXML part, in container pixels (meaningful in the one-line view). */
   partSpan(part: number): { top: number; bottom: number } | null {
     return this.spans.get(part) ?? null;
   }
@@ -581,6 +582,7 @@ export class Score {
       };
     });
     joinBars(this.bars);
+    this.spans = withLyrics(this.spans, dy + svgBox.height);
   }
 }
 

@@ -3,6 +3,9 @@
  * fingers, a Mac trackpad's Ctrl+wheel or Safari's gesture events.
  */
 
+/** The −/+ buttons' note sizes; a pinch stays between the first and the last (eeron-omat-taskit#345: down to 30 %). */
+export const ZOOMS: readonly number[] = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2];
+
 /** A wheel's line steps (Firefox) as pixels. */
 const LINE_PX = 16;
 /** How many pixels of Ctrl+wheel make the size e times bigger or smaller. */

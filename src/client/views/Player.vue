@@ -18,13 +18,14 @@ import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { playheadAt } from "../player/signature";
+import { lineOffset } from "../player/vertical";
 import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import { typesText } from "../no-zoom";
-import { nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
+import { ZOOMS, nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
 import RefusedView from "./Refused.vue";
 
 const props = defineProps<{ choir: string; slug: string }>();
@@ -69,7 +70,6 @@ const MODES = computed((): { id: MixMode; label: string; hint: string }[] =>
 type StaffMode = "all" | "own";
 const staffMode = ref<StaffMode>("all");
 const singleLine = computed(() => staffMode.value === "all");
-const ZOOMS = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2];
 /**
  * The note size: a staff is always the same height on this device, however many
  * staves the song has and whichever view shows it (Eero, eerovil/stemmanauhat-cf#24).
@@ -891,21 +891,17 @@ function leavePieces(wrap: HTMLElement | null) {
 }
 
 /**
- * The line never scrolls up and down. When it fits, the spare room goes 40 % above and
- * 60 % below it, so the lowest notes and lyrics stay clear of the dock; else it is
- * centred on your staff. It is placed as if the address bar were shown, so the bar
- * hiding only adds room below the line instead of moving it (#93).
+ * The line never scrolls up and down: it is placed by `lineOffset` (player/vertical.ts),
+ * keeping your own staff and its lyrics in view at every size (eeron-omat-taskit#345).
+ * It is placed as if the address bar were shown, so the bar hiding only adds room below
+ * the line instead of moving it (#93).
  */
 function verticalOffset(clientHeight: number): number {
   if (!score) return 0;
   // 0 in a browser without `svh`, which then places the line in the whole box.
   const small = smallViewport.value?.offsetHeight || window.innerHeight;
   const boxHeight = clientHeight - Math.max(0, window.innerHeight - small);
-  const room = score.height - boxHeight;
-  if (room <= 0) return room * 0.4;
-  const span = score.partSpan(staffOf(song.value!.parts, myPart.value));
-  if (!span) return 0;
-  return Math.min(room, Math.max(0, (span.top + span.bottom) / 2 - boxHeight / 2));
+  return lineOffset(boxHeight, score.height, score.partSpan(staffOf(song.value!.parts, myPart.value)));
 }
 
 /** Sets the note size from the −/+ buttons, or, with `final` false, while a pinch goes on. */

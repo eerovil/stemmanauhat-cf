@@ -1,6 +1,7 @@
 import { lang, words } from "./i18n";
 import type { Voice } from "./player/part";
 import { track } from "./track";
+import { ZOOMS } from "./player/pinch";
 
 export interface Choir {
   id: string;
@@ -225,7 +226,7 @@ export const remembered = {
   /** The score's zoom on this device, for every song. */
   zoom: () => {
     const value = Number(localStorage.getItem("stemmanauhat:zoom"));
-    return value >= 0.5 && value <= 2 ? value : 1;
+    return value >= ZOOMS[0]! && value <= ZOOMS[ZOOMS.length - 1]! ? value : 1;
   },
   setZoom: (zoom: number) => localStorage.setItem("stemmanauhat:zoom", String(zoom)),
   /** How the song lists are sorted on this device: popular lately (the default, #89), by name or newest first. */
