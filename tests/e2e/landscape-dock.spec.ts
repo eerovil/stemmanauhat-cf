@@ -119,9 +119,12 @@ test("while the singing plays with the dock hidden, its voices' credit stays on 
   await expect(credit).toHaveText(
     "Tekoälyn laulama · Ääni: LYSE, UTAU French Resources (valshamr); REMY, UTAU French Resources (Hisa!)");
   const strip = (await credit.boundingBox())!;
-  expect(strip.y + strip.height).toBeLessThanOrEqual(412);
-  // The strip has its own room: the score's box ends above it.
-  await expect.poll(async () => { const b = (await box.boundingBox())!; return b.y + b.height; }).toBeCloseTo(412 - 21, 0);
+  const line = (await page.getByTestId("mini-progress").boundingBox())!;
+  // The credit sits right on the progress line, and both fit on the screen.
+  expect(strip.y + strip.height).toBeCloseTo(line.y, 0);
+  expect(line.y + line.height).toBeLessThanOrEqual(412);
+  // The strip has its own room: the score's box ends at the credit's top, not over it.
+  await expect.poll(async () => { const b = (await box.boundingBox())!; return b.y + b.height; }).toBeCloseTo(strip.y, 0);
 });
 
 test("the piano with the dock hidden shows no credit strip", async ({ page }) => {
@@ -131,6 +134,9 @@ test("the piano with the dock hidden shows no credit strip", async ({ page }) =>
   await page.getByRole("button", { name: "Soita" }).click();
   await expect(page.locator(".dock")).toHaveClass(/hidden/);
   await expect(page.getByTestId("mini-credit")).toHaveCount(0);
+  // Only the thin line, on the bottom edge.
+  const line = (await page.getByTestId("mini-progress").boundingBox())!;
+  expect(line.y + line.height).toBeCloseTo(412, 0);
 });
 
 test("in \"Oma\" the first-use hint says a tap pauses while the dock is hidden", async ({ page }) => {

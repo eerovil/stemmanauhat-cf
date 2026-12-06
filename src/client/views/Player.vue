@@ -109,8 +109,15 @@ const dockHidden = computed(() => sideways.value && buttonPlaying.value && !shee
 /** The sung voices' credit must show whenever they play (AGENTS.md): a strip of its own while the dock is hidden. */
 const creditStrip = computed(() => dockHidden.value && playerKind.value === "sung");
 const CREDIT_STRIP = 21;
+/** The bottom strip's measured height: the credit, the 3px line under it and the phone's safe area. */
+const miniBar = ref<HTMLElement | null>(null);
+const miniBarHeight = ref(0);
+const miniBarObserver = new ResizeObserver(([entry]) => {
+  miniBarHeight.value = entry ? (entry.target as HTMLElement).offsetHeight : 0;
+});
+watch(miniBar, (el, old) => { if (old) miniBarObserver.unobserve(old); if (el) miniBarObserver.observe(el); });
 /** The room the dock takes at the bottom of the screen now: only the credit strip's while it is hidden. */
-const dockRoom = computed(() => (dockHidden.value ? (creditStrip.value ? CREDIT_STRIP : 0) : dockHeight.value));
+const dockRoom = computed(() => (dockHidden.value ? (creditStrip.value ? miniBarHeight.value || CREDIT_STRIP + 3 : 0) : dockHeight.value));
 // "Oma": the line being sung may sit where the returning dock goes, so the next frame checks it again.
 watch(dockHidden, () => { lastTop = -1; });
 
@@ -672,6 +679,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame);
   cancelLoopWake?.();
   dockObserver.disconnect();
+  miniBarObserver.disconnect();
   sidewaysQuery.removeEventListener("change", onSideways);
   window.removeEventListener("resize", onResize);
   window.removeEventListener("keydown", onKey);
@@ -1940,12 +1948,14 @@ const pressBubbleStyle = computed(() => {
 
       <!-- The dock: the position line on its top edge, then one row. -->
       <!-- While the dock is hidden: a thin line on the bottom edge shows how far the song has gone. -->
-      <div v-if="dockHidden" class="mini-progress" data-testid="mini-progress" aria-hidden="true"
-        :style="{ '--fill': `${duration ? (now / duration) * 100 : 0}%` }">
-        <div v-if="loopSpan && duration" class="mini-loop"
-          :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
+      <div v-if="dockHidden" ref="miniBar" class="mini-bar">
+        <div v-if="creditStrip" class="mini-credit" data-testid="mini-credit" :style="{ height: `${CREDIT_STRIP}px` }">{{ sungCredit(song.parts) }}</div>
+        <div class="mini-progress" data-testid="mini-progress" aria-hidden="true"
+          :style="{ '--fill': `${duration ? (now / duration) * 100 : 0}%` }">
+          <div v-if="loopSpan && duration" class="mini-loop"
+            :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
+        </div>
       </div>
-      <div v-if="creditStrip" class="mini-credit" data-testid="mini-credit" :style="{ height: `${CREDIT_STRIP}px` }">{{ sungCredit(song.parts) }}</div>
 
       <section ref="dock" class="dock" :class="{ hidden: dockHidden }" :inert="dockHidden" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
         :data-loop-starts="loopStarts">
