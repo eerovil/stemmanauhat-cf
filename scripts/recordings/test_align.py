@@ -90,11 +90,13 @@ class EndToEnd(unittest.TestCase):
         """The first bar starts where the singing does, not at the cut's start."""
         out, bars = run([silence(3), sung(2.0), silence(1)], 1)
         self.assertNear(bars, [3, 5, 7, 9])
+        self.assertNotIn("while the choir sings", out)  # a cut already in the pauses gets no warning
 
     def test_applause_lead_in(self):
         """Applause as loud as the singing is not taken for it (Eero, #344)."""
         out, bars = run([applause(4), silence(1), sung(2.0), applause(3)], 1)
         self.assertNear(bars, [5, 7, 9, 11])
+        self.assertNotIn("while the choir sings", out)  # a cut already in the pauses gets no warning
 
     def test_pause_between_verses(self):
         """The score waits through the breath between verses."""
