@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { choosePartIfAsked, gains, signInAs } from "./helpers";
 
-type Win = { pressMedia: (a: string, d?: object) => void; silentPlays?: number; positions: number[] };
+type Win = { pressMedia: (a: string, d?: object) => void; silentPlays?: number; positions: number[]; stamps: number[] };
 
 /** Keeps the handlers the page gives Media Session, so a test can press the phone's buttons. */
 async function instrument(page: Page) {
@@ -12,8 +12,9 @@ async function instrument(page: Page) {
     const set = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
     navigator.mediaSession.setActionHandler = (action, handler) => { handlers[action] = handler; set(action, handler); };
     w.positions = [];
+    w.stamps = [];
     const position = navigator.mediaSession.setPositionState.bind(navigator.mediaSession);
-    navigator.mediaSession.setPositionState = (p) => { if (p?.position !== undefined) w.positions.push(p.position); position(p); };
+    navigator.mediaSession.setPositionState = (p) => { if (p?.position !== undefined) { w.positions.push(p.position); w.stamps.push(performance.now()); } position(p); };
     // The silent element that makes the page "a page playing media".
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
@@ -32,6 +33,7 @@ function mediaButtons(page: Page) {
     playback: navigator.mediaSession.playbackState,
     silentPlays: (window as unknown as Win).silentPlays ?? 0,
     positions: (window as unknown as Win).positions,
+    stamps: (window as unknown as Win).stamps,
   }));
   return { press, state };
 }
@@ -101,32 +103,46 @@ test("the sung parts' voice is credited on the lock screen, and its buttons work
   await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
 
   // Playing on through a rebuild (piano → singing → piano): the lock screen gets the place the
-  // new player starts from, and shows it playing.
+  // new player starts from, and shows it playing. From the start: the test song is 8 seconds long,
+  // and must still be playing once the piano takes over.
   await page.getByRole("button", { name: "Soita" }).click();
+  await press("seekto", { seekTime: 0 });
   await page.getByRole("button", { name: "Säädöt" }).click();
   await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Laulu" }).click();
   await expect(gains(page)).toHaveAttribute("data-player", "sung");
+  await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
   let release2 = () => {};
   const held2 = new Promise<void>((r) => { release2 = r; });
   await page.unroute("**/score.mid");
   await page.route("**/score.mid", async (route) => { await held2; await route.continue(); });
-  // From the start: the test song is 8 seconds long, and must still be playing once the piano takes over.
   await press("seekto", { seekTime: 0 });
   await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" }).click();
-  await page.waitForTimeout(300);
-  const handed = (await state()).positions.at(-1)!;
+  // Far enough in that a piano starting over from 0 would be caught.
+  const progress = () => page.evaluate(() => Number(document.querySelector<HTMLInputElement>("input.progress")!.value));
+  await expect.poll(progress).toBeGreaterThanOrEqual(1.5);
+  // The singing plays on until the piano is ready (#172): where it is now, by its own clock (the
+  // progress bar, in tenths) and when, so the place it stops at can be worked out.
+  const sung = await page.evaluate(() => ({
+    t: Number(document.querySelector<HTMLInputElement>("input.progress")!.value), at: performance.now(),
+  }));
   const at = (await state()).positions.length;
   release2();
   await expect(gains(page)).toHaveAttribute("data-player", "midi");
-  // The singing plays on until the piano is ready, so the switch happens later than `handed`
-  // (#172). At the switch the lock screen is told the old player's place, and again the place
-  // the new piano starts from: the same place, twice, and not before `handed`. (The song's end,
-  // where the bar stops, repeats too: that is not the switch.)
-  const handedOver = (positions: number[]) => {
-    const end = Math.max(...positions) - 0.25;
-    return positions.some((p, i) => p >= handed - 0.1 && p < end && positions.slice(i + 1).some((q) => Math.abs(q - p) < 0.25));
+  // At the switch the lock screen is told the old player's place, then the same place again as the
+  // place the new piano starts from (Player.vue's setSound and takeOver).
+  const handover = async () => {
+    const { positions, stamps } = await state();
+    for (let i = at; i < positions.length; i++) {
+      const p = positions[i]!;
+      if (positions.slice(i + 1, i + 4).some((q) => Math.abs(q - p) < 0.05)) return { p, after: (stamps[i]! - sung.at) / 1000 };
+    }
+    return null;
   };
-  await expect.poll(async () => handedOver((await state()).positions.slice(at))).toBe(true);
+  await expect.poll(handover).not.toBeNull();
+  const { p, after } = (await handover())!;
+  // The singing played on at full tempo from `sung.t` until the switch: the piano starts there.
+  expect(p).toBeGreaterThanOrEqual(sung.t - 0.3);
+  expect(p).toBeLessThanOrEqual(sung.t + after + 0.3);
   await expect.poll(state).toMatchObject({ playback: "playing" });
   await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
 });
