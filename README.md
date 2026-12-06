@@ -61,7 +61,8 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
   sideways under a fixed cursor (drag it to move); "Oma" shows your own staff alone in page lines.
   One bottom bar: back, the song with its bar number (tap to jump to a bar), your part (tap to
   change), play, and Säädöt: how you listen (Oma esillä / Tasan / Ilman omaa / Vain oma), the other
-  parts' level, tempo, score size and staves. Tapping the score plays or pauses. Your part is
+  parts' level, tempo, score size and staves. On a phone held sideways the bar slides away while the
+  song plays, leaving a thin progress line, and comes back on pause. Tapping the score plays or pauses. Your part is
   remembered per song; how you listen, the tempo, the staves and the size carry from song to song.
   The size is a fixed staff height on the device, whatever the song or the view.
   Two fingers on the score pinch the size smoothly within the −/+ range (#151); a pinch never

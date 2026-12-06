@@ -487,3 +487,43 @@ test("the bar menu: a finger held on a bar (#158)", async ({ page }) => {
   await expect(page.getByRole("menuitem", { name: "Kertaus pois" })).toBeVisible();
   await page.screenshot({ path: `${dir}/bar-menu-loop-on-phone.png` });
 });
+
+test("held sideways: the dock hides while playing (eeron-omat-taskit#346)", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 411 });
+  await page.goto("/c/public/pitka");
+  // A big size, so the two staves do not fit and the dock's room shows.
+  await page.evaluate(() => localStorage.setItem("stemmanauhat:zoom", "2"));
+  await page.reload();
+  await choosePartIfAsked(page, "Basso");
+  if (await page.getByRole("button", { name: "Selvä" }).isVisible()) await page.getByRole("button", { name: "Selvä" }).click();
+  const dock = page.locator(".dock");
+  for (const view of ["kaikki", "oma"]) {
+    if (view === "oma") {
+      await page.getByRole("button", { name: "Säädöt" }).click();
+      await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+      await page.getByRole("button", { name: "Sulje säädöt" }).click();
+    }
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: `${dir}/sideways-${view}-paused.png` });
+    await page.getByRole("button", { name: "Soita" }).click();
+    await expect(dock).toHaveClass(/hidden/);
+    await page.waitForTimeout(2500);
+    await page.screenshot({ path: `${dir}/sideways-${view}-playing.png` });
+    await page.keyboard.press("Space");
+    await expect(dock).not.toHaveClass(/hidden/);
+  }
+});
+
+test("held sideways with Laulu: the voices' credit stays while the dock hides (eeron-omat-taskit#346)", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("stemmanauhat:settings", JSON.stringify({ sound: "sung" })));
+  await page.route("**/api/songs/public/laulettu", mixedVoices);
+  await page.setViewportSize({ width: 900, height: 411 });
+  await page.goto("/c/public/laulettu");
+  await choosePartIfAsked(page, "Tenori");
+  if (await page.getByRole("button", { name: "Selvä" }).isVisible()) await page.getByRole("button", { name: "Selvä" }).click();
+  await expect(page.locator(".dock")).toHaveAttribute("data-player", "sung");
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByTestId("mini-credit")).toBeVisible();
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: `${dir}/sideways-sung-playing.png` });
+});
