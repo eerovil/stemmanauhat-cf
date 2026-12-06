@@ -192,7 +192,10 @@ def main() -> None:
 
     # + 1e-6 (in with_silence): a silent frame would otherwise give a NaN cost and hide the best key
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
-    db = 20 * np.log10(rms / (rms.max() + 1e-12) + 1e-12)
+    # Measured against the loudest singing, as in quiet_runs: loud applause would make quiet singing look like a rest.
+    clapping = applause[np.minimum((np.arange(len(rms)) * HOP / SR / dt).astype(int), len(applause) - 1)]
+    ref = rms[~clapping].max() if (~clapping).any() else rms.max()
+    db = 20 * np.log10(rms / (ref + 1e-12) + 1e-12)
     quiet_a = np.clip((-20 - db) / 15, 0, 1)  # 0 at -20 dB under the loudest moment, 1 at -35
     A_all = with_silence(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP), quiet_a)
     pm = pretty_midi.PrettyMIDI(os.path.join(a.song, "score.mid"))
@@ -212,12 +215,11 @@ def main() -> None:
     # Each span holds one verse, or all of them; the first span picks the key for the rest.
     per = a.verses // len(spans)
     maps, shift, cost_sum, cost_frames = [], None, 0.0, 0
-    for s0, e0 in spans:
+    for n, (s0, e0) in enumerate(spans):
         A = A_all[:, int(s0 * FPS):int(e0 * FPS)]
-        M = np.tile(M1, per)
-        first, last = len(maps) == 0, len(maps) == len(spans) - 1
-        lead = head if first else 0
-        M = M[:, lead:M.shape[1] - (tail if last else 0)]
+        # Every span starts and ends on sung notes, so each leaves out the score's rests at its ends.
+        lead, end = head, per * frames - tail
+        M = np.tile(M1, per)[:, lead:end]
         # The score stretched to the sung length first: the path's steps allow only half or double
         # speed around that, and a choir may sing a song much slower or faster than its marking
         # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06).
@@ -232,23 +234,33 @@ def main() -> None:
         u, idx = np.unique(score_t, return_inverse=True)
         r = np.maximum.accumulate(np.bincount(idx, rec_t) / np.bincount(idx))
         r[0] = s0  # the first note where the singing starts
-        maps.append((u, r))
+        # The rests left out go into the quiet before and after, at the span's own speed, but never
+        # past the span before or after it (or the cut's ends): a short pause squeezes them.
+        floor = spans[n - 1][1] if n else 0.0
+        ceil = spans[n + 1][0] if n + 1 < len(spans) else duration
+        maps.append((u, r, lead / FPS, end / FPS, f, floor, ceil))
 
-    def at(t: float) -> float:
-        """Score time t (all verses one after another) in recording seconds."""
-        i = min(int(t // (per * dur)), len(maps) - 1)
-        u, r = maps[i]
-        return float(np.interp(t - i * per * dur, u, r))
+    def at(verse: int, s: float) -> float:
+        """Score time s in verse (counted from 0) in recording seconds. The verse is given, not
+        worked out from the time: the end of one verse and the start of the next share a time."""
+        i = min(verse // per, len(maps) - 1)
+        u, r, lo, hi, f, floor, ceil = maps[i]
+        t = s + (verse - i * per) * dur
+        if t < lo:
+            return max(floor, r[0] - (lo - t) * f)
+        if t > hi:
+            return min(ceil, max(r[-1], r[0]) + (t - hi) * f)
+        return float(np.interp(t, u, r))
 
     transpose = shift if shift <= 6 else shift - 12
     print(f"cost per frame {cost_sum / cost_frames:.3f}; sung {transpose:+d} semitones from the printed key")
 
-    points = [[round(max(0.0, at(s + k * dur) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
+    points = [[round(max(0.0, at(k, s) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
     out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points,
            "song_prefix": a.song_prefix}
     json.dump(out, open(os.path.join(a.out, "timing.json"), "w"))
     bars = [p[0] for p in points if p[2] == 0.0]
-    lengths = list(np.diff(bars)) + [at(a.verses * dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
+    lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
     print("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))
 
     click = np.zeros_like(y)
