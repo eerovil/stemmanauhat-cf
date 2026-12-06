@@ -47,6 +47,9 @@ def main() -> None:
     ap.add_argument("--verses", type=int, default=1, help="how many times the printed music is sung")
     ap.add_argument("--song", required=True, help="folder with the live version's score.mid and timing.json")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--lead", type=float, default=0.2,
+                    help="seconds to move every bar earlier: the match lands a little after the sound "
+                         "(the smoothing and the sung onsets), and the score came 0.2 s late (Eero, 2026-12-06)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     length = a.end - a.start
@@ -82,7 +85,7 @@ def main() -> None:
     transpose = shift if shift <= 6 else shift - 12
     print(f"cost per frame {cost / M.shape[1]:.3f}; sung {transpose:+d} semitones from the printed key")
 
-    points = [[round(at(s + k * dur), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
+    points = [[round(max(0.0, at(s + k * dur) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
     out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points}
     json.dump(out, open(os.path.join(a.out, "timing.json"), "w"))
     bars = [p[0] for p in points if p[2] == 0.0]
