@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered,
-  rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Song,
+  rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Recording, type Song,
 } from "../api";
 import Icon from "../components/Icon.vue";
 import { lang, t, words } from "../i18n";
@@ -11,6 +11,8 @@ import { MidiPlayer } from "../player/midi";
 import { LockScreen } from "../player/lock-screen";
 import { DEFAULT_PIVOT, OCTAVE_DB, type Pivot } from "../player/balance";
 import type { SungPlayer } from "../player/sung";
+import type { ConcertPlayer } from "../player/concert";
+import { mapLoop, mapTime } from "../player/timeline";
 import { focusOf, keepChoirPart, partLabel, staffOf, startingPart, visibleStaves } from "../player/part";
 import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
@@ -102,10 +104,12 @@ function playheadX(width: number): number {
 const smoothClock = new SmoothClock();
 let curve: ScrollCurve | null = null;
 let curveVersion = -1;
+/** Counts timeline switches, so the scrolling score's animation is made again for the new timing. */
+let timelineGen = 0;
 
-let mixer: MidiPlayer | FilePlayer | SungPlayer | null = null;
+let mixer: MidiPlayer | FilePlayer | SungPlayer | ConcertPlayer | null = null;
 /** Which player has the song (shown to tests on the dock). */
-const playerKind = ref<"midi" | "file" | "sung" | "">("");
+const playerKind = ref<"midi" | "file" | "sung" | "concert" | "">("");
 /** The singer's choice when the song has sung parts: piano (the default) or the sung parts. */
 const sound = ref<"piano" | "sung">("piano");
 /**
@@ -125,14 +129,48 @@ const hasSung = computed(() => {
   const parts = song.value?.parts ?? [];
   return !wantsFilePlayback() && hasSungParts(parts);
 });
+/**
+ * Concert recordings of this song (eeron-omat-taskit#344): each is another Ääni choice, the
+ * recording itself with its own timing. `concert` is the one chosen (null for the piano or the
+ * singing), `playingConcert` the one playing once it has loaded.
+ */
+const recordings = computed(() => song.value?.recordings ?? []);
+const concert = ref<string | null>(null);
+const playingConcert = ref<Recording | null>(null);
+const concertFailed = ref(false);
+/** A switch to the piano or the singing that failed while another sound plays on: what to tell. */
+const switchFailed = ref<"pianoFailed" | "singingFailedConcert" | null>(null);
+/** Shown when a practice loop could not be carried to the other sound's timing, and was cleared. */
+const loopCleared = ref(false);
+/** The Ääni choice's value for a recording. */
+const recSound = (r: Recording) => `rec:${r.id}`;
+/**
+ * Ääni › Konsertti plays this recording: the one last chosen, else the newest. A song can have
+ * several (one per concert), picked from a list under the choice (Eero, 2026-12-06).
+ */
+const lastConcert = ref<string | null>(null);
+const concertChoice = computed(() => recordings.value.find((r) => r.id === lastConcert.value) ?? recordings.value[0] ?? null);
+const soundButtons = computed(() => 1 + (hasSung.value ? 1 : 0) + (recordings.value.length ? 1 : 0));
 /** What the Ääni choice shows: what plays, not what was asked for (a sung load can fall back to the piano). */
-const shownSound = computed(() => (switching.value ? sound.value : playerKind.value === "sung" ? "sung" : "piano"));
+const shownSound = computed((): string => {
+  if (switching.value) return concert.value ? `rec:${concert.value}` : sound.value;
+  if (playerKind.value === "concert" && playingConcert.value) return recSound(playingConcert.value);
+  return playerKind.value === "sung" ? "sung" : "piano";
+});
+/** The tempo the music plays at: a recording always plays as it was sung. */
+const playRate = computed(() => (playerKind.value === "concert" ? 1 : rate.value));
 /** True while the player is being swapped for the other sound. */
 const switching = ref(false);
 /** Firefox on Android slides the one-line view as moving picture pieces (player/slide.ts). */
 let pieces: SlidingPieces | null = null;
 let score: Score | null = null;
+/** The timing playing now: the score's, or a recording's (switchTimeline). */
 let timing: Timing | null = null;
+/** The score's own timing, which the piano and the singing play. */
+let scoreTiming: Timing | null = null;
+let scorePasses: Pass[] = [];
+/** A recording's length while one plays; else the song's. */
+const timelineDuration = ref<number | null>(null);
 let frame = 0;
 let lastTop = -1;
 let lastBottom = 0;
@@ -143,7 +181,7 @@ let heightBefore = 0;
 /** The width the score was last laid out for: only a new width needs a new layout. */
 let laidOutWidth = 0;
 
-const duration = computed(() => song.value?.duration ?? 0);
+const duration = computed(() => timelineDuration.value ?? song.value?.duration ?? 0);
 
 /**
  * The practice loop (#147): Säädöt's Kertaus keeps playing a section of whole bars over and
@@ -343,9 +381,10 @@ onMounted(async () => {
     ]);
     // Left while loading: no player, and nothing left on the phone's lock screen.
     if (gone) { piano.destroy(); return; }
-    timing = parseTiming(timingJson);
+    playerKind.value = pianoKind();
+    timing = scoreTiming = parseTiming(timingJson);
     barCount.value = timing.measures;
-    passes.value = passesOf(timing);
+    passes.value = scorePasses = passesOf(timing);
     loop.value = validLoop(memory.loop, passes.value);
     mixer = piano;
     mixer.setMaster(myPart.value);
@@ -366,10 +405,13 @@ onMounted(async () => {
       time: () => mixer?.time() ?? handoff?.t ?? 0,
     });
     showSongOnLockScreen();
-    lockScreen.setRate(rate.value);
+    lockScreen.setRate(playRate.value);
     track("song_open", where());
     window.addEventListener("pagehide", leaving);
-    if (sound.value === "sung" && hasSung.value) void loadSung();
+    // A recording chosen for this song plays again; else singing, if chosen.
+    const rememberedConcert = recordings.value.find((r) => r.id === memory.concert);
+    if (rememberedConcert) { concert.value = lastConcert.value = rememberedConcert.id; void loadConcert(rememberedConcert); }
+    else if (sound.value === "sung" && hasSung.value) void loadSung();
     // The score box exists only once loading is false.
     await new Promise(requestAnimationFrame);
     const { Score } = await scoreCode;
@@ -395,19 +437,22 @@ onMounted(async () => {
 /** The piano: score.mid through the synth, or a rendered file on Firefox for Android. */
 async function createPiano(s: Song): Promise<MidiPlayer | FilePlayer> {
   const log = (note: string) => { loadingNote.value = note; };
-  const piano = await (wantsFilePlayback() ? FilePlayer : MidiPlayer).create(s.base + "score.mid", s.parts.map((p) => p.name), log);
-  playerKind.value = wantsFilePlayback() ? "file" : "midi";
-  return piano;
+  // Sets no page state: the caller marks the piano as playing only once it takes over (review of #164).
+  return (wantsFilePlayback() ? FilePlayer : MidiPlayer).create(s.base + "score.mid", s.parts.map((p) => p.name), log);
 }
 
+/** Which piano createPiano makes on this browser. */
+const pianoKind = (): "midi" | "file" => (wantsFilePlayback() ? "file" : "midi");
+
 /** Hand the song to another player at the same place, with the same part, mix and tempo. */
-async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer, t: number, resume: boolean) {
+async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer | ConcertPlayer, t: number, resume: boolean) {
   mixer = next;
   mixer.setMaster(myPart.value);
   mixer.onEnded = onEnded;
   setMode(mode.value, false);
   if (mode.value !== "minus" && mode.value !== "solo") setOthers(others.value, false);
   mixer.setRate(rate.value);
+  lockScreen?.setRate(playRate.value);
   seek(t);
   if (resume) await mixer.play();
   playing.value = mixer.playing;
@@ -437,7 +482,7 @@ function onEnded() {
 function checkLoop() {
   const span = loopSpan.value;
   if (!span || !mixer?.running || drag?.moved) return;
-  if (loopGuard.reached(mixer.time(), span[1], performance.now(), rate.value)) {
+  if (loopGuard.reached(mixer.time(), span[1], performance.now(), playRate.value)) {
     seek(span[0]);
     loopStarts.value++;
   }
@@ -450,7 +495,7 @@ function watchLoop() {
   cancelLoopWake = null;
   const span = loopSpan.value;
   if (!span || !mixer?.playing) return;
-  const wait = mixer.running ? checkWait(loopGuard.place(mixer.time()), span[1], rate.value) : LOOP_CHECK_MAX;
+  const wait = mixer.running ? checkWait(loopGuard.place(mixer.time()), span[1], playRate.value) : LOOP_CHECK_MAX;
   cancelLoopWake = wakeAfter(wait, mixer.audioContext, () => {
     cancelLoopWake = null;
     checkLoop();
@@ -468,9 +513,10 @@ let sungLoad = 0;
  * every part is decoded the singing takes over at the same place. A load that
  * fails leaves the piano playing, and the Ääni switch says so.
  */
-async function loadSung() {
+/** Loads the singing; false only when this load failed (not when the singer has since moved on). */
+async function loadSung(): Promise<boolean> {
   const s = song.value;
-  if (!s || !hasSung.value) return;
+  if (!s || !hasSung.value) return true;
   const load = ++sungLoad;
   switching.value = true;
   try {
@@ -482,18 +528,121 @@ async function loadSung() {
     sung.setBalance(lowLouder.value, middle.value);
     sung.setVolumes(volumes.value);
     if (notes) sung.setUnisons(notes);
-    if (load !== sungLoad || sound.value !== "sung" || !mixer) { sung.destroy(); return; }
+    if (load !== sungLoad || sound.value !== "sung" || concert.value !== null || !mixer) { sung.destroy(); return true; }
     const resume = mixer.playing;
     const t = mixer.time();
     mixer.pause();
     mixer.destroy();
+    // From a recording, back to the score's timing at the same note.
+    const here = switchTimeline(null, null, t);
     playerKind.value = "sung";
-    await takeOver(sung, t, resume);
+    await takeOver(sung, here, resume);
   } catch (error) {
     console.warn(`sung parts not played: ${String(error)}`);
+    return load !== sungLoad;
   } finally {
     if (load === sungLoad) switching.value = false;
   }
+  return true;
+}
+
+/** Counts recording loads, so one the singer has since left (another sound) is thrown away. */
+let concertLoad = 0;
+
+/**
+ * A concert recording (eeron-omat-taskit#344), loaded while the piano or singing plays on, then
+ * put in at the same note: the place, the practice loop and the score's scrolling move to the
+ * recording's timing. A load that fails leaves the old sound playing, and the Ääni choice says so.
+ */
+async function loadConcert(rec: Recording) {
+  const s = song.value;
+  if (!s) return;
+  const load = ++concertLoad;
+  sungLoad++;
+  switching.value = true;
+  concertFailed.value = false;
+  let player: ConcertPlayer | null = null;
+  try {
+    const [{ ConcertPlayer }, timingJson] = await Promise.all([
+      import("../player/concert"),
+      fetch(rec.base + "timing.json").then((r) => {
+        if (!r.ok) throw new Error(`timing: HTTP ${r.status}`);
+        return r.json();
+      }),
+    ]);
+    const recTiming = parseTiming(timingJson);
+    player = await ConcertPlayer.create(rec.base, s.parts.length);
+    if (load !== concertLoad || concert.value !== rec.id || !mixer || gone) { player.destroy(); return; }
+    const resume = mixer.playing;
+    const t = mixer.time();
+    mixer.pause();
+    mixer.destroy();
+    const here = switchTimeline(rec, recTiming, t);
+    playerKind.value = "concert";
+    await takeOver(player, here, resume);
+  } catch (error) {
+    console.warn(`recording not played: ${String(error)}`);
+    // A recording that loaded but was refused play (autoplay) stays in, paused: tapping Soita starts it.
+    if (player && player === mixer) playing.value = false;
+    else player?.destroy();
+    if (load === concertLoad) {
+      concertFailed.value = true;
+      // The choice goes back to what still plays, so the list and the next visit do not name the failed one.
+      keepPlayingChoice(sound.value);
+    }
+  } finally {
+    if (load === concertLoad) switching.value = false;
+  }
+}
+
+/**
+ * Puts the page on another timing: a recording's, or the score's (`rec` null). Returns the second
+ * on the new timing that plays the note second `t` played on the old one, carried by bar, beat
+ * and round (player/timeline.ts). The practice loop is carried the same way, or cleared with a
+ * notice when its ends would cross; the scroll curve is drawn again for the new timing.
+ */
+function switchTimeline(rec: Recording | null, recTiming: Timing | null, t: number): number {
+  const next = rec && recTiming ? recTiming : scoreTiming;
+  if (!timing || !next || (next === timing && playingConcert.value?.id === rec?.id)) return t;
+  const nextPasses = rec ? passesOf(next) : scorePasses;
+  const here = mapTime(timing, passes.value, next, nextPasses, t);
+  let nextLoop: Loop | null = null;
+  // Only a loop that is playing is carried; an idle one stays remembered for its own timing.
+  const cleared = loopOn.value && loop.value !== null && (nextLoop = mapLoop(loop.value, passes.value, nextPasses)) === null;
+  loopCleared.value = cleared;
+  timing = next;
+  passes.value = nextPasses;
+  timelineDuration.value = rec ? rec.duration : null;
+  playingConcert.value = rec;
+  // No loop to carry: the one last used on this timing, if it still fits.
+  if (!nextLoop && !cleared) nextLoop = validLoop(storedLoop(), nextPasses);
+  loop.value = nextLoop;
+  if (nextLoop) rememberLoop(nextLoop);
+  else loopOn.value = false;
+  curve = null;
+  timelineGen++;
+  lastTop = -1;
+  showSongOnLockScreen();
+  return here;
+}
+
+/** A recording's loop memory key: its id and its cut, as a new cut of it may count its verses another way. */
+function loopKey(rec: Recording | null): string | undefined {
+  return rec ? `${rec.id}/${rec.base.split("/").filter(Boolean).pop()}` : undefined;
+}
+
+/** The loop remembered for the timing playing now: the score's, or the recording's own. */
+function storedLoop(): unknown {
+  const memory = songMemory(props.choir, props.slug);
+  const id = loopKey(playingConcert.value);
+  return id ? memory.loops?.[id] : memory.loop;
+}
+
+/** Remembers the loop for the timing playing now (each timing counts its bars its own way). */
+function rememberLoop(next: Loop) {
+  const id = loopKey(playingConcert.value);
+  if (!id) { rememberSong(props.choir, props.slug, { loop: next }); return; }
+  rememberSong(props.choir, props.slug, { loops: { ...(songMemory(props.choir, props.slug).loops ?? {}), [id]: next } });
 }
 
 onBeforeUnmount(() => {
@@ -560,14 +709,15 @@ function where() {
   return { choir: props.choir, song: props.slug, part: song.value?.parts[myPart.value]?.name, sung: hasSung.value };
 }
 /** What is playing now: the piano also when singing was chosen but has not loaded. */
-const playingSound = (): "piano" | "sung" => (playerKind.value === "sung" ? "sung" : "piano");
+const playingSound = (): "piano" | "sung" | "concert" =>
+  (playerKind.value === "concert" ? "concert" : playerKind.value === "sung" ? "sung" : "piano");
 function settingsNow(): Settings {
   return {
     mode: mode.value, others: settingValue(others.value), rate: settingValue(rate.value), staves: staffMode.value,
     zoom: settingValue(zoom.value), sound: playingSound(), loop: loopOn.value ? "on" : "off",
   };
 }
-const listens = new ListenTimer<"piano" | "sung">((id, seconds, played) =>
+const listens = new ListenTimer<"piano" | "sung" | "concert">((id, seconds, played) =>
   track("listen", { ...where(), value: played, seconds, listen: id, settings: { ...settingsNow(), sound: played } }));
 watch(playing, (on) => { if (on) listens.start(playingSound()); else listens.stop(); });
 // Piano and singing are separate listens.
@@ -631,11 +781,11 @@ function onResize() {
 function tick(frameTime: number) {
   frame = requestAnimationFrame(tick);
   if (!mixer || !timing || !score) return;
-  const late = mixer.running ? ((performance.now() - frameTime) / 1000) * rate.value : 0;
+  const late = mixer.running ? ((performance.now() - frameTime) / 1000) * playRate.value : 0;
   checkLoop();
   if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
   scrollUnderHandle(frameTime);
-  const t = drag?.moved ? drag.t : smoothClock.read(mixer.time() - late, mixer.running, rate.value, frameTime);
+  const t = drag?.moved ? drag.t : smoothClock.read(mixer.time() - late, mixer.running, playRate.value, frameTime);
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
@@ -722,8 +872,8 @@ function scrollTo(t: number) {
       wrap.style.transform = "";
       wrap.style.willChange = "auto";
       pieces.nudge(peek);
-      pieces.follow(curve, `${curveVersion}:${shift}:${vertical}`, shift, vertical, box.clientWidth * JUMP_FRACTION,
-        t, mixer.running && !drag?.moved, rate.value);
+      pieces.follow(curve, `${curveVersion}:${timelineGen}:${shift}:${vertical}`, shift, vertical, box.clientWidth * JUMP_FRACTION,
+        t, mixer.running && !drag?.moved, playRate.value);
       return;
     }
   }
@@ -1012,30 +1162,81 @@ function setVolume(part: number, value: number) {
   }
 }
 
-/** Swap the piano for the sung parts or back, keeping the place, the tempo and the mix. */
-async function setSound(next: "piano" | "sung") {
-  if (!song.value || !mixer || next === sound.value && (switching.value || next === shownSound.value)) return;
+/**
+ * Swap the sound: the piano, the sung parts or a concert recording (`rec:<id>`), keeping the
+ * place (the same note, when the timing changes), the tempo and the mix.
+ */
+async function setSound(next: string) {
+  if (!song.value || !mixer) return;
+  const rec = recordings.value.find((r) => recSound(r) === next);
+  if (rec) {
+    if (concert.value === rec.id && (switching.value || shownSound.value === next)) return;
+    concert.value = rec.id;
+    lastConcert.value = rec.id;
+    rememberSong(props.choir, props.slug, { concert: rec.id });
+    track("sound_choice", { ...where(), value: "concert" });
+    noteSetting("sound", () => "concert");
+    await loadConcert(rec);
+    return;
+  }
+  if (next !== "piano" && next !== "sung") return;
+  if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) return;
+  const load = ++concertLoad;
+  const before = sound.value;
+  const fromConcert = playerKind.value === "concert";
+  concertFailed.value = false;
+  switchFailed.value = null;
+  if (concert.value !== null) {
+    concert.value = null;
+    rememberSong(props.choir, props.slug, { concert: undefined });
+  }
   sound.value = next;
   carrySettings({ sound: next });
   if (next === "sung") endSungDot();
   track("sound_choice", { ...where(), value: next });
   noteSetting("sound", () => next);
-  if (next === "sung") { await loadSung(); return; }
-  // Piano: a sung load still under way is dropped, and singing that plays hands back.
+  if (next === "sung") {
+    // From a recording, a failed load leaves the recording on and chosen; from the piano, the
+    // piano plays on and the Laulu choice stays, as before (its own notice says so).
+    if (!(await loadSung()) && fromConcert && load === concertLoad) { keepPlayingChoice(before); switchFailed.value = "singingFailedConcert"; }
+    return;
+  }
+  // Piano: a sung load still under way is dropped, and singing or a recording that plays hands back.
   sungLoad++;
   switching.value = false;
-  if (playerKind.value !== "sung") return;
+  if (playerKind.value !== "sung" && playerKind.value !== "concert") return;
+  // The piano is made first: the sound playing now stays until it is ready (round 2 of the design).
+  let piano: MidiPlayer | FilePlayer;
+  try {
+    piano = await createPiano(song.value);
+  } catch (error) {
+    console.warn(`piano not played: ${String(error)}`);
+    if (load === concertLoad) { keepPlayingChoice(before); switchFailed.value = "pianoFailed"; }
+    return;
+  }
+  if (load !== concertLoad || !mixer || gone) { piano.destroy(); return; }
   handoff = { resume: mixer.playing, t: mixer.time() };
   lockScreen?.showPosition(handoff.t);
   mixer.pause();
   mixer.destroy();
   mixer = null;
   try {
-    const piano = await createPiano(song.value);
-    await takeOver(piano, handoff.t, handoff.resume);
+    const here = switchTimeline(null, null, handoff.t);
+    playerKind.value = pianoKind();
+    await takeOver(piano, here, handoff.resume);
   } finally {
     handoff = null;
   }
+}
+
+/** After a failed switch: the choice goes back to the sound still playing, and so does its memory. */
+function keepPlayingChoice(before: string) {
+  const rec = playerKind.value === "concert" ? playingConcert.value : null;
+  concert.value = rec?.id ?? null;
+  if (rec) lastConcert.value = rec.id;
+  sound.value = before === "sung" ? "sung" : "piano";
+  carrySettings({ sound: sound.value });
+  rememberSong(props.choir, props.slug, { concert: rec?.id });
 }
 
 function stepTempo(delta: number) {
@@ -1068,7 +1269,8 @@ function loopHere(which: "from" | "to") {
 
 function saveLoop(next: Loop) {
   loop.value = next;
-  rememberSong(props.choir, props.slug, { loop: next });
+  loopCleared.value = false;
+  rememberLoop(next);
 }
 
 /** When the music is outside the loop, it moves to the loop's start. */
@@ -1564,27 +1766,44 @@ const pressBubbleStyle = computed(() => {
           <li v-for="f in song.flags" :key="f.id">{{ t.reportedProblem }} {{ flagLine(f) }}</li>
         </ul>
         <div class="section-label">{{ t.listening }}</div>
-        <div class="segmented modes" role="group" :aria-label="t.howYouListen">
-          <button v-for="m in MODES" :key="m.id" type="button" :class="{ on: mode === m.id }"
-            :aria-pressed="mode === m.id" @click="setMode(m.id)">{{ m.label }}</button>
-        </div>
-        <div class="mode-hint">{{ MODES.find((m) => m.id === mode)?.hint }}</div>
-        <template v-if="hasSung">
+        <!-- A recording plays as it was sung: no mix modes and no tempo (eeron-omat-taskit#344). -->
+        <template v-if="playerKind !== 'concert'">
+          <div class="segmented modes" role="group" :aria-label="t.howYouListen">
+            <button v-for="m in MODES" :key="m.id" type="button" :class="{ on: mode === m.id }"
+              :aria-pressed="mode === m.id" @click="setMode(m.id)">{{ m.label }}</button>
+          </div>
+          <div class="mode-hint">{{ MODES.find((m) => m.id === mode)?.hint }}</div>
+        </template>
+        <template v-if="hasSung || recordings.length">
           <div class="setting" :class="{ lit: soundLit }">
             <span class="row-label">{{ t.sound }}</span>
-            <div class="segmented two" role="group" :aria-label="t.sound">
+            <div class="segmented" :class="soundButtons === 2 ? 'two' : 'sounds'" role="group" :aria-label="t.sound"
+              data-testid="sound-choice">
               <button type="button" :class="{ on: shownSound === 'piano' }" :aria-pressed="shownSound === 'piano'"
                 @click="setSound('piano')">{{ t.piano }}</button>
-              <button type="button" :class="{ on: shownSound === 'sung' }" :aria-pressed="shownSound === 'sung'"
+              <button v-if="hasSung" type="button" :class="{ on: shownSound === 'sung' }" :aria-pressed="shownSound === 'sung'"
                 @click="setSound('sung')">{{ t.sung }}<span v-if="soundLit" class="sung-dot"
                   data-testid="sung-dot-choice"></span></button>
+              <button v-if="concertChoice" type="button" :class="{ on: shownSound.startsWith('rec:') }"
+                :aria-pressed="shownSound.startsWith('rec:')" data-testid="concert-choice"
+                @click="setSound(recSound(concertChoice))">{{ t.concertChoice }}</button>
             </div>
           </div>
+          <div v-if="concert && recordings.length > 1" class="setting">
+            <span class="row-label">{{ t.concertPick }}</span>
+            <select class="concert-pick" :value="`rec:${concert}`" :aria-label="t.concertPick" data-testid="concert-pick"
+              @change="setSound(($event.target as HTMLSelectElement).value)">
+              <option v-for="r in recordings" :key="r.id" :value="recSound(r)">{{ r.name }}</option>
+            </select>
+          </div>
           <div v-if="soundLit" class="mode-hint sung-tip">{{ t.sungTip }}</div>
-          <div v-if="switching" class="mode-hint">{{ t.loadingSinging }}</div>
-          <div v-else-if="sound === 'sung' && playerKind !== 'sung'" class="mode-hint">{{ t.singingFailed }}</div>
+          <div v-if="switching" class="mode-hint">{{ concert ? t.loadingConcert : t.loadingSinging }}</div>
+          <div v-else-if="concertFailed" class="mode-hint">{{ t.concertFailed }}</div>
+          <div v-else-if="switchFailed" class="mode-hint" data-testid="switch-failed">{{ t[switchFailed] }}</div>
+          <div v-else-if="!concert && sound === 'sung' && playerKind !== 'sung'" class="mode-hint">{{ t.singingFailed }}</div>
         </template>
-        <div class="setting">
+        <div v-if="playerKind === 'concert'" class="mode-hint">{{ t.concertHint }}</div>
+        <div v-if="playerKind !== 'concert'" class="setting">
           <span class="row-label">{{ t.tempo }}</span>
           <div class="stepper" role="group" :aria-label="t.tempo">
             <button type="button" :aria-label="t.slower" :disabled="rate <= 0.5" @click="stepTempo(-0.05)">−</button>
@@ -1615,6 +1834,7 @@ const pressBubbleStyle = computed(() => {
           </div>
           <div class="mode-hint">{{ t.loopHint }}</div>
         </template>
+        <div v-if="loopCleared" class="mode-hint" data-testid="loop-cleared">{{ t.loopCleared }}</div>
         <div class="divider"></div>
         <div class="section-label">{{ t.score }}</div>
         <div class="setting">
@@ -1639,7 +1859,7 @@ const pressBubbleStyle = computed(() => {
              also the singing's balance by pitch and each sung part's volume; last, the score download. -->
         <details class="advanced">
           <summary>{{ t.advanced }}</summary>
-          <div v-if="mode !== 'solo'" class="others-row">
+          <div v-if="mode !== 'solo' && playerKind !== 'concert'" class="others-row">
             <span class="row-label">{{ t.otherParts }}</span>
             <input type="range" min="0" max="1" step="0.01" :value="others" :aria-label="t.otherPartsVolume"
               @input="onOthersSlider(Number(($event.target as HTMLInputElement).value))" />
@@ -1705,7 +1925,9 @@ const pressBubbleStyle = computed(() => {
                 :aria-label="`${t.loop}: ${t.bar} ${loopBars}`" @click="sheetOpen = true"><Icon name="loop" :size="13" />{{ loopBars }}</button>
               <template v-else><span data-testid="time">{{ clock(now) }}</span> / {{ clock(duration) }}</template></span>
             <!-- The voice's terms: credit it wherever its singing plays (AGENTS.md). -->
-            <span v-if="switching && sound === 'sung'" class="info-credits sung-loading">{{ t.loadingSinging }}</span>
+            <span v-if="switching && concert" class="info-credits sung-loading">{{ t.loadingConcert }}</span>
+            <span v-else-if="switching && sound === 'sung'" class="info-credits sung-loading">{{ t.loadingSinging }}</span>
+            <span v-else-if="playerKind === 'concert' && playingConcert" class="info-credits concert-name" data-testid="concert-name">{{ playingConcert.name }}</span>
             <span v-else-if="playerKind === 'sung'" class="info-credits sung-credit">{{ sungCredit(song.parts) }}</span>
           </div>
           <button type="button" class="own" :aria-label="t.changePart" @click="askPart = true">

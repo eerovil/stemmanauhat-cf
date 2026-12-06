@@ -59,7 +59,7 @@ export function positionAt(timing: Timing, seconds: number): Position {
 }
 
 /** Whether point i starts a new play-through of its bar. */
-function startsPass(points: Point[], i: number): boolean {
+export function startsPass(points: Point[], i: number): boolean {
   const previous = points[i - 1];
   const p = points[i]!;
   // A bar repeated straight after itself shows as its beat going back to the start.

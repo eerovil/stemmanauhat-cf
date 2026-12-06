@@ -156,6 +156,18 @@ export interface Song extends SongSummary {
   version?: string;
   /** Saved bar widths for the one-line view, by which parts are drawn ("1101"): #137. */
   layouts?: Record<string, number[]>;
+  /** Concert recordings lined up with this version (eeron-omat-taskit#344); a private choir's only. */
+  recordings?: Recording[];
+}
+
+/** A concert recording of the song: another sound, with its own timing (eeron-omat-taskit#344). */
+export interface Recording {
+  id: string;
+  name: string;
+  recordedOn: string | null;
+  duration: number;
+  /** Its files: audio.mp3 and timing.json (recording seconds). */
+  base: string;
 }
 
 /** A refusal the page should show rather than an error: 401, 403 or 404. */
@@ -256,6 +268,10 @@ export interface SongMemory {
   volumes?: Record<string, number>;
   /** Säädöt › Kertaus: the section last looped, as play-throughs of bars (player/loop.ts, eerovil/stemmanauhat-cf#147). */
   loop?: { from: number; to: number };
+  /** The concert recording chosen for this song, by id (eeron-omat-taskit#344). */
+  concert?: string;
+  /** The loop last used on each recording, by id: a recording counts its verses as bars of its own. */
+  loops?: Record<string, { from: number; to: number }>;
 }
 
 export function songMemory(choir: string, slug: string): SongMemory {

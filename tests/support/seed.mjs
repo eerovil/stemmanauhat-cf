@@ -35,6 +35,14 @@ const SHARED_PARTS = JSON.stringify([
   { name: "Basso", staff: 0, voices: [2] },
 ]);
 const OLD_ROWS = ["kokeilu", "iltalaulu"];
+export const RECORDING_CONTENT = "c0ffee12";
+const RECORDING_FILES = ["audio.mp3", "timing.json"];
+const RECORDINGS = [
+  ["jm", "kokeilu", "kevatkonsertti-2026", "Kevätkonsertti 2026", VERSION, "2026-05-16"],
+  ["jm", "kokeilu", "syyskonsertti-2025", "Syyskonsertti 2025", VERSION, "2025-11-22"],
+  ["jm", "kokeilu", "vanha-konsertti", "Vanha konsertti", "20250101T000000Z", "2024-05-18"],
+  ["public", "esittely", "kevatkonsertti-2026", "Kevätkonsertti 2026", VERSION, "2026-05-16"],
+];
 const SUNG_ROWS = ["laulettu"];
 const WITH_MP3S = ["laulettu", "iltalaulu"];
 
@@ -85,6 +93,10 @@ const sql = [
     `INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at, composer, lyricist, arranger) VALUES ('${choir}', '${slug}', '${title}', 'songs/${choir}/${slug}/${versionFor(choir)}/', '${slug === "jaettu" ? SHARED_PARTS : SUNG_ROWS.includes(slug) ? SUNG_PARTS : OLD_ROWS.includes(slug) ? OLD_PARTS : PARTS}', ${duration.toFixed(1)}, '2026-10-09T12:00:00Z', ${credits.map(value).join(", ")});`),
   ...shares.map(([choir, slug, title, source]) =>
     `INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at) VALUES ('${choir}', '${slug}', '${title}', 'songs/${source}/${slug}/${versionFor(source)}/', '${OLD_PARTS}', 8.0, '2026-10-09T12:00:00Z');`),
+  // Concert recordings (eeron-omat-taskit#344): jm's Kokeilulaulu has one, lined up with the version
+  // live now; an older line-up of it is not listed; the open list's copy is never served.
+  ...RECORDINGS.map(([choir, slug, id, name, songVersion, day]) =>
+    `INSERT INTO recordings (choir, slug, id, name, recorded_on, song_prefix, prefix, content, duration, published_at) VALUES ('${choir}', '${slug}', '${id}', '${name}', '${day}', 'songs/${choir}/${slug}/${songVersion}/', 'recordings/${choir}/${slug}/${id}/${RECORDING_CONTENT}/', '${RECORDING_CONTENT}', 22.0, '2026-10-09T12:00:00Z');`),
 ].join("\n");
 writeFileSync("tests/fixtures/seed.generated.sql", sql + "\n");
 wrangler("d1", "execute", "stemmanauhat", "--local", "--file", "tests/fixtures/seed.generated.sql");
@@ -93,6 +105,12 @@ for (const [choir, slug, , fixture] of songs) {
   for (const file of WITH_MP3S.includes(slug) ? [...FILES, ...PART_FILES] : FILES) {
     wrangler("r2", "object", "put", `stemmanauhat/songs/${choir}/${slug}/${versionFor(choir)}/${file}`,
       "--local", "--file", `${fixture}/${file}`);
+  }
+}
+for (const [choir, slug, id] of RECORDINGS) {
+  for (const file of RECORDING_FILES) {
+    wrangler("r2", "object", "put", `stemmanauhat/recordings/${choir}/${slug}/${id}/${RECORDING_CONTENT}/${file}`,
+      "--local", "--file", `tests/fixtures/concert/${file}`);
   }
 }
 writeFileSync(".wrangler/test-piano.sf2", Buffer.from(BasicSoundBank.getSampleSoundBankFile()));

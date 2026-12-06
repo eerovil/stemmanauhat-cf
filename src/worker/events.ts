@@ -64,7 +64,8 @@ export function parseEvent(text: string): UsageEvent | null {
     setting: null, value: null, settings: null, seconds: null, listen: null,
   };
   if (name === "sound_choice" || name === "listen") {
-    if (b.value !== "piano" && b.value !== "sung") return null;
+    // "concert": a concert recording (eeron-omat-taskit#344).
+    if (b.value !== "piano" && b.value !== "sung" && b.value !== "concert") return null;
     event.value = b.value;
   }
   if ((name === "install_shown" || name === "install_dismiss") && (b.value === "prompt" || b.value === "ios")) {

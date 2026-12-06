@@ -67,7 +67,7 @@ interface Listen {
   song: string | null;
   title: string | null;
   part: string | null;
-  value: "piano" | "sung";
+  value: "piano" | "sung" | "concert";
   seconds: number;
 }
 
@@ -157,9 +157,14 @@ function settingText(setting: SettingName, value: string): string {
     case "others": return `${Math.round(gainOf(n) * 100)} %`;
     case "rate": case "zoom": return `${Math.round(n * 100)} %`;
     case "staves": return value === "own" ? w.ownStaff : w.allStaves;
-    case "sound": return value === "sung" ? w.sung : w.piano;
+    case "sound": return soundText(value);
     case "loop": return value === "on" ? w.loopOn : w.loopOff;
   }
+}
+/** A sound as Ääni names it: a concert recording (eeron-omat-taskit#344) is neither piano nor singing. */
+function soundText(value: string): string {
+  const w = t.value;
+  return value === "sung" ? w.sung : value === "concert" ? w.concertSound : w.piano;
 }
 function settingLine(s: SettingUse): string {
   const w = t.value;
@@ -174,7 +179,7 @@ const when = (at: string) => new Date(at).toLocaleString(sortLocale(), { day: "n
 function listenLine(l: Listen): string {
   const w = t.value;
   return [
-    l.email ?? w.noAccount, l.title ?? l.song ?? "", l.part ?? "", l.value === "sung" ? w.sung : w.piano,
+    l.email ?? w.noAccount, l.title ?? l.song ?? "", l.part ?? "", soundText(l.value),
     w.listenLength(Math.floor(l.seconds / 60), l.seconds % 60), when(l.at),
   ].filter(Boolean).join(" · ") + (l.admin ? ` ${w.adminMark}` : "");
 }
