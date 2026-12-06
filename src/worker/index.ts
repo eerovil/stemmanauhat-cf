@@ -7,6 +7,7 @@ import { AUTHORIZE_URL, TOKEN_URL, authorizeUrl, exchangeCode, normalizeEmail, r
 import { layoutMap, parseLayout } from "./layouts";
 import { joinUrl, linkKeep, linkKey, readLinkKeep } from "./links";
 import { publicOrigin } from "./origin";
+import { listedRecordings, servable, type RecordingRow } from "./recordings";
 import { isPdf, parseFlag, parseRequest, PDF_MAX_BYTES, pdfTitle, requestPdfKey } from "./requests";
 import { requestLang, serverMessage, type ServerLang } from "./messages";
 import { newPassphraseRecord, passphraseMatches } from "./passphrase";
@@ -93,6 +94,10 @@ async function route(ctx: Ctx): Promise<Response> {
     return file(ctx, decodeURIComponent(m[1]!), decodeURIComponent(m[2]!), decodeURIComponent(m[3]!),
       decodeURIComponent(m[4]!));
   }
+  if ((m = /^\/recordings\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path)) && method === "GET") {
+    const [choir, slug, id, content, name] = m.slice(1, 6).map((part) => decodeURIComponent(part!));
+    return recordingFile(ctx, choir!, slug!, id!, content!, name!);
+  }
   if ((m = /^\/sound\/([a-z0-9-]+\.sf3)$/.exec(path)) && method === "GET") {
     // The piano the player plays every song with: MuseScore's own, MIT licensed,
     // not a song file, so it needs no sign-in. See scripts/make-piano-soundfont.mjs.
@@ -111,7 +116,8 @@ async function route(ctx: Ctx): Promise<Response> {
   if (path === "/api/admin/requests" && method === "POST") return adminRequests(ctx);
   if (path === "/api/admin/move" && method === "POST") return adminMove(ctx);
   if ((m = /^\/api\/admin\/requests\/(\d+)\/pdf$/.exec(path)) && method === "GET") return requestPdf(ctx, Number(m[1]));
-  if (path.startsWith("/api/") || path.startsWith("/auth/") || path.startsWith("/files/") || path.startsWith("/sound/")) {
+  if (path.startsWith("/api/") || path.startsWith("/auth/") || path.startsWith("/files/") || path.startsWith("/sound/")
+    || path.startsWith("/recordings/")) {
     return json({ error: "not found" }, 404);
   }
   return ctx.env.ASSETS.fetch(request);
@@ -454,13 +460,56 @@ async function song(ctx: Ctx, choir: string, slug: string): Promise<Response> {
   // Saved bar widths for the one-line view (#137). A song still loads without them.
   const layouts = await ctx.env.DB.prepare("SELECT visible, factors FROM song_layouts WHERE prefix = ?").bind(prefix)
     .all<{ visible: string; factors: string }>().then((r) => layoutMap(r.results), () => ({}));
+  // Concert recordings (eeron-omat-taskit#344), for a private choir's own singers only. A song
+  // still loads without them.
+  const recordings = await choirRecordings(ctx, choir, slug, prefix).catch(() => []);
   return json({
     ...song, parts: JSON.parse(row.parts), choir, base,
     flags: flags.results.map((f) => ({ ...f, problems: problemList(f.problems) })),
     voices,
     version: versionOf(prefix),
     layouts,
+    recordings,
   });
+}
+
+/** Whether a choir is the open list (or unknown): no recordings there. */
+async function isPublicChoir(ctx: Ctx, choir: string): Promise<boolean> {
+  const row = await ctx.env.DB.prepare("SELECT public FROM choirs WHERE id = ?").bind(choir).first<{ public: number }>();
+  return !row || row.public === 1;
+}
+
+async function choirRecordings(ctx: Ctx, choir: string, slug: string, songPrefix: string) {
+  if (await isPublicChoir(ctx, choir)) return [];
+  const rows = await ctx.env.DB.prepare(
+    `SELECT id, name, recorded_on, song_prefix, prefix, content, duration FROM recordings
+      WHERE choir = ? AND slug = ?`,
+  ).bind(choir, slug).all<RecordingRow>();
+  return listedRecordings(rows.results, choir, slug, songPrefix);
+}
+
+/**
+ * A recording's file (eeron-omat-taskit#344): never for a public choir, then the same access as
+ * the song, and only while the row has this content and was lined up with the song version
+ * live now. Its own cache entry per content, like /files per version.
+ */
+async function recordingFile(ctx: Ctx, choir: string, slug: string, id: string, content: string,
+  name: string): Promise<Response> {
+  if (await isPublicChoir(ctx, choir)) return new Response("Not found", { status: 404 });
+  const access = await accessTo(ctx, choir);
+  if (access !== "ok") return new Response(access, { status: statusOf(access) });
+  const [row, songRow] = await Promise.all([
+    ctx.env.DB.prepare("SELECT song_prefix, prefix, content FROM recordings WHERE choir = ? AND slug = ? AND id = ?")
+      .bind(choir, slug, id).first<{ song_prefix: string; prefix: string; content: string }>(),
+    ctx.env.DB.prepare("SELECT prefix FROM songs WHERE choir = ? AND slug = ?")
+      .bind(choir, slug).first<{ prefix: string }>(),
+  ]);
+  if (!row || !servable(row, songRow?.prefix ?? null, content, name)) return new Response("Not found", { status: 404 });
+  try {
+    return await serveObject(ctx.env.SONGS, row.prefix + name, ctx.request);
+  } catch {
+    return new Response("Range not satisfiable", { status: 416 });
+  }
 }
 
 /**

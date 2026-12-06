@@ -51,7 +51,7 @@ export function versionFor(date) {
   return date.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
 }
 
-const quote = (text) => `'${String(text).replace(/'/g, "''")}'`;
+export const quote = (text) => `'${String(text).replace(/'/g, "''")}'`;
 
 /** Who wrote the song, from the score's metaTags; each may be missing. */
 export const CREDITS = ["composer", "lyricist", "arranger"];
@@ -317,7 +317,7 @@ export function cloudflareStore(env, fetchFn = fetch, wait = (ms) => new Promise
 }
 
 /** The local site's R2 and D1 in .wrangler/state, the ones `wrangler dev` and `--local` use. */
-async function localStore() {
+export async function localStore() {
   const { getPlatformProxy } = await import("wrangler");
   const proxy = await getPlatformProxy();
   return {

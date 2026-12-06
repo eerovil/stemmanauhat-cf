@@ -1,0 +1,89 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+// @ts-expect-error a plain .mjs script without types
+import { contentOf, publishRecording, recordingPlan, rowMismatch } from "../../scripts/recordings/publish-recording.mjs";
+
+const SONG = "songs/jm/kokeilu/20261009T120000Z/";
+const TIMING = { version: 1, measures: 4, duration: 22, points: [[1, 1, 0], [3.5, 2, 0]] };
+
+/** D1 in memory with the migrations, and R2 as a map; `lose` drops one upload, as a failed put would. */
+function fakeStore(lose?: string) {
+  const db = new DatabaseSync(":memory:");
+  for (const f of readdirSync("migrations").sort()) db.exec(readFileSync(join("migrations", f), "utf8"));
+  db.exec(`INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at) VALUES ('jm', 'kokeilu', 'Kokeilu', '${SONG}', '[]', 8, '2026-10-09T12:00:00Z')`);
+  const objects = new Map<string, Buffer>();
+  return {
+    db, objects,
+    put: async (key: string, data: Buffer) => { if (!key.endsWith(lose ?? "\0")) objects.set(key, data); },
+    sql: async (sql: string) => { db.exec(sql); },
+    query: async (sql: string) => db.prepare(sql).all(),
+    list: async (prefix: string) => [...objects].filter(([k]) => k.startsWith(prefix)).map(([key, b]) => ({ key, size: b.length })),
+    delete: async (key: string) => { objects.delete(key); },
+    close: async () => {},
+  };
+}
+
+const dirs: string[] = [];
+function cut(audio = "mp3 bytes") {
+  const dir = mkdtempSync(join(tmpdir(), "rec-"));
+  dirs.push(dir);
+  writeFileSync(join(dir, "audio.mp3"), audio);
+  writeFileSync(join(dir, "timing.json"), JSON.stringify(TIMING));
+  return dir;
+}
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+const base = { choir: "jm", slug: "kokeilu", id: "kevatkonsertti-2026", name: "Kevätkonsertti 2026", recordedOn: "2026-05-16", log: () => {} };
+
+describe("recordingPlan", () => {
+  const plan = (over: object) => recordingPlan({ ...base, songPrefix: SONG, timing: TIMING, buffers: [Buffer.from("a")], now: new Date(0), ...over });
+  it("names the folder by the content and ties the row to the live version", () => {
+    const p = plan({});
+    expect(p.prefix).toBe(`recordings/jm/kokeilu/kevatkonsertti-2026/${p.content}/`);
+    expect(p.row).toMatchObject({ song_prefix: SONG, duration: 22, recorded_on: "2026-05-16" });
+  });
+  it("refuses the open list, a song not on the site, a bad date and a timing without points", () => {
+    expect(() => plan({ choir: "public" })).toThrow(/open list/);
+    expect(() => plan({ songPrefix: undefined })).toThrow(/not on the site/);
+    expect(() => plan({ recordedOn: "16.5.2026" })).toThrow(/YYYY-MM-DD/);
+    expect(() => plan({ timing: { ...TIMING, points: [] } })).toThrow(/points/);
+  });
+  it("gives a changed file a new folder", () => {
+    expect(contentOf([Buffer.from("a"), Buffer.from("b")])).not.toBe(contentOf([Buffer.from("a"), Buffer.from("c")]));
+  });
+});
+
+describe("publishRecording", () => {
+  it("uploads, writes the row and reads both back", async () => {
+    const store = fakeStore();
+    const p = await publishRecording(store, { ...base, dir: cut() });
+    expect([...store.objects.keys()].sort()).toEqual(["audio.mp3", "timing.json"].map((f) => p.prefix + f));
+    expect(store.db.prepare("SELECT prefix, content, song_prefix FROM recordings").get()).toEqual({ prefix: p.prefix, content: p.content, song_prefix: SONG });
+  });
+  it("writes no row when a file did not land", async () => {
+    const store = fakeStore("timing.json");
+    await expect(publishRecording(store, { ...base, dir: cut() })).rejects.toThrow(/timing.json.*no row/);
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM recordings").get()).toEqual({ n: 0 });
+  });
+  it("replaces the row on a new cut and prunes the old folder only when asked", async () => {
+    const store = fakeStore();
+    const first = await publishRecording(store, { ...base, dir: cut("first") });
+    const second = await publishRecording(store, { ...base, dir: cut("second") });
+    expect(store.db.prepare("SELECT COUNT(*) AS n, MAX(prefix) AS p FROM recordings").get()).toEqual({ n: 1, p: second.prefix });
+    expect((await store.list(first.prefix)).length).toBe(2);
+    await publishRecording(store, { ...base, dir: cut("second"), prune: true });
+    expect((await store.list(first.prefix)).length).toBe(0);
+    expect((await store.list(second.prefix)).length).toBe(2);
+  });
+});
+
+describe("rowMismatch", () => {
+  it("names what differs", () => {
+    expect(rowMismatch({ a: "x", d: 1 }, { a: "x", d: 1.0000001 })).toEqual([]);
+    expect(rowMismatch({ a: "x" }, { a: "y" })).toEqual(["a: wrote x, read y"]);
+    expect(rowMismatch({ a: "x" }, undefined)).toEqual(["no row"]);
+  });
+});

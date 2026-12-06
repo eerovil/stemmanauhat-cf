@@ -218,6 +218,9 @@ footer { margin-top: 1.5rem; }
 .segmented.two { grid-template-columns: 1fr 1fr; width: 180px; height: 40px; }
 .segmented.three { grid-template-columns: repeat(3, 1fr); width: 220px; height: 40px; }
 .segmented.three button { font-size: 14px; border-radius: 999px; }
+/* Piano, Laulu and each concert recording by its name (eeron-omat-taskit#344). */
+.segmented.sounds { grid-auto-flow: column; grid-auto-columns: auto; min-width: 180px; max-width: 100%; }
+.segmented.sounds button { height: 34px; font-size: 13.5px; white-space: nowrap; padding: 0 10px; border-radius: 999px; }
 .segmented.two button { font-size: 14px; border-radius: 999px; }
 /* The EN | FI switch: small, beside the page's other links. */
 .segmented.language { width: 96px; height: 32px; }

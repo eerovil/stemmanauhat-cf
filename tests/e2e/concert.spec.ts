@@ -1,0 +1,115 @@
+import { expect, test, type Page } from "@playwright/test";
+import { choosePartIfAsked, fetchIn, gains, PASSPHRASE, shownScore } from "./helpers";
+
+// Concert recordings as another sound (eerovil/eeron-omat-taskit#344). The seed gives jm's
+// Kokeilulaulu one recording lined up with the version live now (a 1 s lead-in, the four bars
+// sung twice at 2.5 s a bar), one lined up with an older version, and the open list's copy one.
+const REC = "/recordings/jm/kokeilu/kevatkonsertti-2026/c0ffee12";
+const MEMORY = "stemmanauhat:song:jm/kokeilu";
+
+async function openKokeilu(page: Page) {
+  await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
+  await page.goto("/c/jm/kokeilu");
+  await choosePartIfAsked(page, "Tenori");
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file|concert/);
+  const hint = page.getByRole("button", { name: "Selvä" });
+  if (await hint.count()) await hint.click();
+}
+
+/** Moves the music to `seconds` with the position slider. */
+async function seekTo(page: Page, seconds: number) {
+  await page.getByRole("slider", { name: "Kohta" }).fill(String(seconds));
+}
+
+test("recording files: only the private choir's own, for the version live now, and only its two files", async ({ page }) => {
+  await page.goto("/signin");
+  expect((await fetchIn(page, `${REC}/timing.json`)).status).toBe(401);
+  // The open list never has recordings, signed in or not.
+  expect((await fetchIn(page, "/recordings/public/esittely/kevatkonsertti-2026/c0ffee12/timing.json")).status).toBe(404);
+
+  await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
+  expect((await fetchIn(page, `${REC}/timing.json`)).status).toBe(200);
+  const audio = await fetchIn(page, `${REC}/audio.mp3`, { Range: "bytes=0-9" });
+  expect(audio.status).toBe(206);
+  expect(audio.type).toBe("audio/mpeg");
+  // Another content hash, another file name, a line-up of an older version: none served.
+  expect((await fetchIn(page, "/recordings/jm/kokeilu/kevatkonsertti-2026/deadbeef/timing.json")).status).toBe(404);
+  expect((await fetchIn(page, `${REC}/score.musicxml`)).status).toBe(404);
+  expect((await fetchIn(page, "/recordings/jm/kokeilu/vanha-konsertti/c0ffee12/timing.json")).status).toBe(404);
+  // Another choir's link does not open jm's.
+  expect((await fetchIn(page, "/recordings/naiskuoro/kokeilu/kevatkonsertti-2026/c0ffee12/timing.json")).status).toBe(403);
+
+  const song = await page.evaluate(async () => (await (await fetch("/api/songs/jm/kokeilu")).json()) as { recordings: unknown });
+  expect(song.recordings).toEqual([{
+    id: "kevatkonsertti-2026", name: "Kevätkonsertti 2026", recordedOn: "2026-05-16", duration: 22,
+    base: `${"/recordings/jm/kokeilu/kevatkonsertti-2026/c0ffee12"}/`,
+  }]);
+  const open = await page.evaluate(async () => (await (await fetch("/api/songs/public/esittely")).json()) as { recordings: unknown });
+  expect(open.recordings).toEqual([]);
+});
+
+test("Ääni's recording plays at the same note, hides tempo and mix, and Piano goes back there", async ({ page }) => {
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  const sound = page.getByRole("group", { name: "Ääni" });
+  await expect(sound.getByRole("button", { name: "Piano" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("group", { name: "Tempo" })).toBeVisible();
+  // Piano 5 s is bar 3, beat 2; the recording plays it at 1 + 2 × 2.5 + 2 × 0.625 = 7.25 s.
+  await seekTo(page, 5);
+  await expect(page.getByTestId("time")).toHaveText("0:05");
+  await sound.getByRole("button", { name: "Kevätkonsertti 2026" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await expect(sound.getByRole("button", { name: "Kevätkonsertti 2026" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("time")).toHaveText("0:07");
+  await expect(page.locator(".dock")).toContainText("/ 0:22");
+  await expect(page.getByRole("group", { name: "Tempo" })).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Miten kuuntelet" })).toHaveCount(0);
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "2");
+  // The second verse's bar 1 is the piano's bar 1: 12 s is beat 1.6 there, 0.8 s on the piano.
+  await seekTo(page, 12);
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "0");
+  await sound.getByRole("button", { name: "Piano" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "0");
+  await expect(page.getByTestId("time")).toHaveText("0:00");
+  await expect(page.getByRole("group", { name: "Tempo" })).toBeVisible();
+});
+
+test("the recording plays by itself, whatever the part", async ({ page }) => {
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Kevätkonsertti 2026" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await expect(page.getByText("Konserttitallenne soi omassa tempossaan.")).toBeVisible();
+  await expect(page.getByTestId("concert-piano")).toHaveCount(0);
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await expect(shownScore(page)).toBeVisible();
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByTestId("time")).not.toHaveText("0:00", { timeout: 10_000 });
+  await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1");
+});
+
+test("a remembered recording opens again, and a loop that cannot fit the piano is cleared with a notice", async ({ page }) => {
+  // The loop last used on the recording: verse 1's bar 4 to verse 2's bar 1. On the piano, which
+  // plays the verse once, it would end before it starts.
+  await page.addInitScript(([key]) => {
+    if (!localStorage.getItem(key!)) {
+      localStorage.setItem(key!, JSON.stringify({
+        part: "Tenori", concert: "kevatkonsertti-2026", loops: { "kevatkonsertti-2026": { from: 3, to: 4 } },
+      }));
+    }
+  }, [MEMORY]);
+  await openKokeilu(page);
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await expect(page.getByTestId("loop-from")).toHaveText("Tahti 4 (1.)");
+  await expect(page.getByTestId("loop-to")).toHaveText("Tahti 1 (2.)");
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  await expect(page.getByTestId("loop-cleared")).toBeVisible();
+  await expect(page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Pois" }))
+    .toHaveAttribute("aria-pressed", "true");
+  // The piano is now the remembered sound.
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBeUndefined();
+});
