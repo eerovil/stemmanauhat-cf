@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { choosePartIfAsked, fetchIn, gains, PASSPHRASE, shownScore } from "./helpers";
+import { choosePartIfAsked, fetchIn, gains, PASSPHRASE, shownScore, signInAs } from "./helpers";
 
 // Concert recordings as another sound (eerovil/eeron-omat-taskit#344). The seed gives jm's
 // Kokeilulaulu one recording lined up with the version live now (a 1 s lead-in, the four bars
@@ -52,7 +52,15 @@ test("recording files: only the private choir's own, for the version live now, a
   expect(open.recordings).toEqual([]);
 });
 
-test("the song list marks the songs with a concert recording for the version live now, and only those", async ({ page }) => {
+/** A JSON POST from inside the page, with its cookies. */
+async function postIn(page: Page, url: string, body: unknown) {
+  return page.evaluate(async ([u, b]) => {
+    const r = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+    return { status: r.status, body: (await r.json()) as { id?: number } };
+  }, [url, body] as const);
+}
+
+test("the song list marks the songs with a concert recording for the version live now, and only those", async ({ page, browser }) => {
   const row = (title: string) => page.locator(".songs li", { has: page.getByRole("link", { name: title }) });
   await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
   await expect(row("Kokeilulaulu").getByRole("img", { name: "Konserttitallenne" })).toBeVisible();
@@ -62,11 +70,42 @@ test("the song list marks the songs with a concert recording for the version liv
   await expect(page.locator(".concert-mark")).toHaveCount(1);
   // The sung-version mark is gone (Eero, 2026-12-06).
   await expect(page.getByRole("img", { name: "Laulettu versio" })).toHaveCount(0);
+
+  // In a setlist, and in a search that finds songs outside the picked one, the mark stays.
+  const admin = await (await browser.newContext()).newPage();
+  await signInAs(admin, "/c/jm", "yllapito@example.com");
+  const ids: number[] = [];
+  for (const [name, songs] of [["Merkit A", ["iltalaulu", "kokeilu"]], ["Merkit B", ["iltalaulu"]]] as const) {
+    const made = await postIn(admin, "/api/admin/setlists", { choir: "jm", name, songs });
+    expect(made.status).toBe(200);
+    ids.push(made.body.id!);
+  }
+  try {
+    await page.reload();
+    await page.getByLabel("Setlista").selectOption({ label: "Merkit A" });
+    await expect(page.locator(".songs .place")).toHaveText(["1.", "2."]);
+    await expect(row("Kokeilulaulu").getByRole("img", { name: "Konserttitallenne" })).toBeVisible();
+    await expect(page.locator(".concert-mark")).toHaveCount(1);
+    await page.getByLabel("Setlista").selectOption({ label: "Merkit B" });
+    await page.getByLabel("Hae kappaletta").fill("koke");
+    const other = page.locator(".songs.others li", { has: page.getByRole("link", { name: "Kokeilulaulu" }) });
+    await expect(other.getByRole("img", { name: "Konserttitallenne" })).toBeVisible();
+  } finally {
+    // The setlists test starts from a choir with none.
+    for (const id of ids) await postIn(admin, "/api/admin/setlists", { choir: "jm", id, delete: true });
+  }
+
   // The open list never marks one, though its copy has a row.
   await page.goto("/c/public");
   await expect(page.getByRole("link", { name: "Esittelylaulu" })).toBeVisible();
   await expect(page.locator(".concert-mark")).toHaveCount(0);
   await expect(page.getByRole("img", { name: "Laulettu versio" })).toHaveCount(0);
+  // Nor does the home page's open list, signed out: it had the sung mark on Laulettu laulu.
+  const home = await (await browser.newContext()).newPage();
+  await home.goto("/");
+  await expect(home.getByRole("link", { name: "Laulettu laulu" })).toBeVisible();
+  await expect(home.locator(".concert-mark")).toHaveCount(0);
+  await expect(home.getByRole("img", { name: "Laulettu versio" })).toHaveCount(0);
 });
 
 test("Ääni's recording plays at the same note, hides tempo and mix, and Piano goes back there", async ({ page }) => {
