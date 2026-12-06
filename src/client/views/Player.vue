@@ -1177,7 +1177,12 @@ async function setSound(next: string) {
   if (!song.value || !mixer) return;
   const rec = recordings.value.find((r) => recSound(r) === next);
   if (rec) {
-    if (concert.value === rec.id && (switching.value || shownSound.value === next)) return;
+    if (concert.value === rec.id && (switching.value || shownSound.value === next)) {
+      // Already playing (opened from this song's own memory or as its newest): the tap still
+      // makes it the concert the next songs open on.
+      carrySettings({ concert: rec.id });
+      return;
+    }
     concert.value = rec.id;
     lastConcert.value = rec.id;
     rememberSong(props.choir, props.slug, { concert: rec.id });
