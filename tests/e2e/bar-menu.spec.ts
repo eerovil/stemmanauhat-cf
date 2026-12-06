@@ -1,16 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { choosePartIfAsked, hold, signInAs } from "./helpers";
 
-/**
- * The middle of the part of a box that is on the screen: a loop of several bars on the one-line
- * score can be wider than the screen, and its own middle off it (#172).
- */
+/** The middle of a box on the screen. */
 async function centre(locator: Locator) {
   const b = (await locator.boundingBox())!;
-  const width = locator.page().viewportSize()!.width;
-  const left = Math.max(0, b.x);
-  const right = Math.min(width, b.x + b.width);
-  return { x: (left + right) / 2, y: b.y + b.height / 2 };
+  return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
 }
 
 /**
