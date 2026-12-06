@@ -70,6 +70,25 @@ test("the clef, key and time signature in force stay at the left edge as the lin
   await expect(pinned).toBeHidden();
   const startLeft = await leftOf(clef);
 
+  // Just after the start the line has slid a little, but its own signs still reach further
+  // right than the pinned ones would: nothing is pinned beside them until they slide under.
+  const ownTime = score.locator("svg:not(.highlights) g.vf-timesignature").first();
+  let hiddenScrolled = 0;
+  let shown = 0;
+  for (let i = 0; i <= 40; i++) {
+    await progress.fill(String(i / 10));
+    const own = await ownTime.evaluate((el) => el.getBoundingClientRect().right);
+    if (await pinned.isVisible()) {
+      shown++;
+      const right = await pinned.locator("svg:not([hidden])").evaluate((el) => el.getBoundingClientRect().right);
+      expect(own, `at ${i / 10} s the line's own signs end under the pinned ones`).toBeLessThanOrEqual(right + 2);
+    } else if ((await leftOf(clef)) < startLeft - 2) {
+      hiddenScrolled++;
+    }
+  }
+  expect(hiddenScrolled, "slid, with the line's own signs still in view and none pinned").toBeGreaterThan(0);
+  expect(shown, "pinned once the line's own signs slid under").toBeGreaterThan(0);
+
   // Bar 7: the first bar's signs, over the line, nearer the edge than the line's own were.
   await progress.fill("12");
   await expect(page.locator(".info-meta")).toContainText("Tahti 7 / 26");
@@ -138,19 +157,48 @@ test("at a size where the signs would cover the note being sung, they are left o
   await page.getByRole("button", { name: "Selvä" }).click();
   const score = page.getByTestId("score");
   await expect(score).toHaveAttribute("data-widths", /\d/);
-  await page.locator("input.progress").fill("12");
-  await expect(page.getByTestId("signature")).toBeVisible();
+  const progress = page.locator("input.progress");
+  const signature = page.getByTestId("signature");
+  await progress.fill("12");
+  await expect(signature).toBeVisible();
+  // At the first note of bar 7 the sung note sits right of the widest pinned signs by 30 % of
+  // the screen, and never nearer the edge than 42 % (signature.ts, playheadAt).
+  const expectCursorAt = async (pinnedOn: boolean) => {
+    await progress.fill("12");
+    await expect(page.locator(".info-meta")).toContainText("Tahti 7 / 26");
+    const { centre, left, screen, widest } = await page.evaluate(() => {
+      // The score slides inside its scroll box; the playhead is measured from the box's left edge.
+      const scroller = document.querySelector<HTMLElement>("[data-testid=score-scroll]")!;
+      const box = { left: scroller.getBoundingClientRect().left, width: scroller.clientWidth };
+      const cursor = document.querySelector("[data-testid=cursor]")!.getBoundingClientRect();
+      return { centre: cursor.left + cursor.width / 2, left: box.left, screen: box.width,
+        widest: Number(document.querySelector<HTMLElement>("[data-testid=signature]")!.dataset.widest) };
+    });
+    const wanted = pinnedOn ? Math.max(screen * 0.42, widest + screen * 0.3) : screen * 0.42;
+    expect(Math.abs(centre - left - wanted), `cursor at ${centre - left}, wanted ${wanted}`).toBeLessThan(12);
+    await expect(signature).toBeVisible({ visible: pinnedOn });
+  };
+  await expectCursorAt(true);
   // The biggest size on a phone: the signs are wider than the room left of the cursor.
   await page.getByRole("button", { name: "Säädöt" }).click();
   const bigger = page.getByRole("button", { name: "Suurenna nuottia" });
-  while (await bigger.isEnabled()) await bigger.click();
+  let clicks = 0;
+  while (await bigger.isEnabled()) { await bigger.click(); clicks++; }
   await page.getByRole("button", { name: "Sulje säädöt" }).click();
   await expect(score).toHaveAttribute("data-widths", /\d/);
   await page.locator("input.progress").fill("13");
   await expect(page.locator(".info-meta")).toContainText("Tahti 7 / 26");
   await expect(page.getByTestId("signature")).toBeHidden();
-  // The line still slides and the cursor is on screen.
+  // The line still slides and the cursor is on screen, back at 42 %.
   await expect(page.getByTestId("cursor")).toBeVisible();
+  await expectCursorAt(false);
+  // Back at the size it started: the signs show again and the cursor moves back beside them.
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  const smaller = page.getByRole("button", { name: "Pienennä nuottia" });
+  for (let i = 0; i < clicks; i++) await smaller.click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await expect(score).toHaveAttribute("data-widths", /\d/);
+  await expectCursorAt(true);
 });
 
 /**

@@ -141,6 +141,7 @@ export class PinnedSignature {
   fit(k: number, height: number): void {
     this.k = k;
     this.scaled = this.stamps.map((s) => ({ end: s.end * k, width: s.width * k }));
+    this.host.dataset.widest = this.widest().toFixed(1);
     for (const set of this.sets) {
       set.svg.style.width = `${set.width * k}px`;
       set.svg.style.height = `${height}px`;
