@@ -59,7 +59,8 @@ def main() -> None:
     y, _ = librosa.load(mp3, sr=SR)
     duration = len(y) / SR
 
-    A = smooth(librosa.util.normalize(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP), norm=2, axis=0))
+    # + 1e-6 as for the score: a silent frame would otherwise give a NaN cost and hide the best key
+    A = smooth(librosa.util.normalize(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP) + 1e-6, norm=2, axis=0))
     pm = pretty_midi.PrettyMIDI(os.path.join(a.song, "score.mid"))
     timing = json.load(open(os.path.join(a.song, "timing.json")))
     dur = timing["duration"]

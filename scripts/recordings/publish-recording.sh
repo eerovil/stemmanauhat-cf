@@ -6,11 +6,13 @@
 #
 # The container sees only this checkout, so the two files are copied under .wrangler/ (git-ignored) first.
 set -euo pipefail
+here=$PWD
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 where=--remote
 [ "${1:-}" = "--local" ] && { where=--local; shift; }
 [ "$#" -ge 6 ] || { sed -n 5p "$0" >&2; exit 2; }
 choir=$1 slug=$2 id=$3 name=$4 day=$5 src=$6; shift 6
+case $src in /*) ;; *) src=$here/$src ;; esac  # a relative folder is the caller's, not this checkout's
 dest=.wrangler/publish-recording
 rm -rf "$dest"; mkdir -p "$dest"
 for f in audio.mp3 timing.json; do

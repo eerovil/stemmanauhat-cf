@@ -25,11 +25,12 @@ describe("listedRecordings", () => {
 });
 
 describe("servable", () => {
-  it("serves a recording's three files for its content and the live version", () => {
+  it("serves a recording's two files for its content and the live version", () => {
     for (const file of ["audio.mp3", "timing.json"]) expect(servable(row(), LIVE, "abc123", file)).toBe(true);
   });
   it("refuses another file, another content, an old line-up, a missing row or song", () => {
     expect(servable(row(), LIVE, "abc123", "score.musicxml")).toBe(false);
+    expect(servable(row(), LIVE, "abc123", "piano.mid")).toBe(false);
     expect(servable(row(), LIVE, "abc124", "audio.mp3")).toBe(false);
     expect(servable(row(), "songs/jm/x/20270101T000000Z/", "abc123", "audio.mp3")).toBe(false);
     expect(servable(null, LIVE, "abc123", "audio.mp3")).toBe(false);

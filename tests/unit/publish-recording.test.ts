@@ -49,7 +49,12 @@ describe("recordingPlan", () => {
     expect(() => plan({ choir: "public" })).toThrow(/open list/);
     expect(() => plan({ songPrefix: undefined })).toThrow(/not on the site/);
     expect(() => plan({ recordedOn: "16.5.2026" })).toThrow(/YYYY-MM-DD/);
+    expect(() => plan({ slug: "a/b" })).toThrow(/bad slug/);
+    expect(() => plan({ id: "Kevät" })).toThrow(/bad id/);
     expect(() => plan({ timing: { ...TIMING, points: [] } })).toThrow(/points/);
+  });
+  it("takes any slug the site takes", () => {
+    expect(plan({ slug: "Laulu_2" }).prefix).toMatch(/^recordings\/jm\/Laulu_2\//);
   });
   it("gives a changed file a new folder", () => {
     expect(contentOf([Buffer.from("a"), Buffer.from("b")])).not.toBe(contentOf([Buffer.from("a"), Buffer.from("c")]));

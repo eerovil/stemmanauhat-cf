@@ -100,7 +100,7 @@ test("a remembered recording opens again, and a loop that cannot fit the piano i
   await page.addInitScript(([key]) => {
     if (!localStorage.getItem(key!)) {
       localStorage.setItem(key!, JSON.stringify({
-        part: "Tenori", concert: "kevatkonsertti-2026", loops: { "kevatkonsertti-2026": { from: 3, to: 4 } },
+        part: "Tenori", concert: "kevatkonsertti-2026", loops: { "kevatkonsertti-2026/c0ffee12": { from: 3, to: 4 } },
       }));
     }
   }, [MEMORY]);
@@ -117,13 +117,17 @@ test("a remembered recording opens again, and a loop that cannot fit the piano i
     .toHaveAttribute("aria-pressed", "true");
   // The piano is now the remembered sound.
   expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBeUndefined();
+  // A later switch that fits takes the notice away.
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await expect(page.getByTestId("loop-cleared")).toHaveCount(0);
 });
 
 test("a loop that is not playing stays with its own sound when the sound changes", async ({ page }) => {
   await page.addInitScript(([key]) => {
     if (!localStorage.getItem(key!)) {
       localStorage.setItem(key!, JSON.stringify({
-        part: "Tenori", concert: "kevatkonsertti-2026", loops: { "kevatkonsertti-2026": { from: 3, to: 4 } },
+        part: "Tenori", concert: "kevatkonsertti-2026", loops: { "kevatkonsertti-2026/c0ffee12": { from: 3, to: 4 } },
       }));
     }
   }, [MEMORY]);
@@ -134,7 +138,61 @@ test("a loop that is not playing stays with its own sound when the sound changes
   await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
   await expect(page.getByTestId("loop-cleared")).toHaveCount(0);
   expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).loops, MEMORY))
-    .toEqual({ "kevatkonsertti-2026": { from: 3, to: 4 } });
+    .toEqual({ "kevatkonsertti-2026/c0ffee12": { from: 3, to: 4 } });
+});
+
+test("a loop kept for an older cut of the recording is not used on the new one", async ({ page }) => {
+  await page.addInitScript(([key]) => {
+    if (!localStorage.getItem(key!)) {
+      localStorage.setItem(key!, JSON.stringify({
+        part: "Tenori", concert: "kevatkonsertti-2026", loops: { "kevatkonsertti-2026/0ldc0t00": { from: 3, to: 4 } },
+      }));
+    }
+  }, [MEMORY]);
+  await openKokeilu(page);
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+  await expect(page.getByTestId("loop-from")).not.toHaveText("Tahti 4 (1.)");
+});
+
+test("a recording that fails to load leaves the choice on what still plays", async ({ page }) => {
+  await page.route("**/recordings/jm/kokeilu/syyskonsertti-2025/**", (route) => route.fulfill({ status: 404, body: "" }));
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  const pick = page.getByTestId("concert-pick");
+  await pick.selectOption({ label: "Syyskonsertti 2025" });
+  await expect(page.getByText("Tallennetta ei saatu soimaan.")).toBeVisible();
+  await expect(pick).toHaveValue("rec:kevatkonsertti-2026");
+  await expect(page.getByTestId("concert-name")).toHaveText("Kevätkonsertti 2026");
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBe("kevatkonsertti-2026");
+});
+
+test("when the phone pauses the recording by itself, the place stays where it stopped", async ({ page }) => {
+  // Keep each <audio> the page makes, to pause it as the phone would.
+  await page.addInitScript(() => {
+    const made: HTMLAudioElement[] = [];
+    (window as unknown as { made: HTMLAudioElement[] }).made = made;
+    const Real = window.Audio;
+    window.Audio = function (src?: string) { const a = new Real(src); made.push(a); return a; } as unknown as typeof Audio;
+  });
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await seekTo(page, 5);
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByTestId("time")).toHaveText("0:07", { timeout: 10_000 });
+  const stopped = await page.evaluate(() => {
+    const a = (window as unknown as { made: HTMLAudioElement[] }).made.find((x) => !x.paused)!;
+    a.pause();
+    return a.currentTime;
+  });
+  expect(stopped).toBeGreaterThan(6.5);
+  await expect(page.getByTestId("time")).toHaveText("0:07");
 });
 
 test("Konsertti plays the newest recording; the list picks another, and Konsertti comes back to it", async ({ page }) => {

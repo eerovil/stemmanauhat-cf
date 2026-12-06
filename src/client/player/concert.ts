@@ -19,6 +19,11 @@ export class ConcertPlayer {
       this.position = this.audio.duration;
       this.onEnded();
     });
+    // The phone may pause it by itself (a call, headphones out): keep where it stopped, so the
+    // score stays there and Soita goes on from there, not from the last tap.
+    this.audio.addEventListener("pause", () => {
+      if (!this.audio.ended && this.audio.currentTime > 0) this.position = this.audio.currentTime;
+    });
   }
 
   /** The recording in `base` (the recording's folder), ready to play from its start. */

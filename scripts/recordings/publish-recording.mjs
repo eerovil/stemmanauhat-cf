@@ -32,9 +32,11 @@ export function contentOf(buffers) {
 /** What goes up and the row that points at it. Throws on anything that should not be published. */
 export function recordingPlan({ choir, slug, id, name, recordedOn, songPrefix, timing, buffers, now }) {
   if (choir === "public") throw new Error("a concert recording never goes on the open list");
-  for (const [what, value] of [["choir", choir], ["slug", slug], ["id", id]]) {
+  for (const [what, value] of [["choir", choir], ["id", id]]) {
     if (!NAME.test(value)) throw new Error(`bad ${what}: ${value}`);
   }
+  // The song's slug as publish-songs.mjs allows it, so every song on the site can get a recording.
+  if (!slug || slug.includes("/")) throw new Error(`bad slug: ${slug}`);
   if (!name.trim()) throw new Error("the recording needs a name");
   if (recordedOn !== null && !DAY.test(recordedOn)) throw new Error(`recorded-on is YYYY-MM-DD: ${recordedOn}`);
   if (!songPrefix) throw new Error(`${choir}/${slug} is not on the site`);

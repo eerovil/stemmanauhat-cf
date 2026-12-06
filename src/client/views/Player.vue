@@ -567,7 +567,14 @@ async function loadConcert(rec: Recording) {
     // A recording that loaded but was refused play (autoplay) stays in, paused: tapping Soita starts it.
     if (player && player === mixer) playing.value = false;
     else player?.destroy();
-    if (load === concertLoad) concertFailed.value = true;
+    if (load === concertLoad) {
+      concertFailed.value = true;
+      // The choice goes back to what still plays, so the list and the next visit do not name the failed one.
+      const still = playingConcert.value?.id ?? null;
+      concert.value = still;
+      if (still) lastConcert.value = still;
+      rememberSong(props.choir, props.slug, { concert: still ?? undefined });
+    }
   } finally {
     if (load === concertLoad) switching.value = false;
   }
@@ -587,7 +594,7 @@ function switchTimeline(rec: Recording | null, recTiming: Timing | null, t: numb
   let nextLoop: Loop | null = null;
   // Only a loop that is playing is carried; an idle one stays remembered for its own timing.
   const cleared = loopOn.value && loop.value !== null && (nextLoop = mapLoop(loop.value, passes.value, nextPasses)) === null;
-  if (cleared) loopCleared.value = true;
+  loopCleared.value = cleared;
   timing = next;
   passes.value = nextPasses;
   timelineDuration.value = rec ? rec.duration : null;
@@ -603,16 +610,21 @@ function switchTimeline(rec: Recording | null, recTiming: Timing | null, t: numb
   return here;
 }
 
+/** A recording's loop memory key: its id and its cut, as a new cut of it may count its verses another way. */
+function loopKey(rec: Recording | null): string | undefined {
+  return rec ? `${rec.id}/${rec.base.split("/").filter(Boolean).pop()}` : undefined;
+}
+
 /** The loop remembered for the timing playing now: the score's, or the recording's own. */
 function storedLoop(): unknown {
   const memory = songMemory(props.choir, props.slug);
-  const id = playingConcert.value?.id;
+  const id = loopKey(playingConcert.value);
   return id ? memory.loops?.[id] : memory.loop;
 }
 
 /** Remembers the loop for the timing playing now (each timing counts its bars its own way). */
 function rememberLoop(next: Loop) {
-  const id = playingConcert.value?.id;
+  const id = loopKey(playingConcert.value);
   if (!id) { rememberSong(props.choir, props.slug, { loop: next }); return; }
   rememberSong(props.choir, props.slug, { loops: { ...(songMemory(props.choir, props.slug).loops ?? {}), [id]: next } });
 }
@@ -1150,6 +1162,7 @@ async function setSound(next: string) {
   if (next !== "piano" && next !== "sung") return;
   if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) return;
   concertLoad++;
+  concertFailed.value = false;
   if (concert.value !== null) {
     concert.value = null;
     rememberSong(props.choir, props.slug, { concert: undefined });
@@ -1736,7 +1749,7 @@ const pressBubbleStyle = computed(() => {
           </div>
           <div v-if="soundLit" class="mode-hint sung-tip">{{ t.sungTip }}</div>
           <div v-if="switching" class="mode-hint">{{ concert ? t.loadingConcert : t.loadingSinging }}</div>
-          <div v-else-if="concert && concertFailed" class="mode-hint">{{ t.concertFailed }}</div>
+          <div v-else-if="concertFailed" class="mode-hint">{{ t.concertFailed }}</div>
           <div v-else-if="!concert && sound === 'sung' && playerKind !== 'sung'" class="mode-hint">{{ t.singingFailed }}</div>
         </template>
         <div v-if="playerKind === 'concert'" class="mode-hint">{{ t.concertHint }}</div>
