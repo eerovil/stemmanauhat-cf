@@ -12,8 +12,9 @@
 # score.musicxml, score.mid and timing.json, plus parts/<n>-<Name>.mp3 when the
 # parts are sung (and the manifest says "sung": true) (one per part, in the manifest's order; the player then plays
 # those on one clock instead of score.mid). The container sees only
-# this checkout, so the bundles are copied under .wrangler/publish/ (git-ignored)
-# first. See scripts/publish-songs.mjs.
+# this checkout, so the bundles are copied under .wrangler/ (git-ignored) first, into a
+# folder of this run's own, so two runs at once never read or remove each other's bundles.
+# See scripts/publish-songs.mjs.
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 where=--remote
@@ -23,12 +24,13 @@ places=()
 while [ "${1:-}" = "--place" ]; do places+=(--place "${2:?--place needs a value}"); shift 2; done
 [ "$#" -gt 0 ] || { echo "no bundles given" >&2; exit 2; }
 
-rm -rf .wrangler/publish
-mkdir -p .wrangler/publish
+mkdir -p .wrangler
+stage=$(mktemp -d .wrangler/publish.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
 dirs=()
 for src in "$@"; do
   [ -f "$src/manifest.json" ] || { echo "not a bundle: $src" >&2; exit 2; }
-  dest=".wrangler/publish/$(basename "$src" | tr -c 'A-Za-z0-9._\n-' '_')"
+  dest="$stage/$(basename "$src" | tr -c 'A-Za-z0-9._\n-' '_')"
   cp -r "$src" "$dest"
   dirs+=("$dest")
 done

@@ -53,7 +53,10 @@ export function recordingPlan({ choir, slug, id, name, recordedOn, songPrefix, t
   const row = { choir, slug, id, name: name.trim(), recorded_on: recordedOn, song_prefix: songPrefix, prefix, content, duration,
     published_at: now.toISOString() };
   const cols = Object.keys(row);
-  const sql = `INSERT INTO recordings (${cols.join(", ")}) VALUES (${cols.map((c) => (row[c] === null ? "NULL" : typeof row[c] === "number" ? String(row[c]) : quote(row[c]))).join(", ")})
+  // The row goes in only while the version it was lined up with is still live, checked in the same
+  // statement: a republish (and a newer cut) between the first read and this write is never overwritten.
+  const sql = `INSERT INTO recordings (${cols.join(", ")}) SELECT ${cols.map((c) => (row[c] === null ? "NULL" : typeof row[c] === "number" ? String(row[c]) : quote(row[c]))).join(", ")}
+  WHERE EXISTS (SELECT 1 FROM songs WHERE choir = ${quote(choir)} AND slug = ${quote(slug)} AND prefix = ${quote(songPrefix)})
   ON CONFLICT (choir, slug, id) DO UPDATE SET ${cols.filter((c) => !["choir", "slug", "id"].includes(c)).map((c) => `${c} = excluded.${c}`).join(", ")};`;
   return { prefix, content, row, sql };
 }
@@ -78,7 +81,11 @@ export async function publishRecording(store, { choir, slug, id, name, recordedO
   await store.sql(plan.sql);
   const [got] = await store.query(`SELECT * FROM recordings WHERE choir = ${quote(choir)} AND slug = ${quote(slug)} AND id = ${quote(id)}`);
   const wrong = rowMismatch(plan.row, got);
-  if (wrong.length > 0) throw new Error(`the row read back differs: ${wrong.join("; ")}`);
+  if (wrong.length > 0) {
+    const [live] = await store.query(`SELECT prefix FROM songs WHERE choir = ${quote(choir)} AND slug = ${quote(slug)}`);
+    if (live?.prefix !== plan.row.song_prefix) throw new Error(`${choir}/${slug} was republished as ${live?.prefix ?? "nothing"} meanwhile; no row written: line it up again`);
+    throw new Error(`the row read back differs: ${wrong.join("; ")}`);
+  }
   log(`published ${name} for ${choir}/${slug} (${plan.prefix}, ${plan.row.duration.toFixed(1)} s, lined up with ${plan.row.song_prefix})`);
   return plan;
 }

@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error a plain .mjs script without types
@@ -10,14 +12,14 @@ const SONG = "songs/jm/kokeilu/20261009T120000Z/";
 const TIMING = { version: 1, measures: 4, duration: 22, points: [[1, 1, 0], [3.5, 2, 0]], song_prefix: SONG };
 
 /** D1 in memory with the migrations, and R2 as a map; `lose` drops one upload, as a failed put would. */
-function fakeStore(lose?: string) {
+function fakeStore(lose?: string, onPut?: (db: DatabaseSync) => void) {
   const db = new DatabaseSync(":memory:");
   for (const f of readdirSync("migrations").sort()) db.exec(readFileSync(join("migrations", f), "utf8"));
   db.exec(`INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at) VALUES ('jm', 'kokeilu', 'Kokeilu', '${SONG}', '[]', 8, '2026-10-09T12:00:00Z')`);
   const objects = new Map<string, Buffer>();
   return {
     db, objects,
-    put: async (key: string, data: Buffer) => { if (!key.endsWith(lose ?? "\0")) objects.set(key, data); },
+    put: async (key: string, data: Buffer) => { onPut?.(db); if (!key.endsWith(lose ?? "\0")) objects.set(key, data); },
     sql: async (sql: string) => { db.exec(sql); },
     query: async (sql: string) => db.prepare(sql).all(),
     list: async (prefix: string) => [...objects].filter(([k]) => k.startsWith(prefix)).map(([key, b]) => ({ key, size: b.length })),
@@ -88,6 +90,37 @@ describe("publishRecording", () => {
     expect(store.objects.size).toBe(0);
     expect(store.db.prepare("SELECT COUNT(*) AS n FROM recordings").get()).toEqual({ n: 0 });
   });
+  it("never overwrites a cut for a version republished while it uploaded, and writes no row", async () => {
+    const NEW = "songs/jm/kokeilu/20261201T120000Z/";
+    let once = false;
+    const store = fakeStore(undefined, (db) => {
+      if (once) return;
+      once = true;
+      db.exec(`UPDATE songs SET prefix = '${NEW}'`);
+      db.exec(`INSERT INTO recordings (choir, slug, id, name, recorded_on, song_prefix, prefix, content, duration, published_at)
+        VALUES ('jm', 'kokeilu', 'kevatkonsertti-2026', 'Kevätkonsertti 2026', NULL, '${NEW}', 'recordings/jm/kokeilu/kevatkonsertti-2026/newcut/', 'newcut', 22, '2026-12-01T12:00:00Z')`);
+    });
+    await expect(publishRecording(store, { ...base, dir: cut() })).rejects.toThrow(/republished.*line it up again/);
+    expect(store.db.prepare("SELECT song_prefix, content FROM recordings").all()).toEqual([{ song_prefix: NEW, content: "newcut" }]);
+  });
+});
+
+describe("publish-recording.sh", () => {
+  it("gives each run its own copy, so two runs at once never read each other's files", async () => {
+    // The run command stands in for the container: it waits, then prints the timing it was given.
+    const fake = join(cut(), "run");
+    writeFileSync(fake, '#!/usr/bin/env bash\nsleep 1\ncat "${@: -1}/timing.json"\n', { mode: 0o755 });
+    const sh = (dir: string) => promisify(execFile)("bash", ["scripts/recordings/publish-recording.sh", "--local", "jm", "kokeilu", "x", "X", "-", dir],
+      { env: { ...process.env, PUBLISH_RECORDING_RUN: fake } });
+    const a = cut(), b = cut();
+    writeFileSync(join(b, "timing.json"), JSON.stringify({ ...TIMING, duration: 33 }));
+    const first = sh(a);
+    await new Promise((r) => setTimeout(r, 300));
+    const [ra, rb] = await Promise.all([first, sh(b)]);
+    expect(JSON.parse(ra.stdout).duration).toBe(22);
+    expect(JSON.parse(rb.stdout).duration).toBe(33);
+    expect(readdirSync(".wrangler").filter((f) => f.startsWith("publish-recording."))).toEqual([]);
+  }, 20_000);
 });
 
 describe("rowMismatch", () => {
