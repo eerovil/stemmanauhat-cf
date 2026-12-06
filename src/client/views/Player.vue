@@ -25,7 +25,7 @@ import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMe
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import { typesText } from "../no-zoom";
-import { nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
+import { ZOOMS, nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
 import RefusedView from "./Refused.vue";
 
 const props = defineProps<{ choir: string; slug: string }>();
@@ -70,7 +70,6 @@ const MODES = computed((): { id: MixMode; label: string; hint: string }[] =>
 type StaffMode = "all" | "own";
 const staffMode = ref<StaffMode>("all");
 const singleLine = computed(() => staffMode.value === "all");
-const ZOOMS = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2];
 /**
  * The note size: a staff is always the same height on this device, however many
  * staves the song has and whichever view shows it (Eero, eerovil/stemmanauhat-cf#24).
@@ -928,9 +927,10 @@ function leavePieces(wrap: HTMLElement | null) {
 }
 
 /**
- * The line never scrolls up and down (`lineOffset`). It is placed as if the address bar were
- * shown, so the bar hiding only adds room below the line instead of moving it (#93); the dock
- * sliding away while playing sideways does the same as far as it can (`hiddenDockOffset`).
+ * The line never scrolls up and down (`lineOffset`, player/vertical.ts): your own staff and its
+ * lyrics stay in view at every size (eeron-omat-taskit#345). It is placed as if the address bar
+ * were shown, so the bar hiding only adds room below the line instead of moving it (#93); the
+ * dock sliding away while playing sideways does the same as far as it can (`hiddenDockOffset`).
  */
 function verticalOffset(clientHeight: number): number {
   if (!score) return 0;

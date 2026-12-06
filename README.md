@@ -64,7 +64,10 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
   parts' level, tempo, score size and staves. On a phone held sideways the bar slides away while the
   song plays, leaving a thin progress line, and comes back on pause. Tapping the score plays or pauses. Your part is
   remembered per song; how you listen, the tempo, the staves and the size carry from song to song.
-  The size is a fixed staff height on the device, whatever the song or the view.
+  The size is a fixed staff height on the device, whatever the song or the view, from 30 % (a whole
+  four-staff line fits on a phone held sideways) to 200 %. "Kaikki" never scrolls up and down: a
+  line that does not fit is centred on your own staff with the lyrics under it, and a staff taller
+  than the screen shows from its top (`player/vertical.ts`, eeron-omat-taskit#345).
   Two fingers on the score pinch the size smoothly within the −/+ range (#151); a pinch never
   zooms the page on a phone (#92). On a computer, a trackpad pinch (Ctrl+wheel, or Safari's gestures) does the same,
   a two-finger swipe moves the song forward or back in "Kaikki" without pausing it, like the

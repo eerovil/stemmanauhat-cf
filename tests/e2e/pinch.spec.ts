@@ -58,12 +58,16 @@ test.describe("pinch zoom (#151)", () => {
     // Held still past the page lines' re-wrap (400 ms): they wait for the fingers to lift,
     // or the rest of the pinch would go to a drawing no longer on the page.
     await pinch(page, 200, 20, 700);
-    expect(await scoreSize(page)).toBe(50);
+    expect(await scoreSize(page)).toBe(30);
+    // The smallest size is kept for the next opening too (eeron-omat-taskit#345).
+    await page.reload();
+    await expect(page.getByTestId("score").locator("svg").first()).toBeVisible();
+    expect(await scoreSize(page)).toBe(30);
 
     // The −/+ buttons go on from there.
     await page.getByRole("button", { name: "Säädöt" }).click();
     await page.getByRole("button", { name: "Suurenna nuottia" }).click();
-    await expect(page.getByRole("group", { name: "Nuotin koko" })).toContainText("60 %");
+    await expect(page.getByRole("group", { name: "Nuotin koko" })).toContainText("40 %");
   });
 
   test("a trackpad pinches with Ctrl+wheel and swipes through the song; Space plays and pauses", async ({ page }) => {
