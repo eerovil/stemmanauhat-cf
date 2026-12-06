@@ -1491,12 +1491,14 @@ function onScoreClick(event: MouseEvent) {
 }
 
 /**
- * A tap on the blank room around the score (below a line that fits, once the dock is hidden) pauses
+ * A tap on the blank room around the score (below a line that fits, or the page's bottom room under
+ * the credit and progress strips, which let taps through), once the dock is hidden, pauses
  * too: it is the way back to the dock. Taps on the score itself, or on what sits on it, are its own.
  */
 function onBlankClick(event: MouseEvent) {
-  const wrap = scrollBox.value?.firstElementChild;
-  if (dockHidden.value && (event.target === scrollBox.value || event.target === wrap)) onScoreClick(event);
+  const box = scrollBox.value;
+  const blank = [box, box?.firstElementChild, box?.parentElement];
+  if (dockHidden.value && box && blank.includes(event.target as Element)) onScoreClick(event);
 }
 
 /** Moves to the note tapped, in the play-through nearest now; playing or paused stays as it was. */
@@ -1731,7 +1733,7 @@ const pressBubbleStyle = computed(() => {
 
 <template>
   <RefusedView v-if="refused" :status="refused" :email="me?.email" />
-  <main v-else class="player" :class="{ 'one-line': singleLine }"
+  <main v-else class="player" :class="{ 'one-line': singleLine }" @click="onBlankClick"
     :style="{ paddingBottom: `${dockRoom + (singleLine ? 0 : 16)}px` }">
     <div ref="smallViewport" class="small-viewport" aria-hidden="true"></div>
     <p v-if="loading" class="hint page">{{ loadingNote || t.loading }}</p>
@@ -1742,7 +1744,7 @@ const pressBubbleStyle = computed(() => {
 
     <template v-else-if="song">
       <div v-if="pinching" class="pinch-size" aria-hidden="true">{{ Math.round(zoom * 100) }} %</div>
-      <div ref="scrollBox" class="score-scroll" :class="{ 'single-line': singleLine }" data-testid="score-scroll" @click="onBlankClick"
+      <div ref="scrollBox" class="score-scroll" :class="{ 'single-line': singleLine }" data-testid="score-scroll"
         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
         @pointercancel="onPointerUp" @pointerleave="onPointerLeave" @touchstart.passive="onTouchStart" @touchmove="onTouchMove"
         @touchend="onTouchEnd" @touchcancel="onTouchEnd" @wheel="onWheel" @gesturestart="onGestureStart"
