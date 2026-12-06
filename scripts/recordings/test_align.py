@@ -160,13 +160,19 @@ class EndToEnd(unittest.TestCase):
         # 1 s quiet, a verse (1-9 s), a 0.6 s breath, more singing (9.6-17.6 s), 3 s quiet
         parts = [silence(1), sung(2.0), silence(0.6), sung(2.0), silence(3)]
         out, _ = run(parts, 1, end=9.3)
-        self.assertIn("ASK: singing again 0.6 s after the cut's end", out)
-        self.assertNotIn("before the cut's start", out)
+        self.assertIn("ASK: only a 0.6 s pause between the cut's last singing and singing after the cut", out)
+        self.assertNotIn("singing before the cut", out)
         out, _ = run(parts, 1, start=9.3)
-        self.assertIn("ASK: singing 0.6 s before the cut's start", out)
-        self.assertNotIn("after the cut's end", out)
+        self.assertIn("ASK: only a 0.6 s pause between singing before the cut and its first singing", out)
+        self.assertNotIn("singing after the cut", out)
         # a real pause between songs asks nothing
         out, _ = run([silence(1), sung(2.0), silence(2.5), sung(2.0), silence(1)], 1, end=10.2)
+        self.assertNotIn("ASK:", out)
+        # a much louder song next door does not hide the cut's own quiet singing
+        out, _ = run([silence(1), sung(2.0, loud=0.01), silence(0.6), sung(2.0, loud=0.8), silence(1)], 1, end=9.3)
+        self.assertIn("ASK: only a 0.6 s pause", out)
+        # a cough just past a real pause is not singing
+        out, _ = run([silence(1), sung(2.0), silence(1.0), tone(CHORDS[0], 0.2, 0.5), silence(3)], 1, end=9.5)
         self.assertNotIn("ASK:", out)
 
     def test_cut_with_no_singing(self):
