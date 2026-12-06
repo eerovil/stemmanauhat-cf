@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { getJson, hasSungParts, loadMe, listCredits, postForm, postJson, Refused, remembered, type Me, type Setlist, type SongOrder, type SongRequest,
+import { getJson, loadMe, listCredits, postForm, postJson, Refused, remembered, type Me, type Setlist, type SongOrder, type SongRequest,
   songListKey, type SongSummary } from "../api";
 import Icon from "../components/Icon.vue";
 import LanguageSwitch from "../components/LanguageSwitch.vue";
@@ -433,7 +433,7 @@ const songUrl = (slug: string) => `/c/${encodeURIComponent(props.choir)}/${encod
       <ul v-if="shown.length || !others.length" class="songs">
         <li v-for="s in shown" :key="s.slug">
           <span v-if="s.place" class="place">{{ s.place }}.</span>
-          <a :href="songUrl(s.slug)"><span class="song-title">{{ s.title }}<span v-if="hasSungParts(s.parts)" class="sung-mark" role="img" :aria-label="t.sungVersion" :title="t.sungVersion"><Icon name="voice" :size="15" /></span></span>
+          <a :href="songUrl(s.slug)"><span class="song-title">{{ s.title }}<span v-if="s.recorded" class="concert-mark" role="img" :aria-label="t.concertSound" :title="t.concertSound"><Icon name="concert" :size="15" /></span></span>
             <span class="credits">{{ listCredits(s) }}</span></a>
           <span v-if="newest.has(s.slug)" class="badge">{{ t.newBadge }}</span>
           <span v-if="order === 'date' && !setlist" class="date">{{ day(s.published_at) }}</span>
@@ -448,7 +448,7 @@ const songUrl = (slug: string) => `/c/${encodeURIComponent(props.choir)}/${encod
         <h2 class="others-heading">{{ t.otherSongs }}</h2>
         <ul class="songs others">
           <li v-for="s in others" :key="s.slug">
-            <a :href="songUrl(s.slug)"><span class="song-title">{{ s.title }}<span v-if="hasSungParts(s.parts)" class="sung-mark" role="img" :aria-label="t.sungVersion" :title="t.sungVersion"><Icon name="voice" :size="15" /></span></span>
+            <a :href="songUrl(s.slug)"><span class="song-title">{{ s.title }}<span v-if="s.recorded" class="concert-mark" role="img" :aria-label="t.concertSound" :title="t.concertSound"><Icon name="concert" :size="15" /></span></span>
               <span class="credits">{{ listCredits(s) }}</span></a>
             <span v-if="newest.has(s.slug)" class="badge">{{ t.newBadge }}</span>
           </li>

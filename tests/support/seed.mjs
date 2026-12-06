@@ -41,6 +41,7 @@ const RECORDINGS = [
   ["jm", "kokeilu", "kevatkonsertti-2026", "Kevätkonsertti 2026", VERSION, "2026-05-16"],
   ["jm", "kokeilu", "syyskonsertti-2025", "Syyskonsertti 2025", VERSION, "2025-11-22"],
   ["jm", "kokeilu", "vanha-konsertti", "Vanha konsertti", "20250101T000000Z", "2024-05-18"],
+  ["jm", "iltalaulu", "vanha-konsertti", "Vanha konsertti", "20250101T000000Z", "2024-05-18"],
   ["public", "esittely", "kevatkonsertti-2026", "Kevätkonsertti 2026", VERSION, "2026-05-16"],
 ];
 const SUNG_ROWS = ["laulettu"];
@@ -94,7 +95,7 @@ const sql = [
   ...shares.map(([choir, slug, title, source]) =>
     `INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at) VALUES ('${choir}', '${slug}', '${title}', 'songs/${source}/${slug}/${versionFor(source)}/', '${OLD_PARTS}', 8.0, '2026-10-09T12:00:00Z');`),
   // Concert recordings (eeron-omat-taskit#344): jm's Kokeilulaulu has one, lined up with the version
-  // live now; an older line-up of it is not listed; the open list's copy is never served.
+  // live now; an older line-up of it (and Iltalaulu's only one) is not listed; the open list's copy is never served.
   ...RECORDINGS.map(([choir, slug, id, name, songVersion, day]) =>
     `INSERT INTO recordings (choir, slug, id, name, recorded_on, song_prefix, prefix, content, duration, published_at) VALUES ('${choir}', '${slug}', '${id}', '${name}', '${day}', 'songs/${choir}/${slug}/${songVersion}/', 'recordings/${choir}/${slug}/${id}/${RECORDING_CONTENT}/', '${RECORDING_CONTENT}', 22.0, '2026-10-09T12:00:00Z');`),
 ].join("\n");
