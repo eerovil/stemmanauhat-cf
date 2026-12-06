@@ -241,7 +241,7 @@ test("a piano load overtaken by a recording changes nothing when it lands late",
   await page.getByRole("button", { name: "Sulje säädöt" }).click();
   await page.getByRole("button", { name: "Soita" }).click();
   await expect.poll(async () => (await sounding()).map((a) => a.src)).toEqual([`${REC}/audio.mp3`]);
-  const first = (await sounding())[0].i;
+  const first = (await sounding())[0]!.i;
   // The piano's file is held back while the recording is picked again and a new player of it plays.
   let release!: () => void;
   const held = new Promise<void>((r) => { release = r; });
@@ -254,8 +254,8 @@ test("a piano load overtaken by a recording changes nothing when it lands late",
   await sound.getByRole("button", { name: "Konsertti" }).click();
   await expect.poll(async () => (await sounding()).map((a) => [a.i > first, a.src])).toEqual([[true, `${REC}/audio.mp3`]]);
   await expect(gains(page)).toHaveAttribute("data-player", "concert");
-  const replacement = (await sounding())[0].i;
-  const before = (await sounding())[0].t;
+  const replacement = (await sounding())[0]!.i;
+  const before = (await sounding())[0]!.t;
   await expect.poll(async () => (await sounding())[0]?.t ?? 0).toBeGreaterThan(before);
   // Let the piano land, and wait until it has been made and dropped (its context closed).
   const closed = await page.evaluate(() => (window as unknown as { contextsClosed: number }).contextsClosed);

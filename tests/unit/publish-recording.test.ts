@@ -118,7 +118,7 @@ describe("publish-recording.sh", () => {
     await new Promise((r) => setTimeout(r, 300));
     const [ra, rb] = await Promise.all([first, sh(b)]);
     // Each run's staged pair: its own audio with its own timing.
-    const pair = (out: string) => { const [audio, timing] = out.split("\n"); return [audio, JSON.parse(timing).duration]; };
+    const pair = (out: string) => { const [audio, timing] = out.split("\n"); return [audio, JSON.parse(timing!).duration]; };
     expect(pair(ra.stdout)).toEqual(["audio A", 22]);
     expect(pair(rb.stdout)).toEqual(["audio B", 33]);
     expect(readdirSync(".wrangler").filter((f) => f.startsWith("publish-recording."))).toEqual([]);
