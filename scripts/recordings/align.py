@@ -290,7 +290,15 @@ def main() -> None:
         # past the span before or after it (or the cut's ends): a short pause squeezes them.
         floor = spans[n - 1][1] if n else 0.0
         ceil = spans[n + 1][0] if n + 1 < len(spans) else duration
-        maps.append((u, r, lead / FPS, end / FPS, f, floor, ceil))
+        maps.append([u, r, lead / FPS, end / FPS, f, floor, ceil])
+    # Between two spans, one verse's closing rests and the next one's opening rests share the
+    # pause: split it in proportion to what each wants, so the score never runs back in time
+    # (Suomalainen rukous, an 11 s opening rest and a 1.5 s pause, eeron-omat-taskit#344).
+    for n in range(len(maps) - 1):
+        e0, s1 = spans[n][1], spans[n + 1][0]
+        want_tail, want_head = tail / FPS * maps[n][4], head / FPS * maps[n + 1][4]
+        if want_tail + want_head > 0:
+            maps[n][6] = maps[n + 1][5] = e0 + (s1 - e0) * want_tail / (want_tail + want_head)
 
     def at(verse: int, s: float) -> float:
         """Score time s in verse (counted from 0) in recording seconds. The verse is given, not
