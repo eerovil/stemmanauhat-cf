@@ -189,6 +189,18 @@ def main() -> None:
     sung_from, sung_to = sung_span(quiet | applause, dt)
     spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses)
     print(f"singing {sung_from:.1f}-{sung_to:.1f} s; " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in spans))
+    # A cut that starts or ends while the choir sings has lost its first or last notes (Finlandia's
+    # "Oi", Eero #344): the quiet and applause around a song are left out anyway, so cut wider.
+    # Any sound in its first or last 0.3 s counts, even a short pickup; a cut with no singing at all
+    # says that instead.
+    calm, edge = quiet | applause, int(round(0.3 / dt))
+    if calm.all():
+        print("no singing found in the cut")
+    else:
+        if not calm[:edge].all():
+            print("the cut starts while the choir sings: start it earlier, in the pause before the song")
+        if not calm[-edge:].all():
+            print("the cut ends while the choir sings: end it later, in the pause after the song")
 
     # + 1e-6 (in with_silence): a silent frame would otherwise give a NaN cost and hide the best key
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
