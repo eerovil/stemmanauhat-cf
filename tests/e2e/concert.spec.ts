@@ -218,6 +218,37 @@ test("a piano that fails to load leaves the recording playing and chosen", async
   await expect(page.getByTestId("switch-failed")).toHaveCount(0);
 });
 
+test("a piano load overtaken by a recording changes nothing when it lands late", async ({ page }) => {
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  const sound = page.getByRole("group", { name: "Ääni" });
+  await sound.getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  // The piano's file is held back until the recording has been picked again and plays.
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let asked!: () => void;
+  const requested = new Promise<void>((r) => { asked = r; });
+  await page.route("**/score.mid", async (route) => { asked(); await held; await route.continue(); });
+  await sound.getByRole("button", { name: "Piano" }).click();
+  await requested;
+  await sound.getByRole("button", { name: "Konsertti" }).click();
+  await expect(page.getByTestId("concert-name")).toHaveText("Kevätkonsertti 2026");
+  release();
+  await page.waitForResponse("**/score.mid");
+  await page.waitForTimeout(500);
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await expect(sound.getByRole("button", { name: "Konsertti" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".dock")).toContainText("/ 0:22");
+  await expect(page.getByRole("group", { name: "Tempo" })).toHaveCount(0);
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBe("kevatkonsertti-2026");
+  // Piano still answers.
+  await page.unroute("**/score.mid");
+  await sound.getByRole("button", { name: "Piano" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  await expect(page.getByRole("group", { name: "Tempo" })).toBeVisible();
+});
+
 test("singing that fails to load leaves the recording playing and chosen", async ({ page }) => {
   // Kokeilulaulu as if sung, with part files that are not there.
   await page.route("**/api/songs/jm/kokeilu", async (route) => {

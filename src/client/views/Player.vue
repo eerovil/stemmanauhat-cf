@@ -374,6 +374,7 @@ onMounted(async () => {
     ]);
     // Left while loading: no player, and nothing left on the phone's lock screen.
     if (gone) { piano.destroy(); return; }
+    playerKind.value = pianoKind();
     timing = scoreTiming = parseTiming(timingJson);
     barCount.value = timing.measures;
     passes.value = scorePasses = passesOf(timing);
@@ -428,10 +429,12 @@ onMounted(async () => {
 /** The piano: score.mid through the synth, or a rendered file on Firefox for Android. */
 async function createPiano(s: Song): Promise<MidiPlayer | FilePlayer> {
   const log = (note: string) => { loadingNote.value = note; };
-  const piano = await (wantsFilePlayback() ? FilePlayer : MidiPlayer).create(s.base + "score.mid", s.parts.map((p) => p.name), log);
-  playerKind.value = wantsFilePlayback() ? "file" : "midi";
-  return piano;
+  // Sets no page state: the caller marks the piano as playing only once it takes over (review of #164).
+  return (wantsFilePlayback() ? FilePlayer : MidiPlayer).create(s.base + "score.mid", s.parts.map((p) => p.name), log);
 }
+
+/** Which piano createPiano makes on this browser. */
+const pianoKind = (): "midi" | "file" => (wantsFilePlayback() ? "file" : "midi");
 
 /** Hand the song to another player at the same place, with the same part, mix and tempo. */
 async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer | ConcertPlayer, t: number, resume: boolean) {
@@ -1207,6 +1210,7 @@ async function setSound(next: string) {
   mixer = null;
   try {
     const here = switchTimeline(null, null, handoff.t);
+    playerKind.value = pianoKind();
     await takeOver(piano, here, handoff.resume);
   } finally {
     handoff = null;
