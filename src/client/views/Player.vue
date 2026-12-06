@@ -95,8 +95,8 @@ const dockHeight = ref(0);
 const dockObserver = new ResizeObserver(([entry]) => {
   dockHeight.value = entry ? (entry.target as HTMLElement).offsetHeight : 0;
 });
-/** A phone held sideways: wider than tall and short (a computer window or a tablet is taller). */
-const SIDEWAYS = "(orientation: landscape) and (max-height: 500px)";
+/** A phone held sideways: a touch screen wider than tall and short (a tablet is taller; a computer has a mouse). */
+const SIDEWAYS = "(orientation: landscape) and (max-height: 500px) and (pointer: coarse)";
 const sidewaysQuery = window.matchMedia(SIDEWAYS);
 const sideways = ref(sidewaysQuery.matches);
 const onSideways = (e: MediaQueryListEvent) => { sideways.value = e.matches; };
@@ -108,6 +108,8 @@ sidewaysQuery.addEventListener("change", onSideways);
 const dockHidden = computed(() => sideways.value && buttonPlaying.value && !sheetOpen.value && !askPart.value && !flagging.value);
 /** The room the dock takes at the bottom of the screen now: none while it is hidden. */
 const dockRoom = computed(() => (dockHidden.value ? 0 : dockHeight.value));
+// "Oma": the line being sung may sit where the returning dock goes, so the next frame checks it again.
+watch(dockHidden, () => { lastTop = -1; });
 
 /** Where the sung note sits across the one-line view (pixels): right of the pinned signs, by zoom (signature.ts). */
 function playheadX(width: number): number {
@@ -914,7 +916,11 @@ function verticalOffset(clientHeight: number): number {
   if (!score) return 0;
   // 0 in a browser without `svh`, which then places the line in the whole box.
   const small = smallViewport.value?.offsetHeight || window.innerHeight;
-  const boxHeight = clientHeight - Math.max(0, window.innerHeight - small);
+  // The room the page leaves for the dock as drawn now: in the frame the dock hides or returns,
+  // Vue has not yet applied the new padding, so the box is still its old height.
+  const page = scrollBox.value?.parentElement;
+  const applied = page ? parseFloat(page.style.paddingBottom) || 0 : dockRoom.value;
+  const boxHeight = clientHeight + applied - dockRoom.value - Math.max(0, window.innerHeight - small);
   const span = score.partSpan(staffOf(song.value!.parts, myPart.value));
   if (!dockHidden.value) return lineOffset(boxHeight, score.height, span);
   const shown = lineOffset(boxHeight - dockHeight.value, score.height, span);
@@ -1460,7 +1466,7 @@ function closePanels() {
 
 /**
  * A tap on the score plays or pauses; in the "Oma" page view a tap on a note
- * moves there instead. With a panel open it just closes the panel.
+ * moves there instead (not while the dock is hidden: then a tap pauses). With a panel open it just closes the panel.
  */
 function onScoreClick(event: MouseEvent) {
   if (pressJustOpened) { pressJustOpened = false; return; }
@@ -1468,7 +1474,8 @@ function onScoreClick(event: MouseEvent) {
   if (dragJustEnded) { dragJustEnded = false; return; }
   if (showHint.value) dismissHint();
   if (sheetOpen.value) { closePanels(); return; }
-  if (!singleLine.value && seekToNote(event)) return;
+  // With the dock hidden, a tap must pause: it is the way back to the dock.
+  if (!singleLine.value && !dockHidden.value && seekToNote(event)) return;
   void togglePlay();
 }
 

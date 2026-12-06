@@ -62,3 +62,37 @@ test("held upright, or on a tall window, the dock stays while playing", async ({
   await page.setViewportSize({ width: 839, height: 412 });
   await expect(page.locator(".dock")).toHaveClass(/hidden/);
 });
+
+test("in \"Oma\", a tap on a note pauses while the dock is hidden, and the sung line is kept above the dock", async ({ page }) => {
+  await page.setViewportSize({ width: 839, height: 412 });
+  await page.goto("/c/public/pitka");
+  await choosePartIfAsked(page, "Basso");
+  if (await page.getByRole("button", { name: "Selvä" }).isVisible()) await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  const dock = page.locator(".dock");
+  await expect(dock).toHaveClass(/hidden/);
+  const note = page.getByTestId("score").locator("svg:not(.highlights) g.vf-stavenote").nth(3);
+  const box = (await note.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(dock).not.toHaveClass(/hidden/);
+  await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+  // The cursor (the line being sung) ends above the returned dock.
+  await expect.poll(async () => (await page.getByTestId("cursor").boundingBox())!.y
+    + (await page.getByTestId("cursor").boundingBox())!.height).toBeLessThanOrEqual((await dock.boundingBox())!.y + 1);
+});
+
+test.describe("with a mouse", () => {
+  test.use({ hasTouch: false, isMobile: false });
+  test("a short computer window keeps the dock while playing", async ({ page }) => {
+    await page.setViewportSize({ width: 839, height: 412 });
+    await page.goto("/c/public/esittely");
+    await choosePartIfAsked(page, "Tenori");
+    await expect(shownScore(page)).toBeVisible();
+    await page.getByRole("button", { name: "Soita" }).click();
+    await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
+    await expect(page.locator(".dock")).not.toHaveClass(/hidden/);
+  });
+});
