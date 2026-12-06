@@ -71,8 +71,10 @@ def quiet_runs(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     step = SR // 10
     rms = librosa.feature.rms(y=y, frame_length=2 * step, hop_length=step)[0]
     flat = librosa.feature.spectral_flatness(y=y, n_fft=4096, hop_length=step)[0][:len(rms)]
-    flat = np.convolve(flat, np.ones(10) / 10, "same")
-    applause = runs_of(flat > APPLAUSE_FLATNESS, APPLAUSE_MIN * 10)
+    smooth_flat = np.convolve(flat, np.ones(10) / 10, "same")
+    # The second's average spills half a second into the singing next to it (silence is flat too),
+    # so a frame that is itself clearly tonal is never applause.
+    applause = runs_of(smooth_flat > APPLAUSE_FLATNESS, APPLAUSE_MIN * 10) & (flat > APPLAUSE_FLATNESS / 2)
     ref = rms[~applause].max() if (~applause).any() else rms.max()
     db = 20 * np.log10(rms / (ref + 1e-12) + 1e-12)
     return db < QUIET_DB, applause, step / SR

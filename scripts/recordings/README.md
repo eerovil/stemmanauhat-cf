@@ -17,7 +17,8 @@ python3 -m venv ~/.local/share/stemmanauhat/align-venv
 ```
 
 `--start` and `--end` are seconds into the concert; `--verses` is how many times the printed
-music is sung. It also needs `ffmpeg`. Quiet at either end is fine: the score starts where the
+music is sung. It also needs `ffmpeg`. Its tests use made-up audio only:
+`~/.local/share/stemmanauhat/align-venv/bin/python -m unittest scripts/recordings/test_align.py`. Quiet at either end is fine: the score starts where the
 singing starts. Applause at either end is left out too: it is told from singing by its
 flat, noise-like sound. With more than one verse, each verse is lined up on its
 own between the pauses the choir takes between them; it prints where it found the singing and
