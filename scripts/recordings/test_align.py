@@ -24,7 +24,7 @@ CHORDS = [[60, 64, 67], [65, 69, 72], [67, 71, 74], [57, 60, 64]]  # C, F, G, Am
 BAR = 2.0  # seconds per bar in the score
 
 
-def score(folder: str, rest: float = 0.0, rest_bars: tuple = (0,), bar: float = BAR, tail: float = 0.0) -> dict:
+def score(folder: str, rest: float = 0.0, rest_bars: tuple = (0,), bar: float = BAR, tail: float = 0.05) -> dict:
     """A 4-bar score, one chord a bar; with rest, the first rest seconds of rest_bars are silent,
     and with tail the last tail seconds. Its timing ends with a point at the last bar's end, as
     song-app's does."""
@@ -65,7 +65,7 @@ def sung(bar: float, loud: float = 0.2, rest: float = 0.0, rest_bars: tuple = ()
 
 def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tuple = (0,),
         every: bool = False, bar: float = BAR, start: float = 0.0, end: float | None = None,
-        tail: float = 0.0) -> tuple[str, list]:
+        tail: float = 0.05) -> tuple[str, list]:
     """align.py's printout and the bar starts it wrote (every point with every), for audio made of parts."""
     with tempfile.TemporaryDirectory() as d:
         song = os.path.join(d, "song")
