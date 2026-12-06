@@ -70,6 +70,8 @@ export interface SongSummary {
   composer?: string | null;
   lyricist?: string | null;
   arranger?: string | null;
+  /** Whether it has a concert recording for the version live now (the choir's list only). */
+  recorded?: boolean;
 }
 
 /** Whether every part has a sung MP3 marked `sung` (rows from before #36 list piano MP3s). */

@@ -52,6 +52,23 @@ test("recording files: only the private choir's own, for the version live now, a
   expect(open.recordings).toEqual([]);
 });
 
+test("the song list marks the songs with a concert recording for the version live now, and only those", async ({ page }) => {
+  const row = (title: string) => page.locator(".songs li", { has: page.getByRole("link", { name: title }) });
+  await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
+  await expect(row("Kokeilulaulu").getByRole("img", { name: "Konserttitallenne" })).toBeVisible();
+  // Iltalaulu's only recording was lined up with an older version.
+  await expect(row("Iltalaulu")).toBeVisible();
+  await expect(row("Iltalaulu").locator(".concert-mark")).toHaveCount(0);
+  await expect(page.locator(".concert-mark")).toHaveCount(1);
+  // The sung-version mark is gone (Eero, 2026-12-06).
+  await expect(page.getByRole("img", { name: "Laulettu versio" })).toHaveCount(0);
+  // The open list never marks one, though its copy has a row.
+  await page.goto("/c/public");
+  await expect(page.getByRole("link", { name: "Esittelylaulu" })).toBeVisible();
+  await expect(page.locator(".concert-mark")).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Laulettu versio" })).toHaveCount(0);
+});
+
 test("Ääni's recording plays at the same note, hides tempo and mix, and Piano goes back there", async ({ page }) => {
   await openKokeilu(page);
   await page.getByRole("button", { name: "Säädöt" }).click();
