@@ -7,6 +7,28 @@ async function centre(locator: Locator) {
   return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
 }
 
+/**
+ * The middle of a box once it stands still on the screen. The one-line score slides to a new
+ * loop's start (and may switch to its moving pieces once their image is decoded), so a box read
+ * mid-slide is somewhere else (even off the screen) by the time it is clicked (#174). Three equal
+ * reads 150 ms apart, inside the window, count as still.
+ */
+async function settledCentre(locator: Locator) {
+  const page = locator.page();
+  const seen: { x: number; y: number }[] = [];
+  await expect
+    .poll(async () => {
+      const now = await centre(locator);
+      seen.push(now);
+      const size = page.viewportSize()!;
+      const onScreen = now.x > 0 && now.x < size.width && now.y > 0 && now.y < size.height;
+      const last3 = seen.slice(-3);
+      return onScreen && last3.length === 3 && last3.every((c) => c.x === now.x && c.y === now.y);
+    }, { intervals: [150] })
+    .toBe(true);
+  return seen.at(-1)!;
+}
+
 /** A point on the score's first line, `share` of the way across. */
 async function onScore(page: Page, share: number) {
   const b = (await page.getByTestId("score").boundingBox())!;
@@ -38,7 +60,7 @@ test("a finger held on a bar opens its menu, which repeats that bar and turns th
   await expect(page.locator(".info-meta")).toContainText(`Tahti ${bar} /`);
 
   // The one-line score follows the music: aim at the shaded bar where it is now.
-  const looped = await centre(page.getByTestId("loop-area").first());
+  const looped = await settledCentre(page.getByTestId("loop-area").first());
 
   // A tap beside the menu closes it, and nothing plays.
   await hold(page, looped.x, looped.y);
@@ -62,7 +84,7 @@ test("a finger held on a bar opens its menu, which repeats that bar and turns th
   }
 
   // A right click opens the menu on a computer; Kertaus pois turns the loop off.
-  const now = await centre(page.getByTestId("loop-area").first());
+  const now = await settledCentre(page.getByTestId("loop-area").first());
   await page.mouse.click(now.x, now.y, { button: "right" });
   await menu.getByRole("menuitem", { name: "Kertaus pois" }).click();
   await expect(page.getByTestId("loop-tag")).toHaveCount(0);
