@@ -16,10 +16,18 @@ python3 -m venv ~/.local/share/stemmanauhat/align-venv
   --song-prefix songs/<choir>/<slug>/<version>/ --out <folder>
 ```
 
-`--start` and `--end` are seconds into the concert; `--verses` is how many times the printed
-music is sung. It also needs `ffmpeg`. It prints the key the choir sang in and every
-bar's length: a bar much longer or shorter than its neighbours is a pause or a bad
-match. Listen to `check.wav`: the clicks on the right channel should fall on the bar lines.
+`--start` and `--end` are seconds into the concert: put them in the pauses around the song, not on its first and last notes (it warns when a cut starts or ends on singing); `--verses` is how many times the printed
+music is sung. It also needs `ffmpeg`. Its tests use made-up audio only:
+`~/.local/share/stemmanauhat/align-venv/bin/python -m unittest scripts/recordings/test_align.py`. Quiet at either end is fine: the score starts where the
+singing starts. Applause at either end is left out too: it is told from singing by its
+flat, noise-like sound. With more than one verse, each verse is lined up on its
+own between the pauses the choir takes between them; it prints where it found the singing and
+each verse, or says it lined them up together when a pause was missing. Rests where the whole
+choir is silent are matched to quiet in the recording, which keeps a song sung almost as speech
+on track. The score is first stretched to the sung length, so a song sung much slower or
+faster than its marking still lines up. It prints the key the choir sang in and every bar's length: a bar much longer or
+shorter than its neighbours is a pause or a bad match. Listen to `check.wav`: the clicks on the
+right channel should fall on the bar lines.
 
 `--song-prefix` is the R2 folder the score came from (`songs.prefix`); it goes into the cut's
 timing.json, and publishing refuses a cut lined up with another version than the one live then.
