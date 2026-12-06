@@ -133,6 +133,13 @@ const concertFailed = ref(false);
 const loopCleared = ref(false);
 /** The Ääni choice's value for a recording. */
 const recSound = (r: Recording) => `rec:${r.id}`;
+/**
+ * Ääni › Konsertti plays this recording: the one last chosen, else the newest. A song can have
+ * several (one per concert), picked from a list under the choice (Eero, 2026-12-06).
+ */
+const lastConcert = ref<string | null>(null);
+const concertChoice = computed(() => recordings.value.find((r) => r.id === lastConcert.value) ?? recordings.value[0] ?? null);
+const soundButtons = computed(() => 1 + (hasSung.value ? 1 : 0) + (recordings.value.length ? 1 : 0));
 /** What the Ääni choice shows: what plays, not what was asked for (a sung load can fall back to the piano). */
 const shownSound = computed((): string => {
   if (switching.value) return concert.value ? `rec:${concert.value}` : sound.value;
@@ -391,7 +398,7 @@ onMounted(async () => {
     window.addEventListener("pagehide", leaving);
     // A recording chosen for this song plays again; else singing, if chosen.
     const rememberedConcert = recordings.value.find((r) => r.id === memory.concert);
-    if (rememberedConcert) { concert.value = rememberedConcert.id; void loadConcert(rememberedConcert); }
+    if (rememberedConcert) { concert.value = lastConcert.value = rememberedConcert.id; void loadConcert(rememberedConcert); }
     else if (sound.value === "sung" && hasSung.value) void loadSung();
     // The score box exists only once loading is false.
     await new Promise(requestAnimationFrame);
@@ -1133,6 +1140,7 @@ async function setSound(next: string) {
   if (rec) {
     if (concert.value === rec.id && (switching.value || shownSound.value === next)) return;
     concert.value = rec.id;
+    lastConcert.value = rec.id;
     rememberSong(props.choir, props.slug, { concert: rec.id });
     track("sound_choice", { ...where(), value: "concert" });
     noteSetting("sound", () => "concert");
@@ -1707,17 +1715,24 @@ const pressBubbleStyle = computed(() => {
         <template v-if="hasSung || recordings.length">
           <div class="setting" :class="{ lit: soundLit }">
             <span class="row-label">{{ t.sound }}</span>
-            <div class="segmented" :class="hasSung && !recordings.length ? 'two' : 'sounds'" role="group" :aria-label="t.sound"
+            <div class="segmented" :class="soundButtons === 2 ? 'two' : 'sounds'" role="group" :aria-label="t.sound"
               data-testid="sound-choice">
               <button type="button" :class="{ on: shownSound === 'piano' }" :aria-pressed="shownSound === 'piano'"
                 @click="setSound('piano')">{{ t.piano }}</button>
               <button v-if="hasSung" type="button" :class="{ on: shownSound === 'sung' }" :aria-pressed="shownSound === 'sung'"
                 @click="setSound('sung')">{{ t.sung }}<span v-if="soundLit" class="sung-dot"
                   data-testid="sung-dot-choice"></span></button>
-              <button v-for="r in recordings" :key="r.id" type="button" :class="{ on: shownSound === recSound(r) }"
-                :aria-pressed="shownSound === recSound(r)" :data-testid="`concert-${r.id}`"
-                @click="setSound(recSound(r))">{{ r.name }}</button>
+              <button v-if="concertChoice" type="button" :class="{ on: shownSound.startsWith('rec:') }"
+                :aria-pressed="shownSound.startsWith('rec:')" data-testid="concert-choice"
+                @click="setSound(recSound(concertChoice))">{{ t.concertChoice }}</button>
             </div>
+          </div>
+          <div v-if="concert && recordings.length > 1" class="setting">
+            <span class="row-label">{{ t.concertPick }}</span>
+            <select class="concert-pick" :value="`rec:${concert}`" :aria-label="t.concertPick" data-testid="concert-pick"
+              @change="setSound(($event.target as HTMLSelectElement).value)">
+              <option v-for="r in recordings" :key="r.id" :value="recSound(r)">{{ r.name }}</option>
+            </select>
           </div>
           <div v-if="soundLit" class="mode-hint sung-tip">{{ t.sungTip }}</div>
           <div v-if="switching" class="mode-hint">{{ concert ? t.loadingConcert : t.loadingSinging }}</div>
@@ -1849,7 +1864,7 @@ const pressBubbleStyle = computed(() => {
             <!-- The voice's terms: credit it wherever its singing plays (AGENTS.md). -->
             <span v-if="switching && concert" class="info-credits sung-loading">{{ t.loadingConcert }}</span>
             <span v-else-if="switching && sound === 'sung'" class="info-credits sung-loading">{{ t.loadingSinging }}</span>
-            <span v-else-if="playerKind === 'concert' && playingConcert" class="info-credits concert-name">{{ playingConcert.name }}</span>
+            <span v-else-if="playerKind === 'concert' && playingConcert" class="info-credits concert-name" data-testid="concert-name">{{ playingConcert.name }}</span>
             <span v-else-if="playerKind === 'sung'" class="info-credits sung-credit">{{ sungCredit(song.parts) }}</span>
           </div>
           <button type="button" class="own" :aria-label="t.changePart" @click="askPart = true">

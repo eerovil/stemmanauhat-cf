@@ -40,9 +40,13 @@ test("recording files: only the private choir's own, for the version live now, a
   expect((await fetchIn(page, "/recordings/naiskuoro/kokeilu/kevatkonsertti-2026/c0ffee12/timing.json")).status).toBe(403);
 
   const song = await page.evaluate(async () => (await (await fetch("/api/songs/jm/kokeilu")).json()) as { recordings: unknown });
+  // Newest first; the line-up of an older version is left out.
   expect(song.recordings).toEqual([{
     id: "kevatkonsertti-2026", name: "Kevätkonsertti 2026", recordedOn: "2026-05-16", duration: 22,
     base: `${"/recordings/jm/kokeilu/kevatkonsertti-2026/c0ffee12"}/`,
+  }, {
+    id: "syyskonsertti-2025", name: "Syyskonsertti 2025", recordedOn: "2025-11-22", duration: 22,
+    base: "/recordings/jm/kokeilu/syyskonsertti-2025/c0ffee12/",
   }]);
   const open = await page.evaluate(async () => (await (await fetch("/api/songs/public/esittely")).json()) as { recordings: unknown });
   expect(open.recordings).toEqual([]);
@@ -57,9 +61,10 @@ test("Ääni's recording plays at the same note, hides tempo and mix, and Piano 
   // Piano 5 s is bar 3, beat 2; the recording plays it at 1 + 2 × 2.5 + 2 × 0.625 = 7.25 s.
   await seekTo(page, 5);
   await expect(page.getByTestId("time")).toHaveText("0:05");
-  await sound.getByRole("button", { name: "Kevätkonsertti 2026" }).click();
+  await sound.getByRole("button", { name: "Konsertti" }).click();
   await expect(gains(page)).toHaveAttribute("data-player", "concert");
-  await expect(sound.getByRole("button", { name: "Kevätkonsertti 2026" })).toHaveAttribute("aria-pressed", "true");
+  await expect(sound.getByRole("button", { name: "Konsertti" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("concert-pick")).toHaveValue("rec:kevatkonsertti-2026");
   await expect(page.getByTestId("time")).toHaveText("0:07");
   await expect(page.locator(".dock")).toContainText("/ 0:22");
   await expect(page.getByRole("group", { name: "Tempo" })).toHaveCount(0);
@@ -78,7 +83,7 @@ test("Ääni's recording plays at the same note, hides tempo and mix, and Piano 
 test("the recording plays by itself, whatever the part", async ({ page }) => {
   await openKokeilu(page);
   await page.getByRole("button", { name: "Säädöt" }).click();
-  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Kevätkonsertti 2026" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Konsertti" }).click();
   await expect(gains(page)).toHaveAttribute("data-player", "concert");
   await expect(page.getByText("Konserttitallenne soi omassa tempossaan.")).toBeVisible();
   await expect(page.getByTestId("concert-piano")).toHaveCount(0);
@@ -130,4 +135,22 @@ test("a loop that is not playing stays with its own sound when the sound changes
   await expect(page.getByTestId("loop-cleared")).toHaveCount(0);
   expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).loops, MEMORY))
     .toEqual({ "kevatkonsertti-2026": { from: 3, to: 4 } });
+});
+
+test("Konsertti plays the newest recording; the list picks another, and Konsertti comes back to it", async ({ page }) => {
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  const sound = page.getByRole("group", { name: "Ääni" });
+  await sound.getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  const pick = page.getByTestId("concert-pick");
+  await expect(pick.locator("option")).toHaveText(["Kevätkonsertti 2026", "Syyskonsertti 2025"]);
+  await pick.selectOption({ label: "Syyskonsertti 2025" });
+  await expect(page.getByTestId("concert-name")).toHaveText("Syyskonsertti 2025");
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBe("syyskonsertti-2025");
+  await sound.getByRole("button", { name: "Piano" }).click();
+  await expect(pick).toHaveCount(0);
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  await sound.getByRole("button", { name: "Konsertti" }).click();
+  await expect(pick).toHaveValue("rec:syyskonsertti-2025");
 });
