@@ -147,6 +147,20 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("the cut ends while the choir sings", out)
         out, _ = run([silence(1), sung(2.0), silence(1)], 1)
         self.assertNotIn("while the choir sings", out)
+        # a short pickup note before a breath is still singing
+        out, _ = run([tone(CHORDS[3], 0.3), silence(0.7), sung(2.0), silence(1)], 1)
+        self.assertIn("the cut starts while the choir sings", out)
+
+    def test_cut_with_no_singing(self):
+        """Silence and applause only: it says so, not that the cut is inside the singing."""
+        with tempfile.TemporaryDirectory() as d:
+            song = os.path.join(d, "song"); os.mkdir(song); score(song)
+            wav = os.path.join(d, "c.wav"); soundfile.write(wav, np.concatenate([silence(4), applause(3), silence(3)]), SR)
+            out = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", "0",
+                                  "--end", "10", "--verses", "1", "--song", song, "--song-prefix", "x",
+                                  "--out", os.path.join(d, "out")], capture_output=True, text=True).stdout
+        self.assertIn("no singing found", out)
+        self.assertNotIn("while the choir sings", out)
 
     def test_verses_must_be_one_or_more(self):
         r = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", "x", "--start", "0",
