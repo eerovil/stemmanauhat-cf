@@ -391,3 +391,62 @@ test("Konsertti plays the newest recording; the list picks another, and Konsertt
   await sound.getByRole("button", { name: "Konsertti" }).click();
   await expect(pick).toHaveValue("rec:syyskonsertti-2025");
 });
+
+test("Konsertti follows the singer to the next song: the same concert, else the newest; Piano ends it", async ({ page }) => {
+  const SETTINGS = "stemmanauhat:settings";
+  /** Forgets what Kokeilulaulu itself remembers, except the part, so only the carried choice counts. */
+  const forgetSong = () => page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ part: "Tenori" })), MEMORY);
+  const carried = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "{}").concert, SETTINGS);
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.getByTestId("concert-pick").selectOption({ label: "Syyskonsertti 2025" });
+  await expect(page.getByTestId("concert-name")).toHaveText("Syyskonsertti 2025");
+  expect(await carried()).toBe("syyskonsertti-2025");
+
+  // A song without a recording for its version now plays the piano, and the choice stays carried.
+  await page.goto("/c/jm/iltalaulu");
+  await choosePartIfAsked(page, "Tenori");
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  expect(await carried()).toBe("syyskonsertti-2025");
+
+  // The next song with a recording opens on the same concert, without a memory of its own.
+  await forgetSong();
+  await openKokeilu(page);
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await expect(page.getByTestId("concert-pick")).toHaveValue("rec:syyskonsertti-2025");
+
+  // A concert this song was not recorded at: the newest of its own.
+  await page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ concert: "joulukonsertti-2025" })), SETTINGS);
+  await forgetSong();
+  await openKokeilu(page);
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await expect(page.getByTestId("concert-pick")).toHaveValue("rec:kevatkonsertti-2026");
+
+  // Piano ends it for every song, also one that remembers a recording of its own.
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  expect(await carried()).toBeNull();
+  await page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ part: "Tenori", concert: "kevatkonsertti-2026" })), MEMORY);
+  await openKokeilu(page);
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+});
+
+test("a carried recording that fails as the song opens leaves the piano playing and the choice carried", async ({ page }) => {
+  await page.route("**/recordings/jm/kokeilu/kevatkonsertti-2026/**", (route) => route.fulfill({ status: 404, body: "" }));
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("stemmanauhat:settings")) {
+      localStorage.setItem("stemmanauhat:settings", JSON.stringify({ concert: "kevatkonsertti-2026" }));
+    }
+  });
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await expect(page.getByText("Tallennetta ei saatu soimaan.")).toBeVisible();
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  await expect(page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" })).toHaveAttribute("aria-pressed", "true");
+  // The next song, or this one when the network is back, tries the concert again.
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("stemmanauhat:settings")!).concert)).toBe("kevatkonsertti-2026");
+});
