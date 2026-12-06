@@ -300,6 +300,12 @@ export interface CarriedSettings {
   rate?: number;
   /** "sung": play a song's sung parts when it has them; the piano otherwise (the default). */
   sound?: "piano" | "sung";
+  /**
+   * Ääni › Konsertti (eeron-omat-taskit#350): the concert last chosen, by its recording id, which is
+   * the same on every song recorded there. A song with a recording opens on one; a song without
+   * plays `sound`. null once Piano or Laulu is chosen; absent on a browser that never chose since.
+   */
+  concert?: string | null;
   /** Säädöt › Lisäasetukset (#117): dB the sung parts sing louder an octave lower, 0–12. */
   lowLouder?: number;
   /** The key that sings as recorded: middle C (60), the song's mean or the moment's. */

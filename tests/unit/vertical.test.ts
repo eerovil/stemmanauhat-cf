@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lineOffset, withLyrics } from "../../src/client/player/vertical";
+import { hiddenDockOffset, lineOffset, withLyrics } from "../../src/client/player/vertical";
 
 describe("the one-line view's place up and down (eeron-omat-taskit#345)", () => {
   it("puts the spare room 40 % above and 60 % below a line that fits", () => {
@@ -44,5 +44,30 @@ describe("a staff's span with its lyrics", () => {
     const out = withLyrics(new Map([["a", { top: 0, bottom: 200 }], ["b", { top: 150, bottom: 300 }]]), 250);
     expect(out.get("a")).toEqual({ top: 0, bottom: 200 });
     expect(out.get("b")).toEqual({ top: 150, bottom: 300 });
+  });
+});
+
+describe("hiddenDockOffset", () => {
+  // The dock takes 65 px: the box is 250 px with it and 315 px without.
+  const shown = (score: number, span: { top: number; bottom: number }) => lineOffset(250, score, span);
+  it("does not move a line that fits", () => {
+    const s = shown(200, { top: 0, bottom: 50 });
+    expect(hiddenDockOffset(s, 315, 200)).toBe(s);
+  });
+  it("keeps the place of a line centred on a middle staff, showing more below", () => {
+    const s = shown(500, { top: 200, bottom: 300 });
+    expect(s).toBe(125);
+    expect(hiddenDockOffset(s, 315, 500)).toBe(125);
+  });
+  it("keeps the top staff's line at the top", () => {
+    expect(hiddenDockOffset(shown(500, { top: 0, bottom: 80 }), 315, 500)).toBe(0);
+  });
+  it("slides down for the bottom staff instead of leaving white below", () => {
+    const s = shown(500, { top: 420, bottom: 500 });
+    expect(s).toBe(250);
+    expect(hiddenDockOffset(s, 315, 500)).toBe(185);
+  });
+  it("shows the whole line from its top once it fits without the dock", () => {
+    expect(hiddenDockOffset(shown(300, { top: 220, bottom: 300 }), 315, 300)).toBe(0);
   });
 });

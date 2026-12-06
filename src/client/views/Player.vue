@@ -18,7 +18,7 @@ import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { playheadAt } from "../player/signature";
-import { lineOffset } from "../player/vertical";
+import { hiddenDockOffset, lineOffset } from "../player/vertical";
 import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
@@ -94,6 +94,31 @@ const dockHeight = ref(0);
 const dockObserver = new ResizeObserver(([entry]) => {
   dockHeight.value = entry ? (entry.target as HTMLElement).offsetHeight : 0;
 });
+/** A phone held sideways: a touch screen wider than tall and short (a tablet is taller; a computer has a mouse). */
+const SIDEWAYS = "(orientation: landscape) and (max-height: 500px) and (pointer: coarse)";
+const sidewaysQuery = window.matchMedia(SIDEWAYS);
+const sideways = ref(sidewaysQuery.matches);
+const onSideways = (e: MediaQueryListEvent) => { sideways.value = e.matches; };
+sidewaysQuery.addEventListener("change", onSideways);
+/**
+ * On a phone held sideways the dock slides away while the song plays, so more staves fit, and comes
+ * back on any pause (eeron-omat-taskit#346). A finger drag that will play on keeps it away.
+ */
+const dockHidden = computed(() => sideways.value && buttonPlaying.value && !sheetOpen.value && !askPart.value && !flagging.value);
+/** The sung voices' credit must show whenever they play (AGENTS.md): a strip of its own while the dock is hidden. */
+const creditStrip = computed(() => dockHidden.value && playerKind.value === "sung");
+const CREDIT_STRIP = 21;
+/** The bottom strip's measured height: the credit, the 3px line under it and the phone's safe area. */
+const miniBar = ref<HTMLElement | null>(null);
+const miniBarHeight = ref(0);
+const miniBarObserver = new ResizeObserver(([entry]) => {
+  miniBarHeight.value = entry ? (entry.target as HTMLElement).offsetHeight : 0;
+});
+watch(miniBar, (el, old) => { if (old) miniBarObserver.unobserve(old); if (el) miniBarObserver.observe(el); });
+/** The room the dock takes at the bottom of the screen now: only the credit strip's while it is hidden. */
+const dockRoom = computed(() => (dockHidden.value ? (creditStrip.value ? miniBarHeight.value || CREDIT_STRIP + 3 : 0) : dockHeight.value));
+// "Oma": the line being sung may sit where the returning dock goes, so the next frame checks it again.
+watch(dockHidden, () => { lastTop = -1; });
 
 /** Where the sung note sits across the one-line view (pixels): right of the pinned signs, by zoom (signature.ts). */
 function playheadX(width: number): number {
@@ -408,9 +433,11 @@ onMounted(async () => {
     lockScreen.setRate(playRate.value);
     track("song_open", where());
     window.addEventListener("pagehide", leaving);
-    // A recording chosen for this song plays again; else singing, if chosen.
-    const rememberedConcert = recordings.value.find((r) => r.id === memory.concert);
-    if (rememberedConcert) { concert.value = lastConcert.value = rememberedConcert.id; void loadConcert(rememberedConcert); }
+    // Konsertti follows the singer from song to song (eeron-omat-taskit#350): the same concert when
+    // this song was recorded there, else the one last chosen for this song, else the newest. Before
+    // the choice was carried, only the recording chosen for this song opened again.
+    const rememberedConcert = openingConcert(carried.concert, memory.concert);
+    if (rememberedConcert) { concert.value = lastConcert.value = rememberedConcert.id; void loadConcert(rememberedConcert, true); }
     else if (sound.value === "sung" && hasSung.value) void loadSung();
     // The score box exists only once loading is false.
     await new Promise(requestAnimationFrame);
@@ -554,7 +581,7 @@ let concertLoad = 0;
  * put in at the same note: the place, the practice loop and the score's scrolling move to the
  * recording's timing. A load that fails leaves the old sound playing, and the Ääni choice says so.
  */
-async function loadConcert(rec: Recording) {
+async function loadConcert(rec: Recording, opening = false) {
   const s = song.value;
   if (!s) return;
   const load = ++concertLoad;
@@ -562,6 +589,7 @@ async function loadConcert(rec: Recording) {
   switching.value = true;
   concertFailed.value = false;
   let player: ConcertPlayer | null = null;
+  let singInstead = false;
   try {
     const [{ ConcertPlayer }, timingJson] = await Promise.all([
       import("../player/concert"),
@@ -588,11 +616,15 @@ async function loadConcert(rec: Recording) {
     if (load === concertLoad) {
       concertFailed.value = true;
       // The choice goes back to what still plays, so the list and the next visit do not name the failed one.
-      keepPlayingChoice(sound.value);
+      // One that fails as the song opens leaves the carried and the song's choice as they were.
+      keepPlayingChoice(sound.value, !opening);
+      // Laulu carried with it: the song sings, as it would have without the recording.
+      singInstead = opening && sound.value === "sung" && hasSung.value;
     }
   } finally {
     if (load === concertLoad) switching.value = false;
   }
+  if (singInstead) void loadSung();
 }
 
 /**
@@ -653,6 +685,10 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame);
   cancelLoopWake?.();
   dockObserver.disconnect();
+  miniBarObserver.disconnect();
+  document.removeEventListener("click", onTapStart, true);
+  document.removeEventListener("click", onPageTap);
+  sidewaysQuery.removeEventListener("change", onSideways);
   window.removeEventListener("resize", onResize);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("keyup", onKey);
@@ -823,7 +859,7 @@ function setStyle(el: HTMLElement, name: "transform" | "width" | "height", value
 function keepInView(top: number, bottom: number) {
   const box = scoreBox.value;
   if (!box || lineInView(top, bottom, window.innerHeight)) return;
-  const visible = window.innerHeight - dockHeight.value;
+  const visible = window.innerHeight - dockRoom.value;
   const lineTop = box.getBoundingClientRect().top + window.scrollY + top;
   window.scrollTo({ top: Math.max(0, lineTop - visible * 0.2), behavior: "smooth" });
 }
@@ -833,7 +869,7 @@ function lineInView(top: number, bottom: number, height: number): boolean {
   const box = scoreBox.value;
   if (!box || singleLine.value) return false;
   const pageTop = box.getBoundingClientRect().top + window.scrollY;
-  const visible = height - dockHeight.value;
+  const visible = height - dockRoom.value;
   return pageTop + top >= window.scrollY + 16 && pageTop + bottom <= window.scrollY + visible - 16;
 }
 
@@ -891,17 +927,24 @@ function leavePieces(wrap: HTMLElement | null) {
 }
 
 /**
- * The line never scrolls up and down: it is placed by `lineOffset` (player/vertical.ts),
- * keeping your own staff and its lyrics in view at every size (eeron-omat-taskit#345).
- * It is placed as if the address bar were shown, so the bar hiding only adds room below
- * the line instead of moving it (#93).
+ * The line never scrolls up and down (`lineOffset`, player/vertical.ts): your own staff and its
+ * lyrics stay in view at every size (eeron-omat-taskit#345). It is placed as if the address bar
+ * were shown, so the bar hiding only adds room below the line instead of moving it (#93); the
+ * dock sliding away while playing sideways does the same as far as it can (`hiddenDockOffset`).
  */
 function verticalOffset(clientHeight: number): number {
   if (!score) return 0;
   // 0 in a browser without `svh`, which then places the line in the whole box.
   const small = smallViewport.value?.offsetHeight || window.innerHeight;
-  const boxHeight = clientHeight - Math.max(0, window.innerHeight - small);
-  return lineOffset(boxHeight, score.height, score.partSpan(staffOf(song.value!.parts, myPart.value)));
+  // The room the page leaves for the dock as drawn now: in the frame the dock hides or returns,
+  // Vue has not yet applied the new padding, so the box is still its old height.
+  const page = scrollBox.value?.parentElement;
+  const applied = page ? parseFloat(page.style.paddingBottom) || 0 : dockRoom.value;
+  const boxHeight = clientHeight + applied - dockRoom.value - Math.max(0, window.innerHeight - small);
+  const span = score.partSpan(staffOf(song.value!.parts, myPart.value));
+  if (!dockHidden.value) return lineOffset(boxHeight, score.height, span);
+  const shown = lineOffset(boxHeight - (dockHeight.value - dockRoom.value), score.height, span);
+  return hiddenDockOffset(shown, boxHeight, score.height);
 }
 
 /** Sets the note size from the −/+ buttons, or, with `final` false, while a pinch goes on. */
@@ -1166,17 +1209,27 @@ async function setSound(next: string) {
   if (!song.value || !mixer) return;
   const rec = recordings.value.find((r) => recSound(r) === next);
   if (rec) {
-    if (concert.value === rec.id && (switching.value || shownSound.value === next)) return;
+    if (concert.value === rec.id && (switching.value || shownSound.value === next)) {
+      // Already playing (opened from this song's own memory or as its newest): the tap still
+      // makes it the concert the next songs open on.
+      carrySettings({ concert: rec.id });
+      return;
+    }
     concert.value = rec.id;
     lastConcert.value = rec.id;
     rememberSong(props.choir, props.slug, { concert: rec.id });
+    carrySettings({ concert: rec.id });
     track("sound_choice", { ...where(), value: "concert" });
     noteSetting("sound", () => "concert");
     await loadConcert(rec);
     return;
   }
   if (next !== "piano" && next !== "sung") return;
-  if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) return;
+  if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) {
+    // Already playing, as after a carried recording that failed as the song opened: it still ends Konsertti.
+    carrySettings({ concert: null });
+    return;
+  }
   const load = ++concertLoad;
   const before = sound.value;
   const fromConcert = playerKind.value === "concert";
@@ -1187,7 +1240,7 @@ async function setSound(next: string) {
     rememberSong(props.choir, props.slug, { concert: undefined });
   }
   sound.value = next;
-  carrySettings({ sound: next });
+  carrySettings({ sound: next, concert: null });
   if (next === "sung") endSungDot();
   track("sound_choice", { ...where(), value: next });
   noteSetting("sound", () => next);
@@ -1225,13 +1278,23 @@ async function setSound(next: string) {
   }
 }
 
+/** The recording a song opens on, from the carried Konsertti choice and this song's own memory. */
+function openingConcert(carriedConcert: string | null | undefined, songConcert: string | undefined): Recording | null {
+  const find = (id: string | null | undefined) => recordings.value.find((r) => r.id === id) ?? null;
+  if (carriedConcert === undefined) return find(songConcert);
+  if (carriedConcert === null) return null;
+  return find(carriedConcert) ?? find(songConcert) ?? recordings.value[0] ?? null;
+}
+
 /** After a failed switch: the choice goes back to the sound still playing, and so does its memory. */
-function keepPlayingChoice(before: string) {
+function keepPlayingChoice(before: string, carry = true) {
   const rec = playerKind.value === "concert" ? playingConcert.value : null;
   concert.value = rec?.id ?? null;
   if (rec) lastConcert.value = rec.id;
   sound.value = before === "sung" ? "sung" : "piano";
-  carrySettings({ sound: sound.value });
+  // A recording that failed as the song opened leaves both choices as they were, to try again.
+  if (!carry) return;
+  carrySettings({ sound: sound.value, concert: rec?.id ?? null });
   rememberSong(props.choir, props.slug, { concert: rec?.id });
 }
 
@@ -1443,7 +1506,7 @@ function closePanels() {
 
 /**
  * A tap on the score plays or pauses; in the "Oma" page view a tap on a note
- * moves there instead. With a panel open it just closes the panel.
+ * moves there instead (not while the dock is hidden: then a tap pauses). With a panel open it just closes the panel.
  */
 function onScoreClick(event: MouseEvent) {
   if (pressJustOpened) { pressJustOpened = false; return; }
@@ -1451,9 +1514,31 @@ function onScoreClick(event: MouseEvent) {
   if (dragJustEnded) { dragJustEnded = false; return; }
   if (showHint.value) dismissHint();
   if (sheetOpen.value) { closePanels(); return; }
-  if (!singleLine.value && seekToNote(event)) return;
+  // With the dock hidden, a tap must pause: it is the way back to the dock.
+  if (!singleLine.value && !dockHidden.value && seekToNote(event)) return;
   void togglePlay();
 }
+
+/**
+ * While the dock is hidden, a tap anywhere that is not a control pauses: it is the way back to the
+ * dock. The score has its own tap (onScoreClick); the loop handles stop theirs; the bar-hold menu,
+ * the panels' backdrops, the hint card and every button, link or field keep their own.
+ * Whether the dock was hidden is read as the tap begins (capture phase), before any handler of the
+ * tap runs: a backdrop that closes Säädöt, or the play button, hides the dock during the same click.
+ */
+const OWN_TAP = "button, a, input, select, textarea, label, [role='menu'], .press-scrim, .backdrop, .picker-backdrop, .hint-card";
+let hiddenAtTap = false;
+function onTapStart() { hiddenAtTap = dockHidden.value && !pressMenu.value; }
+function onPageTap(event: MouseEvent) {
+  if (!hiddenAtTap) return;
+  hiddenAtTap = false;
+  // The path as dispatched: an element the tap removed still names its old ancestors here.
+  const path = event.composedPath().filter((el): el is Element => el instanceof Element);
+  if (path.some((el) => el === scoreBox.value || el.matches(OWN_TAP))) return;
+  onScoreClick(event);
+}
+document.addEventListener("click", onTapStart, true);
+document.addEventListener("click", onPageTap);
 
 /** Moves to the note tapped, in the play-through nearest now; playing or paused stays as it was. */
 function seekToNote(event: MouseEvent): boolean {
@@ -1672,7 +1757,7 @@ const pressBubbleStyle = computed(() => {
   if (!m) return {};
   const w = Math.min(PRESS_MENU_WIDTH, window.innerWidth - 16);
   const left = Math.min(Math.max(8, m.x - w / 2), window.innerWidth - w - 8);
-  const floor = window.innerHeight - dockHeight.value;
+  const floor = window.innerHeight - dockRoom.value;
   const below = floor - m.bottom - 2 * PRESS_GAP;
   const above = m.top - 2 * PRESS_GAP;
   if (below >= PRESS_MENU_FITS || below >= above) {
@@ -1688,7 +1773,7 @@ const pressBubbleStyle = computed(() => {
 <template>
   <RefusedView v-if="refused" :status="refused" :email="me?.email" />
   <main v-else class="player" :class="{ 'one-line': singleLine }"
-    :style="{ paddingBottom: `${dockHeight + (singleLine ? 0 : 16)}px` }">
+    :style="{ paddingBottom: `${dockRoom + (singleLine ? 0 : 16)}px` }">
     <div ref="smallViewport" class="small-viewport" aria-hidden="true"></div>
     <p v-if="loading" class="hint page">{{ loadingNote || t.loading }}</p>
     <p v-else-if="failure" class="error page" role="alert">
@@ -1742,9 +1827,10 @@ const pressBubbleStyle = computed(() => {
       </template>
 
       <!-- A one-time hint: a small card above the dock, like the other sheets. -->
-      <div v-if="showHint && !askPart && !sheetOpen && !flagging" class="hint-card" role="note" :style="{ bottom: `${dockHeight + 12}px` }">
+      <div v-if="showHint && !askPart && !sheetOpen && !flagging" class="hint-card" role="note" :style="{ bottom: `${dockRoom + 12}px` }">
         <ul>
-          <li v-if="singleLine"><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapPlay }}</span></li>
+          <!-- With the dock hidden a tap pauses in "Oma" too (onScoreClick). -->
+          <li v-if="singleLine || dockHidden"><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapPlay }}</span></li>
           <li v-else><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapMove }}</span></li>
           <li v-if="singleLine"><Icon name="scroll" :size="20" /><span><b>{{ t.dragWord }}</b>{{ t.dragMove }}</span></li>
           <li><Icon name="loop" :size="20" /><span><b>{{ t.holdWord }}</b>{{ t.holdMenu }}</span></li>
@@ -1896,13 +1982,23 @@ const pressBubbleStyle = computed(() => {
         </template>
       </div>
 
-      <div v-if="flagThanks" class="hint-card" role="status" :style="{ bottom: `${dockHeight + 12}px` }">
+      <div v-if="flagThanks" class="hint-card" role="status" :style="{ bottom: `${dockRoom + 12}px` }">
         <span class="flag-thanks">{{ t.flagThanks }}</span>
         <button type="button" @click="flagThanks = false">{{ t.gotIt }}</button>
       </div>
 
       <!-- The dock: the position line on its top edge, then one row. -->
-      <section ref="dock" class="dock" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
+      <!-- While the dock is hidden: a thin line on the bottom edge shows how far the song has gone. -->
+      <div v-if="dockHidden" ref="miniBar" class="mini-bar">
+        <div v-if="creditStrip" class="mini-credit" data-testid="mini-credit" :style="{ height: `${CREDIT_STRIP}px` }">{{ sungCredit(song.parts) }}</div>
+        <div class="mini-progress" data-testid="mini-progress" aria-hidden="true"
+          :style="{ '--fill': `${duration ? (now / duration) * 100 : 0}%` }">
+          <div v-if="loopSpan && duration" class="mini-loop"
+            :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
+        </div>
+      </div>
+
+      <section ref="dock" class="dock" :class="{ hidden: dockHidden }" :inert="dockHidden" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
         :data-loop-starts="loopStarts">
         <div v-if="loopSpan && duration" class="loop-band" data-testid="loop-band" aria-hidden="true"
           :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>

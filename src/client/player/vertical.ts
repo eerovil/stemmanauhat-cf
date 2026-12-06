@@ -36,3 +36,13 @@ export function withLyrics<K>(
     return [key, { top: span.top, bottom: Math.max(span.bottom, next) }];
   }));
 }
+
+/**
+ * While the dock is hidden (playing on a phone held sideways, eeron-omat-taskit#346) the box is
+ * taller. The line keeps the place it had with the dock, so nothing jumps and the new room shows
+ * more staves below; only when that would leave white below the score's end does it slide down,
+ * showing more staves above.
+ */
+export function hiddenDockOffset(shownOffset: number, boxHeight: number, scoreHeight: number): number {
+  return Math.min(shownOffset, Math.max(0, scoreHeight - boxHeight));
+}

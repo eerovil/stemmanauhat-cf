@@ -6,3 +6,4 @@ test-results/
 playwright-report/
 tests/fixtures/seed.generated.sql
 .pnpm-store/
+__pycache__/
