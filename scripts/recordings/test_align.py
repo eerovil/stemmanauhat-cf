@@ -62,7 +62,7 @@ def sung(bar: float, loud: float = 0.2, rest: float = 0.0, rest_bars: tuple = ()
 
 
 def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tuple = (0,),
-        every: bool = False, bar: float = BAR) -> tuple[str, list]:
+        every: bool = False, bar: float = BAR, start: float = 0.0, end: float | None = None) -> tuple[str, list]:
     """align.py's printout and the bar starts it wrote (every point with every), for audio made of parts."""
     with tempfile.TemporaryDirectory() as d:
         song = os.path.join(d, "song")
@@ -72,8 +72,8 @@ def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tupl
         y = np.concatenate(parts)
         soundfile.write(wav, y, SR)
         out = subprocess.run(
-            [sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", "0",
-             "--end", str(len(y) / SR), "--verses", str(verses), "--song", song,
+            [sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", str(start),
+             "--end", str(len(y) / SR if end is None else end), "--verses", str(verses), "--song", song,
              "--song-prefix", "songs/test/song/1/", "--out", os.path.join(d, "out")],
             capture_output=True, text=True, check=True).stdout
         points = json.load(open(os.path.join(d, "out", "timing.json")))["points"]
@@ -91,12 +91,14 @@ class EndToEnd(unittest.TestCase):
         out, bars = run([silence(3), sung(2.0), silence(1)], 1)
         self.assertNear(bars, [3, 5, 7, 9])
         self.assertNotIn("while the choir sings", out)  # a cut already in the pauses gets no warning
+        self.assertNotIn("ASK:", out)
 
     def test_applause_lead_in(self):
         """Applause as loud as the singing is not taken for it (Eero, #344)."""
         out, bars = run([applause(4), silence(1), sung(2.0), applause(3)], 1)
         self.assertNear(bars, [5, 7, 9, 11])
         self.assertNotIn("while the choir sings", out)  # a cut already in the pauses gets no warning
+        self.assertNotIn("ASK:", out)
 
     def test_pause_between_verses(self):
         """The score waits through the breath between verses."""
@@ -152,6 +154,26 @@ class EndToEnd(unittest.TestCase):
         # a short pickup note before a breath is still singing
         out, _ = run([tone(CHORDS[3], 0.3), silence(0.7), sung(2.0), silence(1)], 1)
         self.assertIn("the cut starts while the choir sings", out)
+
+    def test_singing_just_outside_the_cut(self):
+        """A cut in a short breath, with singing on past it, asks for a person (Es ist ein Ros, #344)."""
+        # 1 s quiet, a verse (1-9 s), a 0.6 s breath, more singing (9.6-17.6 s), 3 s quiet
+        parts = [silence(1), sung(2.0), silence(0.6), sung(2.0), silence(3)]
+        out, _ = run(parts, 1, end=9.3)
+        self.assertIn("ASK: only a 0.6 s pause between the cut's last singing and singing after the cut", out)
+        self.assertNotIn("singing before the cut", out)
+        out, _ = run(parts, 1, start=9.3)
+        self.assertIn("ASK: only a 0.6 s pause between singing before the cut and its first singing", out)
+        self.assertNotIn("singing after the cut", out)
+        # a real pause between songs asks nothing
+        out, _ = run([silence(1), sung(2.0), silence(2.5), sung(2.0), silence(1)], 1, end=10.2)
+        self.assertNotIn("ASK:", out)
+        # a much louder song next door does not hide the cut's own quiet singing
+        out, _ = run([silence(1), sung(2.0, loud=0.01), silence(0.6), sung(2.0, loud=0.8), silence(1)], 1, end=9.3)
+        self.assertIn("ASK: only a 0.6 s pause", out)
+        # a cough just past a real pause is not singing
+        out, _ = run([silence(1), sung(2.0), silence(1.0), tone(CHORDS[0], 0.2, 0.5), silence(3)], 1, end=9.5)
+        self.assertNotIn("ASK:", out)
 
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""
