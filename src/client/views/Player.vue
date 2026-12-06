@@ -680,6 +680,7 @@ onBeforeUnmount(() => {
   cancelLoopWake?.();
   dockObserver.disconnect();
   miniBarObserver.disconnect();
+  document.removeEventListener("click", onTapStart, true);
   document.removeEventListener("click", onPageTap);
   sidewaysQuery.removeEventListener("change", onSideways);
   window.removeEventListener("resize", onResize);
@@ -1494,16 +1495,22 @@ function onScoreClick(event: MouseEvent) {
 /**
  * While the dock is hidden, a tap anywhere that is not a control pauses: it is the way back to the
  * dock. The score has its own tap (onScoreClick); the loop handles stop theirs; the bar-hold menu,
- * its backdrop, the hint card and every button, link or field keep their own.
+ * the panels' backdrops, the hint card and every button, link or field keep their own.
+ * Whether the dock was hidden is read as the tap begins (capture phase), before any handler of the
+ * tap runs: a backdrop that closes Säädöt, or the play button, hides the dock during the same click.
  */
-const OWN_TAP = "button, a, input, select, textarea, label, [role='menu'], .press-scrim, .hint-card";
+const OWN_TAP = "button, a, input, select, textarea, label, [role='menu'], .press-scrim, .backdrop, .picker-backdrop, .hint-card";
+let hiddenAtTap = false;
+function onTapStart() { hiddenAtTap = dockHidden.value && !pressMenu.value; }
 function onPageTap(event: MouseEvent) {
-  if (!dockHidden.value || pressMenu.value) return;
-  // The path as dispatched: the play button that hid the dock may swap its icon before this runs.
+  if (!hiddenAtTap) return;
+  hiddenAtTap = false;
+  // The path as dispatched: an element the tap removed still names its old ancestors here.
   const path = event.composedPath().filter((el): el is Element => el instanceof Element);
   if (path.some((el) => el === scoreBox.value || el.matches(OWN_TAP))) return;
   onScoreClick(event);
 }
+document.addEventListener("click", onTapStart, true);
 document.addEventListener("click", onPageTap);
 
 /** Moves to the note tapped, in the play-through nearest now; playing or paused stays as it was. */

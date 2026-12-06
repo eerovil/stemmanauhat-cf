@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { choosePartIfAsked, mixedVoices, shownScore } from "./helpers";
+import { choosePartIfAsked, hold, mixedVoices, shownScore } from "./helpers";
 
 // On a phone held sideways the dock slides away while the song plays, so more staves fit, and
 // comes back on any pause (eeron-omat-taskit#346).
@@ -177,4 +177,28 @@ test("in \"Oma\", a tap below a page shorter than the screen pauses", async ({ p
   await page.mouse.click(300, 380);
   await expect(dock).not.toHaveClass(/hidden/);
   await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+});
+
+test("Säädöt opened from the bar-hold menu while playing sideways closes on its backdrop and plays on", async ({ page }) => {
+  await page.setViewportSize({ width: 839, height: 412 });
+  await page.goto("/c/public/esittely");
+  await choosePartIfAsked(page, "Tenori");
+  if (await page.getByRole("button", { name: "Selvä" }).isVisible()) await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  const dock = page.locator(".dock");
+  await expect(dock).toHaveClass(/hidden/);
+  const box = (await page.getByTestId("score-scroll").boundingBox())!;
+  await hold(page, box.x + box.width / 2, box.y + 40);
+  const menu = page.getByTestId("press-menu");
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: /Säädöt/ }).click();
+  await expect(page.getByRole("button", { name: "Sulje säädöt" })).toBeVisible();
+  await expect(dock).not.toHaveClass(/hidden/);
+  // A tap on the dimmed score above the sheet closes it; the music plays on and the dock goes again.
+  const sheet = (await page.locator(".sheet").boundingBox())!;
+  expect(sheet.y).toBeGreaterThan(4);
+  expect(await page.evaluate((y) => document.elementFromPoint(400, y)?.className, sheet.y / 2)).toBe("backdrop");
+  await page.mouse.click(400, sheet.y / 2);
+  await expect(page.getByRole("button", { name: "Sulje säädöt" })).toHaveCount(0);
+  await expect(dock).toHaveClass(/hidden/);
 });
