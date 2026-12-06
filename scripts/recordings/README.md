@@ -16,7 +16,7 @@ python3 -m venv ~/.local/share/stemmanauhat/align-venv
   --song-prefix songs/<choir>/<slug>/<version>/ --out <folder>
 ```
 
-`--start` and `--end` are seconds into the concert: put them in the pauses around the song, not on its first and last notes (it warns when a cut starts or ends on singing); `--verses` is how many times the printed
+`--start` and `--end` are seconds into the concert: put them in the pauses around the song, not on its first and last notes (it warns when a cut starts or ends on singing). A line starting `ASK:` means the choir sings again less than 1.5 s outside the cut: the pause may be a breath inside the song, with more of it past the cut, or the next song starts at once. Do not publish it: ask Eero which it is; `--verses` is how many times the printed
 music is sung. It also needs `ffmpeg`. Its tests use made-up audio only:
 `~/.local/share/stemmanauhat/align-venv/bin/python -m unittest scripts/recordings/test_align.py`. Quiet at either end is fine: the score starts where the
 singing starts. Applause at either end is left out too: it is told from singing by its
