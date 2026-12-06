@@ -18,6 +18,7 @@ import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { playheadAt } from "../player/signature";
+import { hiddenDockOffset, lineOffset } from "../player/vertical";
 import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
@@ -94,6 +95,19 @@ const dockHeight = ref(0);
 const dockObserver = new ResizeObserver(([entry]) => {
   dockHeight.value = entry ? (entry.target as HTMLElement).offsetHeight : 0;
 });
+/** A phone held sideways: wider than tall and short (a computer window or a tablet is taller). */
+const SIDEWAYS = "(orientation: landscape) and (max-height: 500px)";
+const sidewaysQuery = window.matchMedia(SIDEWAYS);
+const sideways = ref(sidewaysQuery.matches);
+const onSideways = (e: MediaQueryListEvent) => { sideways.value = e.matches; };
+sidewaysQuery.addEventListener("change", onSideways);
+/**
+ * On a phone held sideways the dock slides away while the song plays, so more staves fit, and comes
+ * back on any pause (eeron-omat-taskit#346). A finger drag that will play on keeps it away.
+ */
+const dockHidden = computed(() => sideways.value && buttonPlaying.value && !sheetOpen.value && !askPart.value && !flagging.value);
+/** The room the dock takes at the bottom of the screen now: none while it is hidden. */
+const dockRoom = computed(() => (dockHidden.value ? 0 : dockHeight.value));
 
 /** Where the sung note sits across the one-line view (pixels): right of the pinned signs, by zoom (signature.ts). */
 function playheadX(width: number): number {
@@ -653,6 +667,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame);
   cancelLoopWake?.();
   dockObserver.disconnect();
+  sidewaysQuery.removeEventListener("change", onSideways);
   window.removeEventListener("resize", onResize);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("keyup", onKey);
@@ -823,7 +838,7 @@ function setStyle(el: HTMLElement, name: "transform" | "width" | "height", value
 function keepInView(top: number, bottom: number) {
   const box = scoreBox.value;
   if (!box || lineInView(top, bottom, window.innerHeight)) return;
-  const visible = window.innerHeight - dockHeight.value;
+  const visible = window.innerHeight - dockRoom.value;
   const lineTop = box.getBoundingClientRect().top + window.scrollY + top;
   window.scrollTo({ top: Math.max(0, lineTop - visible * 0.2), behavior: "smooth" });
 }
@@ -833,7 +848,7 @@ function lineInView(top: number, bottom: number, height: number): boolean {
   const box = scoreBox.value;
   if (!box || singleLine.value) return false;
   const pageTop = box.getBoundingClientRect().top + window.scrollY;
-  const visible = height - dockHeight.value;
+  const visible = height - dockRoom.value;
   return pageTop + top >= window.scrollY + 16 && pageTop + bottom <= window.scrollY + visible - 16;
 }
 
@@ -891,21 +906,19 @@ function leavePieces(wrap: HTMLElement | null) {
 }
 
 /**
- * The line never scrolls up and down. When it fits, the spare room goes 40 % above and
- * 60 % below it, so the lowest notes and lyrics stay clear of the dock; else it is
- * centred on your staff. It is placed as if the address bar were shown, so the bar
- * hiding only adds room below the line instead of moving it (#93).
+ * The line never scrolls up and down (`lineOffset`). It is placed as if the address bar were
+ * shown, so the bar hiding only adds room below the line instead of moving it (#93); the dock
+ * sliding away while playing sideways does the same as far as it can (`hiddenDockOffset`).
  */
 function verticalOffset(clientHeight: number): number {
   if (!score) return 0;
   // 0 in a browser without `svh`, which then places the line in the whole box.
   const small = smallViewport.value?.offsetHeight || window.innerHeight;
   const boxHeight = clientHeight - Math.max(0, window.innerHeight - small);
-  const room = score.height - boxHeight;
-  if (room <= 0) return room * 0.4;
   const span = score.partSpan(staffOf(song.value!.parts, myPart.value));
-  if (!span) return 0;
-  return Math.min(room, Math.max(0, (span.top + span.bottom) / 2 - boxHeight / 2));
+  if (!dockHidden.value) return lineOffset(boxHeight, score.height, span);
+  const shown = lineOffset(boxHeight - dockHeight.value, score.height, span);
+  return hiddenDockOffset(shown, boxHeight, score.height);
 }
 
 /** Sets the note size from the −/+ buttons, or, with `final` false, while a pinch goes on. */
@@ -1676,7 +1689,7 @@ const pressBubbleStyle = computed(() => {
   if (!m) return {};
   const w = Math.min(PRESS_MENU_WIDTH, window.innerWidth - 16);
   const left = Math.min(Math.max(8, m.x - w / 2), window.innerWidth - w - 8);
-  const floor = window.innerHeight - dockHeight.value;
+  const floor = window.innerHeight - dockRoom.value;
   const below = floor - m.bottom - 2 * PRESS_GAP;
   const above = m.top - 2 * PRESS_GAP;
   if (below >= PRESS_MENU_FITS || below >= above) {
@@ -1692,7 +1705,7 @@ const pressBubbleStyle = computed(() => {
 <template>
   <RefusedView v-if="refused" :status="refused" :email="me?.email" />
   <main v-else class="player" :class="{ 'one-line': singleLine }"
-    :style="{ paddingBottom: `${dockHeight + (singleLine ? 0 : 16)}px` }">
+    :style="{ paddingBottom: `${dockRoom + (singleLine ? 0 : 16)}px` }">
     <div ref="smallViewport" class="small-viewport" aria-hidden="true"></div>
     <p v-if="loading" class="hint page">{{ loadingNote || t.loading }}</p>
     <p v-else-if="failure" class="error page" role="alert">
@@ -1746,7 +1759,7 @@ const pressBubbleStyle = computed(() => {
       </template>
 
       <!-- A one-time hint: a small card above the dock, like the other sheets. -->
-      <div v-if="showHint && !askPart && !sheetOpen && !flagging" class="hint-card" role="note" :style="{ bottom: `${dockHeight + 12}px` }">
+      <div v-if="showHint && !askPart && !sheetOpen && !flagging" class="hint-card" role="note" :style="{ bottom: `${dockRoom + 12}px` }">
         <ul>
           <li v-if="singleLine"><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapPlay }}</span></li>
           <li v-else><Icon name="tap" :size="20" /><span><b>{{ t.tapWord }}</b>{{ t.tapMove }}</span></li>
@@ -1900,13 +1913,20 @@ const pressBubbleStyle = computed(() => {
         </template>
       </div>
 
-      <div v-if="flagThanks" class="hint-card" role="status" :style="{ bottom: `${dockHeight + 12}px` }">
+      <div v-if="flagThanks" class="hint-card" role="status" :style="{ bottom: `${dockRoom + 12}px` }">
         <span class="flag-thanks">{{ t.flagThanks }}</span>
         <button type="button" @click="flagThanks = false">{{ t.gotIt }}</button>
       </div>
 
       <!-- The dock: the position line on its top edge, then one row. -->
-      <section ref="dock" class="dock" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
+      <!-- While the dock is hidden: a thin line on the bottom edge shows how far the song has gone. -->
+      <div v-if="dockHidden" class="mini-progress" data-testid="mini-progress" aria-hidden="true"
+        :style="{ '--fill': `${duration ? (now / duration) * 100 : 0}%` }">
+        <div v-if="loopSpan && duration" class="mini-loop"
+          :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
+      </div>
+
+      <section ref="dock" class="dock" :class="{ hidden: dockHidden }" :inert="dockHidden" :data-gains="levels.map((g) => g.toFixed(3)).join(' ')" :data-player="playerKind"
         :data-loop-starts="loopStarts">
         <div v-if="loopSpan && duration" class="loop-band" data-testid="loop-band" aria-hidden="true"
           :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
