@@ -105,6 +105,12 @@ def verse_spans(quiet: np.ndarray, dt: float, start: float, end: float, verses: 
     return [(edges[2 * k], edges[2 * k + 1]) for k in range(verses)]
 
 
+def stretch(m: np.ndarray, n: int) -> np.ndarray:
+    """m resampled to n frames along time."""
+    src = np.linspace(0, m.shape[1] - 1, n)
+    return np.stack([np.interp(src, np.arange(m.shape[1]), row) for row in m])
+
+
 def with_silence(chroma: np.ndarray, silent: np.ndarray) -> np.ndarray:
     """The chroma with a 13th row for silence: where the whole choir rests in the score, the
     recording must be quiet too. In a song sung almost as speech the chroma alone drifted 14 s
@@ -178,12 +184,17 @@ def main() -> None:
     for s0, e0 in spans:
         A = A_all[:, int(s0 * FPS):int(e0 * FPS)]
         M = np.tile(M1, per)
-        k = max(1, -(-max(A.shape[1], M.shape[1]) // MAX_FRAMES))
+        # The score stretched to the sung length first: the path's steps allow only half or double
+        # speed around that, and a choir may sing a song much slower or faster than its marking
+        # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06).
+        f = A.shape[1] / M.shape[1]
+        M = stretch(M, A.shape[1])
+        k = max(1, -(-A.shape[1] // MAX_FRAMES))
         A, M = smooth(pool(A, k), max(3, 9 // k)), smooth(pool(M, k), max(3, 9 // k))
         cost, shift, wp = line_up(A, M, shift)
         cost_sum, cost_frames = cost_sum + cost, cost_frames + M.shape[1]
         # The score's time to the recording's, one value per score time, never back.
-        score_t, rec_t = wp[:, 0] * k / FPS, s0 + wp[:, 1] * k / FPS
+        score_t, rec_t = wp[:, 0] * k / FPS / f, s0 + wp[:, 1] * k / FPS
         u, idx = np.unique(score_t, return_inverse=True)
         r = np.maximum.accumulate(np.bincount(idx, rec_t) / np.bincount(idx))
         r[0] = s0  # the first note where the singing starts

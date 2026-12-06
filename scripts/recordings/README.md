@@ -22,7 +22,8 @@ score starts where the singing starts. With more than one verse, each verse is l
 own between the pauses the choir takes between them; it prints where it found the singing and
 each verse, or says it lined them up together when a pause was missing. Rests where the whole
 choir is silent are matched to quiet in the recording, which keeps a song sung almost as speech
-on track. It prints the key the choir sang in and every bar's length: a bar much longer or
+on track. The score is first stretched to the sung length, so a song sung much slower or
+faster than its marking still lines up. It prints the key the choir sang in and every bar's length: a bar much longer or
 shorter than its neighbours is a pause or a bad match. Listen to `check.wav`: the clicks on the
 right channel should fall on the bar lines.
 
