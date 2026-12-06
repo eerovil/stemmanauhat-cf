@@ -564,6 +564,7 @@ async function loadConcert(rec: Recording, opening = false) {
   switching.value = true;
   concertFailed.value = false;
   let player: ConcertPlayer | null = null;
+  let singInstead = false;
   try {
     const [{ ConcertPlayer }, timingJson] = await Promise.all([
       import("../player/concert"),
@@ -590,12 +591,15 @@ async function loadConcert(rec: Recording, opening = false) {
     if (load === concertLoad) {
       concertFailed.value = true;
       // The choice goes back to what still plays, so the list and the next visit do not name the failed one.
-      // One that fails as the song opens leaves the carried choice as it was, for the next song.
+      // One that fails as the song opens leaves the carried and the song's choice as they were.
       keepPlayingChoice(sound.value, !opening);
+      // Laulu carried with it: the song sings, as it would have without the recording.
+      singInstead = opening && sound.value === "sung" && hasSung.value;
     }
   } finally {
     if (load === concertLoad) switching.value = false;
   }
+  if (singInstead) void loadSung();
 }
 
 /**
@@ -1184,7 +1188,11 @@ async function setSound(next: string) {
     return;
   }
   if (next !== "piano" && next !== "sung") return;
-  if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) return;
+  if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) {
+    // Already playing, as after a carried recording that failed as the song opened: it still ends Konsertti.
+    carrySettings({ concert: null });
+    return;
+  }
   const load = ++concertLoad;
   const before = sound.value;
   const fromConcert = playerKind.value === "concert";
@@ -1247,7 +1255,9 @@ function keepPlayingChoice(before: string, carry = true) {
   concert.value = rec?.id ?? null;
   if (rec) lastConcert.value = rec.id;
   sound.value = before === "sung" ? "sung" : "piano";
-  if (carry) carrySettings({ sound: sound.value, concert: rec?.id ?? null });
+  // A recording that failed as the song opened leaves both choices as they were, to try again.
+  if (!carry) return;
+  carrySettings({ sound: sound.value, concert: rec?.id ?? null });
   rememberSong(props.choir, props.slug, { concert: rec?.id });
 }
 

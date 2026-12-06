@@ -449,4 +449,7 @@ test("a carried recording that fails as the song opens leaves the piano playing 
   await expect(page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" })).toHaveAttribute("aria-pressed", "true");
   // The next song, or this one when the network is back, tries the concert again.
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("stemmanauhat:settings")!).concert)).toBe("kevatkonsertti-2026");
+  // Piano, already playing, still ends Konsertti for the next song.
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" }).click();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("stemmanauhat:settings")!).concert)).toBeNull();
 });
