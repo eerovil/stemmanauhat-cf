@@ -43,6 +43,11 @@ QUIET_DB = -30
 APPLAUSE_FLATNESS = 0.06
 APPLAUSE_MIN = 1.5  # seconds
 QUIET_MIN = 0.4   # seconds of quiet that make a pause between verses
+# Seconds of pause expected between two songs. On three concerts' 45 cuts the pause after a
+# song's end measured 2.0 s or more, except where the next song started at once (0.1 s); a cut
+# that stopped after the first of three rounds of a song had 0.6 s (Es ist ein Ros, Eero #344).
+PAUSE_MIN = 1.5
+LOOK = 8.0  # seconds read past each end of the cut to find that pause
 SILENCE_WEIGHT = 0.7  # 0.7 and 1.5 gave the same path on Ankarata
 MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down: its matrices
                    # grow with the square, and an 8-minute song needed about 4 GB at full rate
@@ -62,7 +67,7 @@ def pool(chroma: np.ndarray, k: int) -> np.ndarray:
     return chroma[:, :n].reshape(chroma.shape[0], -1, k).mean(axis=2)
 
 
-def quiet_runs(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+def quiet_runs(y: np.ndarray, ref_from: tuple[int, int] | None = None) -> tuple[np.ndarray, np.ndarray, float]:
     """Where the cut is quiet and where it is applause, in 0.1 s frames, and the frame length.
 
     Applause is noise: its spectrum is flat. Over a second, its flatness measured 0.075-0.13 on
@@ -75,9 +80,32 @@ def quiet_runs(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     # The second's average spills half a second into the singing next to it (silence is flat too),
     # so a frame that is itself clearly tonal is never applause.
     applause = runs_of(smooth_flat > APPLAUSE_FLATNESS, APPLAUSE_MIN * 10) & (flat > APPLAUSE_FLATNESS / 2)
-    ref = rms[~applause].max() if (~applause).any() else rms.max()
+    # Measured against the loudest singing (in the frames ref_from, when given).
+    lo, hi = ref_from or (0, len(rms))
+    r, clap = rms[lo:hi], applause[lo:hi]
+    ref = r[~clap].max() if (~clap).any() else (r.max() if len(r) else rms.max())
     db = 20 * np.log10(rms / (ref + 1e-12) + 1e-12)
     return db < QUIET_DB, applause, step / SR
+
+
+def pauses_around(concert: str, start: float, end: float) -> tuple[float | None, float | None]:
+    """The pause around the cut's start and around its end, in seconds: from the last singing
+    before the cut's first singing to it, and from the cut's last singing to the next. None where no
+    singing comes within LOOK seconds outside the cut. Singing is half a second of sound, measured
+    against the cut's own loudest singing, so a cough or a much louder song next to it changes
+    nothing."""
+    s0 = max(0.0, start - LOOK)
+    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", str(s0), "-t", str(end + LOOK - s0), "-i", concert,
+                          "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    dt = 0.1  # quiet_runs' frame
+    a, b = int(round((start - s0) / dt)), int(round((end - s0) / dt))
+    quiet, applause, dt = quiet_runs(np.frombuffer(raw, np.float32), ref_from=(a, b))
+    sing = np.flatnonzero(runs_of(~(quiet | applause), 5))
+    inside, before, after = sing[(sing >= a) & (sing < b)], sing[sing < a], sing[sing >= b]
+    if not len(inside):
+        return None, None
+    return ((inside[0] - before[-1]) * dt if len(before) else None,
+            (after[0] - inside[-1]) * dt if len(after) else None)
 
 
 def runs_of(mask: np.ndarray, n: float) -> np.ndarray:
@@ -199,8 +227,20 @@ def main() -> None:
     else:
         if not calm[:edge].all():
             print("the cut starts while the choir sings: start it earlier, in the pause before the song")
-        if not calm[-edge:].all():
+        ends_calm = calm[-edge:].all()
+        if not ends_calm:
             print("the cut ends while the choir sings: end it later, in the pause after the song")
+        # Singing right outside a cut that starts and ends in a pause: the pause may be a breath
+        # inside the song, with a verse or refrain more past it, and the score then goes wrong at
+        # the end (Es ist ein Ros, Eero #344). Or the next song starts at once. Only a person who
+        # knows the song can tell which.
+        before, after = pauses_around(a.concert, a.start, a.end)
+        if calm[:edge].all() and before is not None and before < PAUSE_MIN:
+            print(f"ASK: only a {before:.1f} s pause between singing before the cut and its first singing: the "
+                  "song may start earlier, or the one before ends right there. Ask Eero before publishing.")
+        if ends_calm and after is not None and after < PAUSE_MIN:
+            print(f"ASK: only a {after:.1f} s pause between the cut's last singing and singing after the cut: the "
+                  "song may go on (a verse or refrain more), or the next one starts at once. Ask Eero before publishing.")
 
     # + 1e-6 (in with_silence): a silent frame would otherwise give a NaN cost and hide the best key
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
