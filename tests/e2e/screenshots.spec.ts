@@ -513,3 +513,17 @@ test("held sideways: the dock hides while playing (eeron-omat-taskit#346)", asyn
     await expect(dock).not.toHaveClass(/hidden/);
   }
 });
+
+test("held sideways with Laulu: the voices' credit stays while the dock hides (eeron-omat-taskit#346)", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("stemmanauhat:settings", JSON.stringify({ sound: "sung" })));
+  await page.route("**/api/songs/public/laulettu", mixedVoices);
+  await page.setViewportSize({ width: 900, height: 411 });
+  await page.goto("/c/public/laulettu");
+  await choosePartIfAsked(page, "Tenori");
+  if (await page.getByRole("button", { name: "Selvä" }).isVisible()) await page.getByRole("button", { name: "Selvä" }).click();
+  await expect(page.locator(".dock")).toHaveAttribute("data-player", "sung");
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByTestId("mini-credit")).toBeVisible();
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: `${dir}/sideways-sung-playing.png` });
+});
