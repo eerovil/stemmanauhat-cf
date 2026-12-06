@@ -110,13 +110,23 @@ test("the sung parts' voice is credited on the lock screen, and its buttons work
   const held2 = new Promise<void>((r) => { release2 = r; });
   await page.unroute("**/score.mid");
   await page.route("**/score.mid", async (route) => { await held2; await route.continue(); });
+  // From the start: the test song is 8 seconds long, and must still be playing once the piano takes over.
+  await press("seekto", { seekTime: 0 });
   await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" }).click();
   await page.waitForTimeout(300);
   const handed = (await state()).positions.at(-1)!;
   const at = (await state()).positions.length;
   release2();
   await expect(gains(page)).toHaveAttribute("data-player", "midi");
-  await expect.poll(async () => (await state()).positions.slice(at)).toContainEqual(expect.closeTo(handed, 0));
+  // The singing plays on until the piano is ready, so the switch happens later than `handed`
+  // (#172). At the switch the lock screen is told the old player's place, and again the place
+  // the new piano starts from: the same place, twice, and not before `handed`. (The song's end,
+  // where the bar stops, repeats too: that is not the switch.)
+  const handedOver = (positions: number[]) => {
+    const end = Math.max(...positions) - 0.25;
+    return positions.some((p, i) => p >= handed - 0.1 && p < end && positions.slice(i + 1).some((q) => Math.abs(q - p) < 0.25));
+  };
+  await expect.poll(async () => handedOver((await state()).positions.slice(at))).toBe(true);
   await expect.poll(state).toMatchObject({ playback: "playing" });
   await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
 });
