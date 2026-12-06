@@ -90,11 +90,13 @@ class EndToEnd(unittest.TestCase):
         """The first bar starts where the singing does, not at the cut's start."""
         out, bars = run([silence(3), sung(2.0), silence(1)], 1)
         self.assertNear(bars, [3, 5, 7, 9])
+        self.assertNotIn("while the choir sings", out)  # a cut already in the pauses gets no warning
 
     def test_applause_lead_in(self):
         """Applause as loud as the singing is not taken for it (Eero, #344)."""
         out, bars = run([applause(4), silence(1), sung(2.0), applause(3)], 1)
         self.assertNear(bars, [5, 7, 9, 11])
+        self.assertNotIn("while the choir sings", out)  # a cut already in the pauses gets no warning
 
     def test_pause_between_verses(self):
         """The score waits through the breath between verses."""
@@ -139,6 +141,28 @@ class EndToEnd(unittest.TestCase):
         out, bars = run([silence(1), sung(2.0), sung(2.0), silence(1)], 2)
         self.assertIn("no pause near verse 2", out)
         self.assertNear(bars, [1, 3, 5, 7, 9, 11, 13, 15])
+
+    def test_cut_inside_the_singing(self):
+        """A cut that starts or ends on singing says so: its first or last notes are lost."""
+        out, _ = run([sung(2.0)], 1)
+        self.assertIn("the cut starts while the choir sings", out)
+        self.assertIn("the cut ends while the choir sings", out)
+        out, _ = run([silence(1), sung(2.0), silence(1)], 1)
+        self.assertNotIn("while the choir sings", out)
+        # a short pickup note before a breath is still singing
+        out, _ = run([tone(CHORDS[3], 0.3), silence(0.7), sung(2.0), silence(1)], 1)
+        self.assertIn("the cut starts while the choir sings", out)
+
+    def test_cut_with_no_singing(self):
+        """Silence and applause only: it says so, not that the cut is inside the singing."""
+        with tempfile.TemporaryDirectory() as d:
+            song = os.path.join(d, "song"); os.mkdir(song); score(song)
+            wav = os.path.join(d, "c.wav"); soundfile.write(wav, np.concatenate([silence(4), applause(3), silence(3)]), SR)
+            out = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", "0",
+                                  "--end", "10", "--verses", "1", "--song", song, "--song-prefix", "x",
+                                  "--out", os.path.join(d, "out")], capture_output=True, text=True).stdout
+        self.assertIn("no singing found", out)
+        self.assertNotIn("while the choir sings", out)
 
     def test_verses_must_be_one_or_more(self):
         r = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", "x", "--start", "0",
