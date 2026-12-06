@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { choosePartIfAsked, gains, signInAs } from "./helpers";
 
-type Win = { pressMedia: (a: string, d?: object) => void; silentPlays?: number; positions: number[]; stamps: number[] };
+type Win = { pressMedia: (a: string, d?: object) => void; silentPlays?: number; positions: number[]; stamps: number[]; framed: boolean[] };
 
 /** Keeps the handlers the page gives Media Session, so a test can press the phone's buttons. */
 async function instrument(page: Page) {
@@ -13,8 +13,14 @@ async function instrument(page: Page) {
     navigator.mediaSession.setActionHandler = (action, handler) => { handlers[action] = handler; set(action, handler); };
     w.positions = [];
     w.stamps = [];
+    // Whether each report came from a screen frame (the player's once-a-second report) or from
+    // anything else (a seek, a switch), so a test can tell where a report came from.
+    w.framed = [];
+    let inFrame = false;
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => raf((t) => { inFrame = true; try { cb(t); } finally { inFrame = false; } });
     const position = navigator.mediaSession.setPositionState.bind(navigator.mediaSession);
-    navigator.mediaSession.setPositionState = (p) => { if (p?.position !== undefined) { w.positions.push(p.position); w.stamps.push(performance.now()); } position(p); };
+    navigator.mediaSession.setPositionState = (p) => { if (p?.position !== undefined) { w.positions.push(p.position); w.stamps.push(performance.now()); w.framed.push(inFrame); } position(p); };
     // The silent element that makes the page "a page playing media".
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
@@ -34,6 +40,7 @@ function mediaButtons(page: Page) {
     silentPlays: (window as unknown as Win).silentPlays ?? 0,
     positions: (window as unknown as Win).positions,
     stamps: (window as unknown as Win).stamps,
+    framed: (window as unknown as Win).framed,
   }));
   return { press, state };
 }
@@ -128,25 +135,21 @@ test("the sung parts' voice is credited on the lock screen, and its buttons work
   const at = (await state()).positions.length;
   release2();
   await expect(gains(page)).toHaveAttribute("data-player", "midi");
-  // At the switch the lock screen is told the place the old player stopped at (setSound's
-  // `showPosition(handoff.t)`), then the place the new piano starts from twice (takeOver's `seek(t)`
-  // and `playing(…, t)`), with at most a stray frame's report among them. The singing played on at
-  // full tempo from `sung.t`, so it stopped between there and where it had got to by the switch;
-  // the song's end, where the bar stops and repeats, is not the switch.
-  const end = Number(await page.locator("input.progress").getAttribute("max")) - 0.25;
-  const handover = async () => {
-    const { positions, stamps } = await state();
-    for (let i = at; i < positions.length; i++) {
-      const stop = positions[i]!;
-      const by = sung.t + (stamps[i]! - sung.at) / 1000;
-      if (stop < sung.t - 0.3 || stop > by + 0.3 || stop >= end) continue;
-      const starts = positions.slice(i + 1, i + 5).filter((q) => Math.abs(q - stop) < 0.05);
-      if (starts.length >= 2) return { stop, starts };
-    }
-    return { stop: null, positions: positions.slice(at), sung };
+  // The switch's own reports, leaving out the screen frames' ones: the place the old player
+  // stopped at (setSound's `showPosition(handoff.t)`), then takeOver's: the rate (which may give the
+  // new piano's not yet moved clock), the seek to where it starts, and last `playing(…, t)`.
+  const switched = async () => {
+    const { positions, stamps, framed } = await state();
+    return positions.map((p, i) => ({ p, at: stamps[i]!, framed: framed[i] })).slice(at).filter((r) => !r.framed);
   };
-  // On a failure the received value lists every position after the release.
-  await expect.poll(handover).toMatchObject({ stop: expect.any(Number) });
+  await expect.poll(async () => (await switched()).length).toBe(4);
+  const [stop, , seekTo, play] = await switched();
+  // The singing played on at full tempo from `sung.t`, so it stopped between there and where it
+  // had got to by the switch; the new piano starts from that same place.
+  expect(stop!.p).toBeGreaterThanOrEqual(sung.t - 0.3);
+  expect(stop!.p).toBeLessThanOrEqual(sung.t + (stop!.at - sung.at) / 1000 + 0.3);
+  expect(seekTo!.p).toBeCloseTo(stop!.p, 2);
+  expect(play!.p).toBeCloseTo(stop!.p, 2);
   await expect.poll(state).toMatchObject({ playback: "playing" });
   await expect(page.getByRole("button", { name: "Tauko" })).toBeVisible();
 });
