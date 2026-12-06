@@ -16,6 +16,12 @@ the choir's data: keep them outside this repository (it is public).
 How: the cut's and the score's chroma (how much of each of the 12 pitch classes sounds, frame by
 frame) are compared by dynamic time warping, trying all 12 transpositions; the cheapest path maps
 score time to recording time. It prints the bar lengths so a wild bar (a pause, applause) shows.
+
+The score starts where the singing starts, not at the cut's start: a quiet lead-in would
+otherwise be matched to the first notes and set them moving early. With more than one verse,
+each verse is lined up on its own between the breaths the choir takes between them, so the
+score waits through the pause (eeron-omat-taskit#344: Kevätsointuja ran on into the next verse).
+When no such pause shows near where a verse should end, the verses are lined up together.
 """
 import argparse
 import json
@@ -31,12 +37,97 @@ import soundfile
 warnings.filterwarnings("ignore")
 SR, HOP = 22050, 512
 FPS = SR / HOP
+# How loud (dB under the cut's loudest moment) counts as singing; the breaths between verses
+# measured -32 to -47 dB on Kevätkonsertti 2025, the singing above -25.
+QUIET_DB = -30
+QUIET_MIN = 0.4   # seconds of quiet that make a pause between verses
+SILENCE_WEIGHT = 0.7  # 0.7 and 1.5 gave the same path on Ankarata
+MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down: its matrices
+                   # grow with the square, and an 8-minute song needed about 4 GB at full rate
 
 
-def smooth(chroma: np.ndarray) -> np.ndarray:
+def smooth(chroma: np.ndarray, width: int = 9) -> np.ndarray:
     """A little smoothing over time, so the cosine cost is not jumpy."""
-    out = np.apply_along_axis(lambda r: np.convolve(r, np.ones(9) / 9, "same"), 1, chroma)
+    out = np.apply_along_axis(lambda r: np.convolve(r, np.ones(width) / width, "same"), 1, chroma)
     return librosa.util.normalize(out, norm=2, axis=0)
+
+
+def pool(chroma: np.ndarray, k: int) -> np.ndarray:
+    """Every k frames averaged into one."""
+    if k == 1:
+        return chroma
+    n = chroma.shape[1] // k * k
+    return chroma[:, :n].reshape(chroma.shape[0], -1, k).mean(axis=2)
+
+
+def quiet_runs(y: np.ndarray) -> tuple[np.ndarray, float]:
+    """Where the cut is quiet, in 0.1 s frames, and the frame length."""
+    step = SR // 10
+    rms = librosa.feature.rms(y=y, frame_length=2 * step, hop_length=step)[0]
+    db = 20 * np.log10(rms / (rms.max() + 1e-12) + 1e-12)
+    return db < QUIET_DB, step / SR
+
+
+def sung_span(quiet: np.ndarray, dt: float) -> tuple[float, float]:
+    """The first and last moment of singing."""
+    loud = np.flatnonzero(~quiet)
+    if len(loud) == 0:
+        return 0.0, len(quiet) * dt
+    return loud[0] * dt, (loud[-1] + 1) * dt
+
+
+def verse_spans(quiet: np.ndarray, dt: float, start: float, end: float, verses: int) -> list[tuple[float, float]]:
+    """Each verse's start and end: split at the quiet run nearest where each verse should end, if
+    every one has one within a fifth of a verse; else one span for all of them."""
+    if verses == 1:
+        return [(start, end)]
+    runs, i = [], 0
+    while i < len(quiet):
+        if quiet[i]:
+            j = i
+            while j < len(quiet) and quiet[j]:
+                j += 1
+            if (j - i) * dt >= QUIET_MIN and i * dt > start and j * dt < end:
+                runs.append((i * dt, j * dt))
+            i = j
+        else:
+            i += 1
+    length = (end - start) / verses
+    cuts = []
+    for k in range(1, verses):
+        want = start + k * length
+        near = [r for r in runs if abs((r[0] + r[1]) / 2 - want) < length / 5]
+        if not near:
+            print(f"no pause near verse {k + 1}'s start ({want:.1f} s): the verses are lined up together")
+            return [(start, end)] * 1
+        cuts.append(min(near, key=lambda r: abs((r[0] + r[1]) / 2 - want)))
+    edges = [start] + [c for r in cuts for c in r] + [end]
+    return [(edges[2 * k], edges[2 * k + 1]) for k in range(verses)]
+
+
+def with_silence(chroma: np.ndarray, silent: np.ndarray) -> np.ndarray:
+    """The chroma with a 13th row for silence: where the whole choir rests in the score, the
+    recording must be quiet too. In a song sung almost as speech the chroma alone drifted 14 s
+    off in Ankarata sotaa viinaa vastaan (eeron-omat-taskit#344); with the rests 1-3 s."""
+    n = min(chroma.shape[1], len(silent))
+    c = librosa.util.normalize(chroma[:, :n] + 1e-6, norm=2, axis=0)
+    return np.vstack([c * (1 - silent[:n]), SILENCE_WEIGHT * silent[:n]])
+
+
+def line_up(A: np.ndarray, M: np.ndarray, shift: int | None):
+    """The cheapest path between the score's chroma M and the recording's A, as a map from score
+    frames to recording frames; with shift None every transposition is tried."""
+    steps = np.array([[1, 1], [1, 2], [2, 1]])
+    best = None
+    for sh in range(12) if shift is None else [shift]:
+        X = M.copy()
+        X[:12] = np.roll(M[:12], sh, axis=0)  # the pitch classes only, not the silence row
+        D, wp = librosa.sequence.dtw(X=X, Y=A, metric="cosine", step_sizes_sigma=steps,
+                                     weights_add=np.zeros(3), weights_mul=np.ones(3))
+        cost = D[-1, -1]  # the same closed-end path that is used
+        if best is None or cost < best[0]:
+            best = (cost, sh, wp[::-1])
+    return best
 
 
 def main() -> None:
@@ -61,32 +152,51 @@ def main() -> None:
     y, _ = librosa.load(mp3, sr=SR)
     duration = len(y) / SR
 
-    # + 1e-6 as for the score: a silent frame would otherwise give a NaN cost and hide the best key
-    A = smooth(librosa.util.normalize(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP) + 1e-6, norm=2, axis=0))
+    quiet, dt = quiet_runs(y)
+    sung_from, sung_to = sung_span(quiet, dt)
+    spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses)
+    print(f"singing {sung_from:.1f}-{sung_to:.1f} s; " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in spans))
+
+    # + 1e-6 (in with_silence): a silent frame would otherwise give a NaN cost and hide the best key
+    rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
+    db = 20 * np.log10(rms / (rms.max() + 1e-12) + 1e-12)
+    quiet_a = np.clip((-20 - db) / 15, 0, 1)  # 0 at -20 dB under the loudest moment, 1 at -35
+    A_all = with_silence(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP), quiet_a)
     pm = pretty_midi.PrettyMIDI(os.path.join(a.song, "score.mid"))
     timing = json.load(open(os.path.join(a.song, "timing.json")))
     dur = timing["duration"]
     frames = int(round(dur * FPS))
     M1 = pm.get_chroma(fs=FPS)[:, :frames]
     M1 = np.pad(M1, ((0, 0), (0, max(0, frames - M1.shape[1]))))
-    M = smooth(librosa.util.normalize(np.tile(M1, a.verses) + 1e-6, norm=2, axis=0))
+    roll = pm.get_piano_roll(fs=FPS)[:, :frames]
+    rests = np.pad((roll.sum(axis=0) == 0).astype(float), (0, max(0, frames - roll.shape[1])), constant_values=1)
+    M1 = with_silence(M1, rests)
 
-    steps = np.array([[1, 1], [1, 2], [2, 1]])
-    best = None
-    for shift in range(12):
-        D, wp = librosa.sequence.dtw(X=np.roll(M, shift, axis=0), Y=A, metric="cosine", step_sizes_sigma=steps,
-                                     weights_add=np.zeros(3), weights_mul=np.ones(3))
-        cost = D[-1, -1]  # the same closed-end path that is written below
-        if best is None or cost < best[0]:
-            best = (cost, shift, wp[::-1])
-    cost, shift, wp = best
-    # The score's time (all verses after one another) to the recording's, one value per score time, never back.
-    score_t, rec_t = wp[:, 0] / FPS, wp[:, 1] / FPS
-    u, idx = np.unique(score_t, return_inverse=True)
-    r = np.maximum.accumulate(np.bincount(idx, rec_t) / np.bincount(idx))
-    at = lambda t: float(np.interp(t, u, r))
+    # Each span holds one verse, or all of them; the first span picks the key for the rest.
+    per = a.verses // len(spans)
+    maps, shift, cost_sum, cost_frames = [], None, 0.0, 0
+    for s0, e0 in spans:
+        A = A_all[:, int(s0 * FPS):int(e0 * FPS)]
+        M = np.tile(M1, per)
+        k = max(1, -(-max(A.shape[1], M.shape[1]) // MAX_FRAMES))
+        A, M = smooth(pool(A, k), max(3, 9 // k)), smooth(pool(M, k), max(3, 9 // k))
+        cost, shift, wp = line_up(A, M, shift)
+        cost_sum, cost_frames = cost_sum + cost, cost_frames + M.shape[1]
+        # The score's time to the recording's, one value per score time, never back.
+        score_t, rec_t = wp[:, 0] * k / FPS, s0 + wp[:, 1] * k / FPS
+        u, idx = np.unique(score_t, return_inverse=True)
+        r = np.maximum.accumulate(np.bincount(idx, rec_t) / np.bincount(idx))
+        r[0] = s0  # the first note where the singing starts
+        maps.append((u, r))
+
+    def at(t: float) -> float:
+        """Score time t (all verses one after another) in recording seconds."""
+        i = min(int(t // (per * dur)), len(maps) - 1)
+        u, r = maps[i]
+        return float(np.interp(t - i * per * dur, u, r))
+
     transpose = shift if shift <= 6 else shift - 12
-    print(f"cost per frame {cost / M.shape[1]:.3f}; sung {transpose:+d} semitones from the printed key")
+    print(f"cost per frame {cost_sum / cost_frames:.3f}; sung {transpose:+d} semitones from the printed key")
 
     points = [[round(max(0.0, at(s + k * dur) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
     out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points,
