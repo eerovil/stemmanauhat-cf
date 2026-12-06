@@ -8,17 +8,22 @@ async function centre(locator: Locator) {
 }
 
 /**
- * The middle of a box once it stands still. The one-line score slides to a new loop's start,
- * so a box read mid-slide is somewhere else (even off the screen) by the time it is clicked (#174).
+ * The middle of a box once it stands still on the screen. The one-line score slides to a new
+ * loop's start (and may switch to its moving pieces once their image is decoded), so a box read
+ * mid-slide is somewhere else (even off the screen) by the time it is clicked (#174). Three equal
+ * reads 150 ms apart, inside the window, count as still.
  */
 async function settledCentre(locator: Locator) {
+  const page = locator.page();
   const seen: { x: number; y: number }[] = [];
   await expect
     .poll(async () => {
       const now = await centre(locator);
-      const last = seen.at(-1);
       seen.push(now);
-      return last !== undefined && now.x === last.x && now.y === last.y;
+      const size = page.viewportSize()!;
+      const onScreen = now.x > 0 && now.x < size.width && now.y > 0 && now.y < size.height;
+      const last3 = seen.slice(-3);
+      return onScreen && last3.length === 3 && last3.every((c) => c.x === now.x && c.y === now.y);
     }, { intervals: [150] })
     .toBe(true);
   return seen.at(-1)!;
