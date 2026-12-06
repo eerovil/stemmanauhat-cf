@@ -2,7 +2,7 @@
 # Publish one song's cut of a concert recording (eerovil/eeron-omat-taskit#344) to the live site
 # (or the local one with --local). <dir> is what align.py wrote. See README.md here.
 #
-#   ./scripts/recordings/publish-recording.sh [--local] <choir> <slug> <id> "<name>" <YYYY-MM-DD|-> <dir> [--prune]
+#   ./scripts/recordings/publish-recording.sh [--local] <choir> <slug> <id> "<name>" <YYYY-MM-DD|-> <dir>
 #
 # The container sees only this checkout, so the two files are copied under .wrangler/ (git-ignored) first.
 set -euo pipefail

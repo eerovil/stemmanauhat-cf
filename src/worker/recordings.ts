@@ -15,6 +15,7 @@ export interface RecordingRow {
   prefix: string;
   content: string;
   duration: number;
+  published_at: string;
 }
 
 /** A recording as the song's page reads it. */
@@ -29,12 +30,14 @@ export interface Recording {
 
 /**
  * The recordings to list for a song: only those lined up with the version published now, since
- * their bars are that version's. Newest concert first.
+ * their bars are that version's. Newest concert first: by its date, or when it has none (the date
+ * is optional, Eero 2026-12-06) by when it was published; the same day, the later published first.
  */
 export function listedRecordings(rows: RecordingRow[], choir: string, slug: string, songPrefix: string): Recording[] {
   return rows
     .filter((r) => r.song_prefix === songPrefix && r.prefix.endsWith(`/${r.content}/`))
-    .sort((a, b) => (b.recorded_on ?? "").localeCompare(a.recorded_on ?? "") || a.name.localeCompare(b.name))
+    .sort((a, b) => (b.recorded_on ?? b.published_at).localeCompare(a.recorded_on ?? a.published_at)
+      || b.published_at.localeCompare(a.published_at))
     .map((r) => ({
       id: r.id, name: r.name, recordedOn: r.recorded_on, duration: r.duration,
       base: `/recordings/${[choir, slug, r.id, r.content].map(encodeURIComponent).join("/")}/`,

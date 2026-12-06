@@ -97,6 +97,8 @@ const PLAYHEAD = 0.35;
 const smoothClock = new SmoothClock();
 let curve: ScrollCurve | null = null;
 let curveVersion = -1;
+/** Counts timeline switches, so the scrolling score's animation is made again for the new timing. */
+let timelineGen = 0;
 
 let mixer: MidiPlayer | FilePlayer | SungPlayer | ConcertPlayer | null = null;
 /** Which player has the song (shown to tests on the dock). */
@@ -129,6 +131,8 @@ const recordings = computed(() => song.value?.recordings ?? []);
 const concert = ref<string | null>(null);
 const playingConcert = ref<Recording | null>(null);
 const concertFailed = ref(false);
+/** A switch to the piano or the singing that failed while another sound plays on: what to tell. */
+const switchFailed = ref<"pianoFailed" | "singingFailedConcert" | null>(null);
 /** Shown when a practice loop could not be carried to the other sound's timing, and was cleared. */
 const loopCleared = ref(false);
 /** The Ääni choice's value for a recording. */
@@ -498,9 +502,10 @@ let sungLoad = 0;
  * every part is decoded the singing takes over at the same place. A load that
  * fails leaves the piano playing, and the Ääni switch says so.
  */
-async function loadSung() {
+/** Loads the singing; false only when this load failed (not when the singer has since moved on). */
+async function loadSung(): Promise<boolean> {
   const s = song.value;
-  if (!s || !hasSung.value) return;
+  if (!s || !hasSung.value) return true;
   const load = ++sungLoad;
   switching.value = true;
   try {
@@ -512,7 +517,7 @@ async function loadSung() {
     sung.setBalance(lowLouder.value, middle.value);
     sung.setVolumes(volumes.value);
     if (notes) sung.setUnisons(notes);
-    if (load !== sungLoad || sound.value !== "sung" || concert.value !== null || !mixer) { sung.destroy(); return; }
+    if (load !== sungLoad || sound.value !== "sung" || concert.value !== null || !mixer) { sung.destroy(); return true; }
     const resume = mixer.playing;
     const t = mixer.time();
     mixer.pause();
@@ -523,9 +528,11 @@ async function loadSung() {
     await takeOver(sung, here, resume);
   } catch (error) {
     console.warn(`sung parts not played: ${String(error)}`);
+    return load !== sungLoad;
   } finally {
     if (load === sungLoad) switching.value = false;
   }
+  return true;
 }
 
 /** Counts recording loads, so one the singer has since left (another sound) is thrown away. */
@@ -570,10 +577,7 @@ async function loadConcert(rec: Recording) {
     if (load === concertLoad) {
       concertFailed.value = true;
       // The choice goes back to what still plays, so the list and the next visit do not name the failed one.
-      const still = playingConcert.value?.id ?? null;
-      concert.value = still;
-      if (still) lastConcert.value = still;
-      rememberSong(props.choir, props.slug, { concert: still ?? undefined });
+      keepPlayingChoice(sound.value);
     }
   } finally {
     if (load === concertLoad) switching.value = false;
@@ -605,6 +609,7 @@ function switchTimeline(rec: Recording | null, recTiming: Timing | null, t: numb
   if (nextLoop) rememberLoop(nextLoop);
   else loopOn.value = false;
   curve = null;
+  timelineGen++;
   lastTop = -1;
   showSongOnLockScreen();
   return here;
@@ -851,7 +856,7 @@ function scrollTo(t: number) {
       wrap.style.transform = "";
       wrap.style.willChange = "auto";
       pieces.nudge(peek);
-      pieces.follow(curve, `${curveVersion}:${shift}:${vertical}`, shift, vertical, box.clientWidth * JUMP_FRACTION,
+      pieces.follow(curve, `${curveVersion}:${timelineGen}:${shift}:${vertical}`, shift, vertical, box.clientWidth * JUMP_FRACTION,
         t, mixer.running && !drag?.moved, playRate.value);
       return;
     }
@@ -1161,8 +1166,11 @@ async function setSound(next: string) {
   }
   if (next !== "piano" && next !== "sung") return;
   if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) return;
-  concertLoad++;
+  const load = ++concertLoad;
+  const before = sound.value;
+  const fromConcert = playerKind.value === "concert";
   concertFailed.value = false;
+  switchFailed.value = null;
   if (concert.value !== null) {
     concert.value = null;
     rememberSong(props.choir, props.slug, { concert: undefined });
@@ -1172,23 +1180,47 @@ async function setSound(next: string) {
   if (next === "sung") endSungDot();
   track("sound_choice", { ...where(), value: next });
   noteSetting("sound", () => next);
-  if (next === "sung") { await loadSung(); return; }
+  if (next === "sung") {
+    // From a recording, a failed load leaves the recording on and chosen; from the piano, the
+    // piano plays on and the Laulu choice stays, as before (its own notice says so).
+    if (!(await loadSung()) && fromConcert && load === concertLoad) { keepPlayingChoice(before); switchFailed.value = "singingFailedConcert"; }
+    return;
+  }
   // Piano: a sung load still under way is dropped, and singing or a recording that plays hands back.
   sungLoad++;
   switching.value = false;
   if (playerKind.value !== "sung" && playerKind.value !== "concert") return;
+  // The piano is made first: the sound playing now stays until it is ready (round 2 of the design).
+  let piano: MidiPlayer | FilePlayer;
+  try {
+    piano = await createPiano(song.value);
+  } catch (error) {
+    console.warn(`piano not played: ${String(error)}`);
+    if (load === concertLoad) { keepPlayingChoice(before); switchFailed.value = "pianoFailed"; }
+    return;
+  }
+  if (load !== concertLoad || !mixer || gone) { piano.destroy(); return; }
   handoff = { resume: mixer.playing, t: mixer.time() };
   lockScreen?.showPosition(handoff.t);
   mixer.pause();
   mixer.destroy();
   mixer = null;
   try {
-    const piano = await createPiano(song.value);
     const here = switchTimeline(null, null, handoff.t);
     await takeOver(piano, here, handoff.resume);
   } finally {
     handoff = null;
   }
+}
+
+/** After a failed switch: the choice goes back to the sound still playing, and so does its memory. */
+function keepPlayingChoice(before: string) {
+  const rec = playerKind.value === "concert" ? playingConcert.value : null;
+  concert.value = rec?.id ?? null;
+  if (rec) lastConcert.value = rec.id;
+  sound.value = before === "sung" ? "sung" : "piano";
+  carrySettings({ sound: sound.value });
+  rememberSong(props.choir, props.slug, { concert: rec?.id });
 }
 
 function stepTempo(delta: number) {
@@ -1750,6 +1782,7 @@ const pressBubbleStyle = computed(() => {
           <div v-if="soundLit" class="mode-hint sung-tip">{{ t.sungTip }}</div>
           <div v-if="switching" class="mode-hint">{{ concert ? t.loadingConcert : t.loadingSinging }}</div>
           <div v-else-if="concertFailed" class="mode-hint">{{ t.concertFailed }}</div>
+          <div v-else-if="switchFailed" class="mode-hint" data-testid="switch-failed">{{ t[switchFailed] }}</div>
           <div v-else-if="!concert && sound === 'sung' && playerKind !== 'sung'" class="mode-hint">{{ t.singingFailed }}</div>
         </template>
         <div v-if="playerKind === 'concert'" class="mode-hint">{{ t.concertHint }}</div>

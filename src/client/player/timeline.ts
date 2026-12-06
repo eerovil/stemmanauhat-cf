@@ -5,12 +5,14 @@
  * the same note, not the same second.
  */
 import type { Loop } from "./loop";
-import { positionAt, timeOf, type Pass, type Timing } from "./timing";
+import { positionAt, startsPass, timeOf, type Pass, type Timing } from "./timing";
 
 /**
  * The play-through in `to` that is the same bar's same round. A round `to` does not have (a
  * recording's second verse, carried to the piano that plays it once) counts round again from
- * the first: with two rounds a verse, round 3 is round 1.
+ * the first: with two rounds a verse, round 3 is round 1 and round 4 is round 2. The design's
+ * first-pass fallback would put a verse's second time through a repeat on the first: this way
+ * verse 2's second time lands on the piano's second time, the same note in the music.
  */
 export function samePass(from: Pass[], index: number, to: Pass[]): number | null {
   const p = from[index];
@@ -36,9 +38,24 @@ export function mapTime(from: Timing, fromPasses: Pass[], to: Timing, toPasses: 
   const target = samePass(fromPasses, index, toPasses);
   if (target === null) return 0;
   const { beat } = positionAt(from, t);
-  const near = toPasses[target]!.start;
-  const mapped = timeOf(to, toPasses[target]!.measure, beat, near);
-  return Math.max(0, Math.min(to.duration, mapped ?? near));
+  const pass = toPasses[target]!;
+  return Math.max(0, Math.min(to.duration, timeInPass(to, pass, beat) ?? pass.start));
+}
+
+/**
+ * The second `beat` plays at within this one play-through. Only its own points count: a late
+ * beat must not land in the bar's other play-through that happens to be nearer in time.
+ */
+function timeInPass(timing: Timing, pass: Pass, beat: number): number | null {
+  const { points } = timing;
+  let i = -1;
+  for (let k = 0; k < points.length; k++) {
+    if (points[k]![0] === pass.start && points[k]![1] === pass.measure && startsPass(points, k)) i = k;
+  }
+  if (i < 0) return null;
+  let j = i;
+  while (j + 1 < points.length && points[j + 1]![1] === pass.measure && !startsPass(points, j + 1)) j++;
+  return timeOf({ ...timing, points: points.slice(i, j + 1) }, pass.measure, beat, pass.start);
 }
 
 /**

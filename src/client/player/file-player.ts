@@ -47,6 +47,13 @@ export class FilePlayer {
       this.position = this.audio.duration * this.fileRate;
       this.onEnded();
     });
+    // Paused by the phone (a call, headphones out): paused for the page too, where it stopped, so
+    // one tap on Soita goes on from there. Not while a new file goes in, nor an old event after play().
+    this.audio.addEventListener("pause", () => {
+      if (this.swapping || !this.audio.paused || this.audio.ended || !this.wanted) return;
+      this.position = this.audio.currentTime * this.fileRate;
+      this.wanted = false;
+    });
     worker.onmessage = (event: MessageEvent<FromWorker>) => this.receive(event.data);
   }
 

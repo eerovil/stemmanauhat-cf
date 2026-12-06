@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { contentOf, publishRecording, recordingPlan, rowMismatch } from "../../scripts/recordings/publish-recording.mjs";
 
 const SONG = "songs/jm/kokeilu/20261009T120000Z/";
-const TIMING = { version: 1, measures: 4, duration: 22, points: [[1, 1, 0], [3.5, 2, 0]] };
+const TIMING = { version: 1, measures: 4, duration: 22, points: [[1, 1, 0], [3.5, 2, 0]], song_prefix: SONG };
 
 /** D1 in memory with the migrations, and R2 as a map; `lose` drops one upload, as a failed put would. */
 function fakeStore(lose?: string) {
@@ -21,7 +21,6 @@ function fakeStore(lose?: string) {
     sql: async (sql: string) => { db.exec(sql); },
     query: async (sql: string) => db.prepare(sql).all(),
     list: async (prefix: string) => [...objects].filter(([k]) => k.startsWith(prefix)).map(([key, b]) => ({ key, size: b.length })),
-    delete: async (key: string) => { objects.delete(key); },
     close: async () => {},
   };
 }
@@ -52,6 +51,7 @@ describe("recordingPlan", () => {
     expect(() => plan({ slug: "a/b" })).toThrow(/bad slug/);
     expect(() => plan({ id: "Kevät" })).toThrow(/bad id/);
     expect(() => plan({ timing: { ...TIMING, points: [] } })).toThrow(/points/);
+    expect(() => plan({ timing: { ...TIMING, song_prefix: undefined } })).toThrow(/line it up again/);
   });
   it("takes any slug the site takes", () => {
     expect(plan({ slug: "Laulu_2" }).prefix).toMatch(/^recordings\/jm\/Laulu_2\//);
@@ -73,15 +73,20 @@ describe("publishRecording", () => {
     await expect(publishRecording(store, { ...base, dir: cut() })).rejects.toThrow(/timing.json.*no row/);
     expect(store.db.prepare("SELECT COUNT(*) AS n FROM recordings").get()).toEqual({ n: 0 });
   });
-  it("replaces the row on a new cut and prunes the old folder only when asked", async () => {
+  it("replaces the row on a new cut and keeps the old cut's files", async () => {
     const store = fakeStore();
     const first = await publishRecording(store, { ...base, dir: cut("first") });
     const second = await publishRecording(store, { ...base, dir: cut("second") });
     expect(store.db.prepare("SELECT COUNT(*) AS n, MAX(prefix) AS p FROM recordings").get()).toEqual({ n: 1, p: second.prefix });
     expect((await store.list(first.prefix)).length).toBe(2);
-    await publishRecording(store, { ...base, dir: cut("second"), prune: true });
-    expect((await store.list(first.prefix)).length).toBe(0);
-    expect((await store.list(second.prefix)).length).toBe(2);
+  });
+  it("refuses a cut lined up with a version republished since, and writes nothing", async () => {
+    const store = fakeStore();
+    const dir = cut();
+    store.db.exec(`UPDATE songs SET prefix = 'songs/jm/kokeilu/20261201T120000Z/'`);
+    await expect(publishRecording(store, { ...base, dir })).rejects.toThrow(/line it up again/);
+    expect(store.objects.size).toBe(0);
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM recordings").get()).toEqual({ n: 0 });
   });
 });
 

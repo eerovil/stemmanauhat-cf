@@ -482,7 +482,7 @@ async function isPublicChoir(ctx: Ctx, choir: string): Promise<boolean> {
 async function choirRecordings(ctx: Ctx, choir: string, slug: string, songPrefix: string) {
   if (await isPublicChoir(ctx, choir)) return [];
   const rows = await ctx.env.DB.prepare(
-    `SELECT id, name, recorded_on, song_prefix, prefix, content, duration FROM recordings
+    `SELECT id, name, recorded_on, song_prefix, prefix, content, duration, published_at FROM recordings
       WHERE choir = ? AND slug = ?`,
   ).bind(choir, slug).all<RecordingRow>();
   return listedRecordings(rows.results, choir, slug, songPrefix);

@@ -193,6 +193,71 @@ test("when the phone pauses the recording by itself, the place stays where it st
   });
   expect(stopped).toBeGreaterThan(6.5);
   await expect(page.getByTestId("time")).toHaveText("0:07");
+  // The page shows it paused, and one tap on Soita goes on from there.
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByTestId("time")).toHaveText("0:08", { timeout: 10_000 });
+});
+
+test("a piano that fails to load leaves the recording playing and chosen", async ({ page }) => {
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  const sound = page.getByRole("group", { name: "Ääni" });
+  await sound.getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.route("**/score.mid", (route) => route.fulfill({ status: 404, body: "" }));
+  await sound.getByRole("button", { name: "Piano" }).click();
+  await expect(page.getByTestId("switch-failed")).toHaveText("Pianoa ei saatu soimaan.");
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await expect(sound.getByRole("button", { name: "Konsertti" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("concert-pick")).toHaveValue("rec:kevatkonsertti-2026");
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBe("kevatkonsertti-2026");
+  // Once the piano loads again, it comes in.
+  await page.unroute("**/score.mid");
+  await sound.getByRole("button", { name: "Piano" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  await expect(page.getByTestId("switch-failed")).toHaveCount(0);
+});
+
+test("singing that fails to load leaves the recording playing and chosen", async ({ page }) => {
+  // Kokeilulaulu as if sung, with part files that are not there.
+  await page.route("**/api/songs/jm/kokeilu", async (route) => {
+    const response = await route.fetch();
+    const song = await response.json();
+    song.parts = song.parts.map((p: { name: string }, i: number) => ({ ...p, file: `parts/missing-${i}.mp3`, sung: true }));
+    await route.fulfill({ response, json: song });
+  });
+  await openKokeilu(page);
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  const sound = page.getByRole("group", { name: "Ääni" });
+  await sound.getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await sound.getByRole("button", { name: "Laulu" }).click();
+  await expect(page.getByTestId("switch-failed")).toHaveText("Laulua ei saatu soimaan, tallenne soi edelleen.");
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await expect(sound.getByRole("button", { name: "Konsertti" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("concert-pick")).toBeVisible();
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBe("kevatkonsertti-2026");
+});
+
+test.describe("Firefox on Android (the score slides as picture pieces)", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0" });
+  test("the sliding score takes the recording's timing, and the piano's again on the way back", async ({ page }) => {
+    await openKokeilu(page);
+    // How long the line's slide runs: the timing's length.
+    const slide = () => page.locator(".score-pieces canvas").first()
+      .evaluate((el) => Number(el.getAnimations()[0]?.effect?.getTiming().duration ?? 0));
+    await expect(page.locator(".score-pieces canvas").first()).toBeVisible();
+    await expect.poll(slide).toBeGreaterThan(0);
+    const piano = await slide();
+    await page.getByRole("button", { name: "Säädöt" }).click();
+    const sound = page.getByRole("group", { name: "Ääni" });
+    await sound.getByRole("button", { name: "Konsertti" }).click();
+    await expect(gains(page)).toHaveAttribute("data-player", "concert");
+    await expect.poll(slide).toBeGreaterThan(piano + 5000);
+    await sound.getByRole("button", { name: "Piano" }).click();
+    await expect(gains(page)).toHaveAttribute("data-player", "file");
+    await expect.poll(slide).toBeCloseTo(piano, -2);
+  });
 });
 
 test("Konsertti plays the newest recording; the list picks another, and Konsertti comes back to it", async ({ page }) => {

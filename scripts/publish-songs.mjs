@@ -326,7 +326,6 @@ export async function localStore() {
     query: async (sql) => (await proxy.env.DB.prepare(sql).all()).results,
     /** Every object under `prefix` (the first 1000 are plenty for a recording's folder). */
     list: async (prefix) => (await proxy.env.SONGS.list({ prefix })).objects.map(({ key, size }) => ({ key, size })),
-    delete: (key) => proxy.env.SONGS.delete(key),
     close: () => proxy.dispose(),
   };
 }

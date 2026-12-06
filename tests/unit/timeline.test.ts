@@ -40,6 +40,13 @@ describe("mapTime", () => {
     expect(mapTime(concert, cp, piano, pp, 0.5)).toBe(0);
     expect(mapTime(piano, pp, concert, cp, 0)).toBe(0);
   });
+  it("keeps a late beat in the same play-through when the bar repeats", () => {
+    // Piano 5.5 s: bar 1's second time, beat 3 → concert 7 + 3 × 0.75 = 9.25 s, not the first time's 6.25 s.
+    expect(mapTime(piano, pp, concert, cp, 5.5)).toBeCloseTo(9.25);
+    expect(mapTime(concert, cp, piano, pp, 9.25)).toBeCloseTo(5.5);
+    // The first time's late beat stays in the first time.
+    expect(mapTime(piano, pp, concert, cp, 3.5)).toBeCloseTo(6.25);
+  });
   it("carries the second verse to the piano's one", () => {
     // Concert 11.5 s: verse 2, bar 0, beat 2 → piano 1 s.
     expect(mapTime(concert, cp, piano, pp, 11.5)).toBeCloseTo(1);

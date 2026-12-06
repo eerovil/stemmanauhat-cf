@@ -8,7 +8,7 @@
                publishing; the clicks should fall on the bar lines
 
   python align.py --concert concert.m4a --start 2036 --end 2121 --verses 2 \
-      --song <dir with the live score.mid and timing.json> --out <dir>
+      --song <dir with the live score.mid and timing.json> --song-prefix songs/<choir>/<slug>/<version>/ --out <dir>
 
 Run it in a venv with requirements.txt and ffmpeg on PATH. The concert and every file written are
 the choir's data: keep them outside this repository (it is public).
@@ -46,6 +46,8 @@ def main() -> None:
     ap.add_argument("--end", type=float, required=True, help="where it ends")
     ap.add_argument("--verses", type=int, default=1, help="how many times the printed music is sung")
     ap.add_argument("--song", required=True, help="folder with the live version's score.mid and timing.json")
+    ap.add_argument("--song-prefix", required=True,
+                    help="the R2 folder --song came from (songs/<choir>/<slug>/<version>/): publishing checks it is still live")
     ap.add_argument("--out", required=True)
     ap.add_argument("--lead", type=float, default=0.2,
                     help="seconds to move every bar earlier: the match lands a little after the sound "
@@ -87,7 +89,8 @@ def main() -> None:
     print(f"cost per frame {cost / M.shape[1]:.3f}; sung {transpose:+d} semitones from the printed key")
 
     points = [[round(max(0.0, at(s + k * dur) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
-    out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points}
+    out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points,
+           "song_prefix": a.song_prefix}
     json.dump(out, open(os.path.join(a.out, "timing.json"), "w"))
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses * dur) - a.lead - bars[-1]]  # the last bar runs to the song's end

@@ -2,15 +2,15 @@
 // R2 and D1. Run it through scripts/recordings/publish-recording.sh, which puts the folder where
 // the container sees it.
 //
-//   node scripts/recordings/publish-recording.mjs --local|--remote <choir> <slug> <id> <name> <recorded-on|-> <dir> [--prune]
+//   node scripts/recordings/publish-recording.mjs --local|--remote <choir> <slug> <id> <name> <recorded-on|-> <dir>
 //
 // <dir> holds what align.py wrote: audio.mp3 and timing.json (recording seconds).
 // The files go to recordings/<choir>/<slug>/<id>/<content>/, a folder named by their hash, so a
 // fixed cut gets a new address. Then one D1 row points the song at it, tied to the song version
 // live now (songs.prefix): republishing the song hides the recording until it is lined up again.
 // Everything is read back after: each file's size under the prefix, and the row's prefix,
-// content and details. An older cut's files stay in R2 until --prune, which deletes the files of
-// this recording outside its current folder (eeron-omat-taskit#344 design note).
+// content and details. An older cut's files stay in R2: nothing here deletes, so two runs at once
+// can never remove the other's files (review of stemmanauhat-cf#164).
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -40,6 +40,11 @@ export function recordingPlan({ choir, slug, id, name, recordedOn, songPrefix, t
   if (!name.trim()) throw new Error("the recording needs a name");
   if (recordedOn !== null && !DAY.test(recordedOn)) throw new Error(`recorded-on is YYYY-MM-DD: ${recordedOn}`);
   if (!songPrefix) throw new Error(`${choir}/${slug} is not on the site`);
+  // align.py writes the version it lined the cut up with; a song republished since then has bars
+  // the cut was never matched against.
+  if (timing?.song_prefix !== songPrefix) {
+    throw new Error(`lined up with ${timing?.song_prefix ?? "an unknown version"}, but ${songPrefix} is live now: line it up again`);
+  }
   if (timing.version !== 1 || !Array.isArray(timing.points) || timing.points.length === 0) throw new Error("timing.json is not version 1 with points");
   const duration = Number(timing.duration);
   if (!(duration > 0)) throw new Error("timing.json has no duration");
@@ -60,7 +65,7 @@ export function rowMismatch(want, got) {
     .map((k) => `${k}: wrote ${want[k]}, read ${got[k]}`);
 }
 
-export async function publishRecording(store, { choir, slug, id, name, recordedOn, dir, prune = false, log = console.log, now = new Date() }) {
+export async function publishRecording(store, { choir, slug, id, name, recordedOn, dir, log = console.log, now = new Date() }) {
   const buffers = FILES.map((f) => readFileSync(join(dir, f)));
   const timing = JSON.parse(buffers[1].toString("utf8"));
   const [song] = await store.query(`SELECT prefix FROM songs WHERE choir = ${quote(choir)} AND slug = ${quote(slug)}`);
@@ -75,26 +80,20 @@ export async function publishRecording(store, { choir, slug, id, name, recordedO
   const wrong = rowMismatch(plan.row, got);
   if (wrong.length > 0) throw new Error(`the row read back differs: ${wrong.join("; ")}`);
   log(`published ${name} for ${choir}/${slug} (${plan.prefix}, ${plan.row.duration.toFixed(1)} s, lined up with ${plan.row.song_prefix})`);
-  if (prune) {
-    const old = (await store.list(`recordings/${choir}/${slug}/${id}/`)).filter((o) => !o.key.startsWith(plan.prefix));
-    for (const o of old) await store.delete(o.key);
-    log(`pruned ${old.length} older file(s)`);
-  }
   return plan;
 }
 
 async function main(args) {
-  const prune = args.includes("--prune");
-  const rest = args.filter((a) => a !== "--prune");
+  const rest = args;
   const [where, choir, slug, id, name, recordedOn, dir] = rest;
   if (!["--local", "--remote"].includes(where ?? "") || rest.length !== 7) {
-    console.error("usage: publish-recording.mjs --local|--remote <choir> <slug> <id> <name> <recorded-on|-> <dir> [--prune]");
+    console.error("usage: publish-recording.mjs --local|--remote <choir> <slug> <id> <name> <recorded-on|-> <dir>");
     process.exit(2);
   }
   for (const f of FILES) statSync(join(dir, f));
   const store = where === "--local" ? await localStore() : cloudflareStore(process.env);
   try {
-    await publishRecording(store, { choir, slug, id, name, recordedOn: recordedOn === "-" ? null : recordedOn, dir, prune });
+    await publishRecording(store, { choir, slug, id, name, recordedOn: recordedOn === "-" ? null : recordedOn, dir });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

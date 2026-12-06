@@ -12,7 +12,8 @@ python3 -m venv ~/.local/share/stemmanauhat/align-venv
 ~/.local/share/stemmanauhat/align-venv/bin/pip install -r scripts/recordings/requirements.txt
 ~/.local/share/stemmanauhat/align-venv/bin/python scripts/recordings/align.py \
   --concert <concert audio> --start <s> --end <s> --verses <n> \
-  --song <folder with the live version's score.mid and timing.json> --out <folder>
+  --song <folder with the live version's score.mid and timing.json> \
+  --song-prefix songs/<choir>/<slug>/<version>/ --out <folder>
 ```
 
 `--start` and `--end` are seconds into the concert; `--verses` is how many times the printed
@@ -20,16 +21,18 @@ music is sung. It also needs `ffmpeg`. It prints the key the choir sang in and e
 bar's length: a bar much longer or shorter than its neighbours is a pause or a bad
 match. Listen to `check.wav`: the clicks on the right channel should fall on the bar lines.
 
+`--song-prefix` is the R2 folder the score came from (`songs.prefix`); it goes into the cut's
+timing.json, and publishing refuses a cut lined up with another version than the one live then.
 Line it up with the version live now. Republishing the song hides its recordings until each is
 lined up and published again, because its bars may have changed.
 
 ## 2. Publish
 
 ```sh
-./scripts/recordings/publish-recording.sh [--local] <choir> <slug> <id> "<name>" <YYYY-MM-DD|-> <folder> [--prune]
+./scripts/recordings/publish-recording.sh [--local] <choir> <slug> <id> "<name>" <YYYY-MM-DD|-> <folder>
 ```
 
 `<id>` names the concert (`kevatkonsertti-2026`); `<name>` is what the Ääni button says. The
 files go to `recordings/<choir>/<slug>/<id>/<content hash>/`, then one row in `recordings`
 points at them. Publishing the same id again replaces the row. Both are read back. The old
-cut's files stay in R2 until a run with `--prune`.
+cut's files stay in R2; nothing here deletes.

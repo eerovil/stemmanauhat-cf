@@ -4,7 +4,8 @@ import { listedRecordings, servable, type RecordingRow } from "../../src/worker/
 const LIVE = "songs/jm/x/20261009T120000Z/";
 const row = (over: Partial<RecordingRow> = {}): RecordingRow => ({
   id: "kevat-2026", name: "Kevät 2026", recorded_on: "2026-05-16", song_prefix: LIVE,
-  prefix: "recordings/jm/x/kevat-2026/abc123/", content: "abc123", duration: 90, ...over,
+  prefix: "recordings/jm/x/kevat-2026/abc123/", content: "abc123", duration: 90,
+  published_at: "2026-06-01T10:00:00.000Z", ...over,
 });
 
 describe("listedRecordings", () => {
@@ -18,6 +19,15 @@ describe("listedRecordings", () => {
       { id: "kevat-2026", name: "Kevät 2026", recordedOn: "2026-05-16", duration: 90, base: "/recordings/jm/x/kevat-2026/abc123/" },
       { id: "joulu-2025", name: "Joulu 2025", recordedOn: "2025-12-10", duration: 90, base: "/recordings/jm/x/joulu-2025/d4/" },
     ]);
+  });
+  it("puts undated recordings newest published first, between dated ones by that time", () => {
+    const rows = [
+      row({ id: "a", recorded_on: null, published_at: "2026-06-01T10:00:00.000Z" }),
+      row({ id: "b", recorded_on: null, published_at: "2027-06-01T10:00:00.000Z" }),
+      row({ id: "c", recorded_on: "2026-12-10" }),
+      row({ id: "d", recorded_on: "2025-12-10" }),
+    ];
+    expect(listedRecordings(rows, "jm", "x", LIVE).map((r) => r.id)).toEqual(["b", "c", "a", "d"]);
   });
   it("leaves out a row whose prefix is not its content's folder", () => {
     expect(listedRecordings([row({ content: "other" })], "jm", "x", LIVE)).toEqual([]);

@@ -19,10 +19,13 @@ export class ConcertPlayer {
       this.position = this.audio.duration;
       this.onEnded();
     });
-    // The phone may pause it by itself (a call, headphones out): keep where it stopped, so the
-    // score stays there and Soita goes on from there, not from the last tap.
+    // The phone may pause it by itself (a call, headphones out): it is then paused for the page
+    // too, at the place it stopped, so one tap on Soita goes on from there. A pause event that
+    // comes after play() has started it again (paused is false then) is an old one.
     this.audio.addEventListener("pause", () => {
-      if (!this.audio.ended && this.audio.currentTime > 0) this.position = this.audio.currentTime;
+      if (!this.audio.paused || this.audio.ended || !this.wanted) return;
+      this.position = this.audio.currentTime;
+      this.wanted = false;
     });
   }
 
