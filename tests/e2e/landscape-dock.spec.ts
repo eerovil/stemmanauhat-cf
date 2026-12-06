@@ -159,3 +159,22 @@ test("in \"Oma\" the first-use hint says a tap pauses while the dock is hidden",
   await expect(page.locator(".dock")).toHaveClass(/hidden/);
   await expect(hint).toContainText("nuottia: soita tai pysäytä");
 });
+
+test("in \"Oma\", a tap below a page shorter than the screen pauses", async ({ page }) => {
+  await page.setViewportSize({ width: 839, height: 412 });
+  await page.goto("/c/public/esittely");
+  await choosePartIfAsked(page, "Tenori");
+  if (await page.getByRole("button", { name: "Selvä" }).isVisible()) await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  // Stands in for a song short enough at a small note size: the page ends well above the bottom edge.
+  await page.evaluate(() => { const main = document.querySelector("main")!; main.style.height = "220px"; main.style.overflow = "hidden"; });
+  await page.getByRole("button", { name: "Soita" }).click();
+  const dock = page.locator(".dock");
+  await expect(dock).toHaveClass(/hidden/);
+  expect(await page.evaluate(() => document.elementFromPoint(300, 380)?.tagName)).toMatch(/^(BODY|HTML|DIV)$/);
+  await page.mouse.click(300, 380);
+  await expect(dock).not.toHaveClass(/hidden/);
+  await expect(page.getByRole("button", { name: "Soita" })).toBeVisible();
+});

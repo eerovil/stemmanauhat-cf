@@ -680,6 +680,7 @@ onBeforeUnmount(() => {
   cancelLoopWake?.();
   dockObserver.disconnect();
   miniBarObserver.disconnect();
+  document.removeEventListener("click", onPageTap);
   sidewaysQuery.removeEventListener("change", onSideways);
   window.removeEventListener("resize", onResize);
   window.removeEventListener("keydown", onKey);
@@ -1491,15 +1492,19 @@ function onScoreClick(event: MouseEvent) {
 }
 
 /**
- * A tap on the blank room around the score (below a line that fits, or the page's bottom room under
- * the credit and progress strips, which let taps through), once the dock is hidden, pauses
- * too: it is the way back to the dock. Taps on the score itself, or on what sits on it, are its own.
+ * While the dock is hidden, a tap anywhere that is not a control pauses: it is the way back to the
+ * dock. The score has its own tap (onScoreClick); the loop handles stop theirs; the bar-hold menu,
+ * its backdrop, the hint card and every button, link or field keep their own.
  */
-function onBlankClick(event: MouseEvent) {
-  const box = scrollBox.value;
-  const blank = [box, box?.firstElementChild, box?.parentElement];
-  if (dockHidden.value && box && blank.includes(event.target as Element)) onScoreClick(event);
+const OWN_TAP = "button, a, input, select, textarea, label, [role='menu'], .press-scrim, .hint-card";
+function onPageTap(event: MouseEvent) {
+  if (!dockHidden.value || pressMenu.value) return;
+  // The path as dispatched: the play button that hid the dock may swap its icon before this runs.
+  const path = event.composedPath().filter((el): el is Element => el instanceof Element);
+  if (path.some((el) => el === scoreBox.value || el.matches(OWN_TAP))) return;
+  onScoreClick(event);
 }
+document.addEventListener("click", onPageTap);
 
 /** Moves to the note tapped, in the play-through nearest now; playing or paused stays as it was. */
 function seekToNote(event: MouseEvent): boolean {
@@ -1733,7 +1738,7 @@ const pressBubbleStyle = computed(() => {
 
 <template>
   <RefusedView v-if="refused" :status="refused" :email="me?.email" />
-  <main v-else class="player" :class="{ 'one-line': singleLine }" @click="onBlankClick"
+  <main v-else class="player" :class="{ 'one-line': singleLine }"
     :style="{ paddingBottom: `${dockRoom + (singleLine ? 0 : 16)}px` }">
     <div ref="smallViewport" class="small-viewport" aria-hidden="true"></div>
     <p v-if="loading" class="hint page">{{ loadingNote || t.loading }}</p>
