@@ -24,14 +24,16 @@ CHORDS = [[60, 64, 67], [65, 69, 72], [67, 71, 74], [57, 60, 64]]  # C, F, G, Am
 BAR = 2.0  # seconds per bar in the score
 
 
-def score(folder: str, rest: float = 0.0, rest_bars: tuple = (0,), bar: float = BAR) -> dict:
-    """A 4-bar score, one chord a bar; with rest, the first rest seconds of rest_bars are silent.
-    Its timing ends with a point at the last bar's end, as song-app's does."""
+def score(folder: str, rest: float = 0.0, rest_bars: tuple = (0,), bar: float = BAR, tail: float = 0.05) -> dict:
+    """A 4-bar score, one chord a bar; with rest, the first rest seconds of rest_bars are silent,
+    and with tail the last tail seconds. Its timing ends with a point at the last bar's end, as
+    song-app's does."""
     pm = pretty_midi.PrettyMIDI()
     inst = pretty_midi.Instrument(0)
     for i, chord in enumerate(CHORDS):
         for p in chord:
-            inst.notes.append(pretty_midi.Note(80, p, i * bar + (rest if i in rest_bars else 0), (i + 1) * bar - 0.05))
+            inst.notes.append(pretty_midi.Note(80, p, i * bar + (rest if i in rest_bars else 0),
+                                               (i + 1) * bar - (tail if i == 3 else 0.05)))
     pm.instruments.append(inst)
     pm.write(os.path.join(folder, "score.mid"))
     timing = {"version": 1, "measures": 4, "duration": 4 * bar,
@@ -62,12 +64,13 @@ def sung(bar: float, loud: float = 0.2, rest: float = 0.0, rest_bars: tuple = ()
 
 
 def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tuple = (0,),
-        every: bool = False, bar: float = BAR, start: float = 0.0, end: float | None = None) -> tuple[str, list]:
+        every: bool = False, bar: float = BAR, start: float = 0.0, end: float | None = None,
+        tail: float = 0.05) -> tuple[str, list]:
     """align.py's printout and the bar starts it wrote (every point with every), for audio made of parts."""
     with tempfile.TemporaryDirectory() as d:
         song = os.path.join(d, "song")
         os.mkdir(song)
-        score(song, rest, rest_bars, bar)
+        score(song, rest, rest_bars, bar, tail)
         wav = os.path.join(d, "concert.wav")
         y = np.concatenate(parts)
         soundfile.write(wav, y, SR)
@@ -123,6 +126,24 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("no pause", out)
         # each verse: its rest, its first sounding beat, bars 2-4 and their halves, the last bar's end
         self.assertNear(points, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+
+    def test_rests_at_both_sides_of_a_short_pause(self):
+        """A verse's closing rest and the next verse's opening rest share a pause too short for both:
+        the score never runs back in time (Suomalainen rukous, eeron-omat-taskit#344)."""
+        v = sung(2.0)[int(1.5 * SR):int(6.5 * SR)]  # bar 1's first 1.5 s and bar 4's last 1.5 s are rests
+        out, points = run([silence(1), v, silence(1), v, silence(1)], 2, rest=1.5, tail=1.5, every=True)
+        self.assertNotIn("no pause", out)
+        self.assertEqual(points, sorted(points))
+        # verse 2's sung bar 2 still starts where it is sung
+        self.assertNear([points[2], points[11]], [1.5, 7.5])
+        # verse 1's end (point 8) and verse 2's start (point 9) meet in the middle of the 6-7 s pause:
+        # both rests want 1.5 s
+        self.assertNear(points[8:10], [6.5, 6.5], within=0.15)
+        # a 0.5 s closing rest and a 1.5 s opening one split the 7-8 s pause 1:3, not at its middle
+        v = sung(2.0)[int(1.5 * SR):int(7.5 * SR)]
+        out, points = run([silence(1), v, silence(1), v, silence(1)], 2, rest=1.5, tail=0.5, every=True)
+        self.assertEqual(points, sorted(points))
+        self.assertNear(points[8:10], [7.25, 7.25], within=0.1)
 
     def test_verse_end_and_next_start_apart(self):
         """The last bar's end waits in its own verse; the next verse starts after the breath."""
