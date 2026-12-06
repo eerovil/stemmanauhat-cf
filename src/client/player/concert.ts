@@ -59,7 +59,12 @@ export class ConcertPlayer {
       void this.clock.resume().catch(() => {});
     } catch { /* no Web Audio: a loop then wakes on a timer */ }
     this.moveTo(this.position);
-    await this.audio.play();
+    try {
+      await this.audio.play();
+    } catch (error) {
+      this.wanted = false;
+      throw error;
+    }
   }
 
   pause(): void {

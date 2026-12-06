@@ -65,18 +65,15 @@ export async function publishRecording(store, { choir, slug, id, name, recordedO
   const plan = recordingPlan({ choir, slug, id, name, recordedOn, songPrefix: song?.prefix, timing, buffers, now });
   for (const [i, f] of FILES.entries()) await store.put(plan.prefix + f, buffers[i], TYPES[f]);
   // Read the files back before any row points at them.
-  if (store.list) {
-    const sizes = new Map((await store.list(plan.prefix)).map((o) => [o.key, o.size]));
-    const bad = FILES.filter((f, i) => sizes.get(plan.prefix + f) !== buffers[i].length);
-    if (bad.length > 0) throw new Error(`not in R2 as written: ${bad.join(", ")} (no row written)`);
-  }
+  const sizes = new Map((await store.list(plan.prefix)).map((o) => [o.key, o.size]));
+  const bad = FILES.filter((f, i) => sizes.get(plan.prefix + f) !== buffers[i].length);
+  if (bad.length > 0) throw new Error(`not in R2 as written: ${bad.join(", ")} (no row written)`);
   await store.sql(plan.sql);
   const [got] = await store.query(`SELECT * FROM recordings WHERE choir = ${quote(choir)} AND slug = ${quote(slug)} AND id = ${quote(id)}`);
   const wrong = rowMismatch(plan.row, got);
   if (wrong.length > 0) throw new Error(`the row read back differs: ${wrong.join("; ")}`);
   log(`published ${name} for ${choir}/${slug} (${plan.prefix}, ${plan.row.duration.toFixed(1)} s, lined up with ${plan.row.song_prefix})`);
   if (prune) {
-    if (!store.list || !store.delete) throw new Error("--prune works on the live site only");
     const old = (await store.list(`recordings/${choir}/${slug}/${id}/`)).filter((o) => !o.key.startsWith(plan.prefix));
     for (const o of old) await store.delete(o.key);
     log(`pruned ${old.length} older file(s)`);

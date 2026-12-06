@@ -113,3 +113,21 @@ test("a remembered recording opens again, and a loop that cannot fit the piano i
   // The piano is now the remembered sound.
   expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBeUndefined();
 });
+
+test("a loop that is not playing stays with its own sound when the sound changes", async ({ page }) => {
+  await page.addInitScript(([key]) => {
+    if (!localStorage.getItem(key!)) {
+      localStorage.setItem(key!, JSON.stringify({
+        part: "Tenori", concert: "kevatkonsertti-2026", loops: { "kevatkonsertti-2026": { from: 3, to: 4 } },
+      }));
+    }
+  }, [MEMORY]);
+  await openKokeilu(page);
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Piano" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", /midi|file/);
+  await expect(page.getByTestId("loop-cleared")).toHaveCount(0);
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).loops, MEMORY))
+    .toEqual({ "kevatkonsertti-2026": { from: 3, to: 4 } });
+});

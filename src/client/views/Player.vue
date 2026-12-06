@@ -560,7 +560,9 @@ async function loadConcert(rec: Recording) {
     await takeOver(player, here, resume);
   } catch (error) {
     console.warn(`recording not played: ${String(error)}`);
-    player?.destroy();
+    // A recording that loaded but was refused play (autoplay) stays in, paused: tapping Soita starts it.
+    if (player && player === mixer) playing.value = false;
+    else player?.destroy();
     if (load === concertLoad) concertFailed.value = true;
   } finally {
     if (load === concertLoad) switching.value = false;
@@ -579,7 +581,8 @@ function switchTimeline(rec: Recording | null, recTiming: Timing | null, t: numb
   const nextPasses = rec ? passesOf(next) : scorePasses;
   const here = mapTime(timing, passes.value, next, nextPasses, t);
   let nextLoop: Loop | null = null;
-  const cleared = loop.value !== null && (nextLoop = mapLoop(loop.value, passes.value, nextPasses)) === null;
+  // Only a loop that is playing is carried; an idle one stays remembered for its own timing.
+  const cleared = loopOn.value && loop.value !== null && (nextLoop = mapLoop(loop.value, passes.value, nextPasses)) === null;
   if (cleared) loopCleared.value = true;
   timing = next;
   passes.value = nextPasses;

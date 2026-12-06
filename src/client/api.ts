@@ -297,7 +297,6 @@ export interface CarriedSettings {
   rate?: number;
   /** "sung": play a song's sung parts when it has them; the piano otherwise (the default). */
   sound?: "piano" | "sung";
-  /** Säädöt › Oma stemma pianolla under a concert recording (eeron-omat-taskit#344). */
   /** Säädöt › Lisäasetukset (#117): dB the sung parts sing louder an octave lower, 0–12. */
   lowLouder?: number;
   /** The key that sings as recorded: middle C (60), the song's mean or the moment's. */

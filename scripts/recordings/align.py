@@ -73,7 +73,7 @@ def main() -> None:
     for shift in range(12):
         D, wp = librosa.sequence.dtw(X=np.roll(M, shift, axis=0), Y=A, metric="cosine", step_sizes_sigma=steps,
                                      weights_add=np.zeros(3), weights_mul=np.ones(3))
-        cost = np.min(D[-1, :])
+        cost = D[-1, -1]  # the same closed-end path that is written below
         if best is None or cost < best[0]:
             best = (cost, shift, wp[::-1])
     cost, shift, wp = best
@@ -89,7 +89,8 @@ def main() -> None:
     out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points}
     json.dump(out, open(os.path.join(a.out, "timing.json"), "w"))
     bars = [p[0] for p in points if p[2] == 0.0]
-    print("bar lengths (s):", " ".join(f"{x:.2f}" for x in np.diff(bars)))
+    lengths = list(np.diff(bars)) + [at(a.verses * dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
+    print("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))
 
     click = np.zeros_like(y)
     n = int(0.03 * SR)
