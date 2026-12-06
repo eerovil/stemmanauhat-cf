@@ -140,6 +140,14 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("no pause near verse 2", out)
         self.assertNear(bars, [1, 3, 5, 7, 9, 11, 13, 15])
 
+    def test_cut_inside_the_singing(self):
+        """A cut that starts or ends on singing says so: its first or last notes are lost."""
+        out, _ = run([sung(2.0)], 1)
+        self.assertIn("the cut starts while the choir sings", out)
+        self.assertIn("the cut ends while the choir sings", out)
+        out, _ = run([silence(1), sung(2.0), silence(1)], 1)
+        self.assertNotIn("while the choir sings", out)
+
     def test_verses_must_be_one_or_more(self):
         r = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", "x", "--start", "0",
                             "--end", "1", "--verses", "0", "--song", "x", "--song-prefix", "x", "--out",
