@@ -219,28 +219,55 @@ test("a piano that fails to load leaves the recording playing and chosen", async
 });
 
 test("a piano load overtaken by a recording changes nothing when it lands late", async ({ page }) => {
+  // Keep each <audio> the page makes (recordings are told apart from the lock screen's by their
+  // address), and count the audio contexts closed: the late piano's
+  // own context closes when it is dropped.
+  await page.addInitScript(() => {
+    const w = window as unknown as { made: HTMLAudioElement[]; contextsClosed: number };
+    w.made = [];
+    w.contextsClosed = 0;
+    const Real = window.Audio;
+    window.Audio = function (src?: string) { const a = new Real(src); w.made.push(a); return a; } as unknown as typeof Audio;
+    const close = AudioContext.prototype.close;
+    AudioContext.prototype.close = function () { w.contextsClosed++; return close.call(this); };
+  });
+  const sounding = () => page.evaluate(() => (window as unknown as { made: HTMLAudioElement[] }).made
+    .flatMap((a, i) => (!a.paused && a.src.includes("/recordings/") ? [{ i, src: new URL(a.src).pathname, t: a.currentTime }] : [])));
   await openKokeilu(page);
   await page.getByRole("button", { name: "Säädöt" }).click();
   const sound = page.getByRole("group", { name: "Ääni" });
   await sound.getByRole("button", { name: "Konsertti" }).click();
   await expect(gains(page)).toHaveAttribute("data-player", "concert");
-  // The piano's file is held back until the recording has been picked again and plays.
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect.poll(async () => (await sounding()).map((a) => a.src)).toEqual([`${REC}/audio.mp3`]);
+  const first = (await sounding())[0].i;
+  // The piano's file is held back while the recording is picked again and a new player of it plays.
   let release!: () => void;
   const held = new Promise<void>((r) => { release = r; });
   let asked!: () => void;
   const requested = new Promise<void>((r) => { asked = r; });
   await page.route("**/score.mid", async (route) => { asked(); await held; await route.continue(); });
+  await page.getByRole("button", { name: "Säädöt" }).click();
   await sound.getByRole("button", { name: "Piano" }).click();
   await requested;
   await sound.getByRole("button", { name: "Konsertti" }).click();
-  await expect(page.getByTestId("concert-name")).toHaveText("Kevätkonsertti 2026");
-  release();
-  await page.waitForResponse("**/score.mid");
-  await page.waitForTimeout(500);
+  await expect.poll(async () => (await sounding()).map((a) => [a.i > first, a.src])).toEqual([[true, `${REC}/audio.mp3`]]);
   await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  const replacement = (await sounding())[0].i;
+  const before = (await sounding())[0].t;
+  await expect.poll(async () => (await sounding())[0]?.t ?? 0).toBeGreaterThan(before);
+  // Let the piano land, and wait until it has been made and dropped (its context closed).
+  const closed = await page.evaluate(() => (window as unknown as { contextsClosed: number }).contextsClosed);
+  release();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { contextsClosed: number }).contextsClosed), { timeout: 15_000 }).toBeGreaterThan(closed);
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await expect(page.getByTestId("concert-name")).toHaveText("Kevätkonsertti 2026");
   await expect(sound.getByRole("button", { name: "Konsertti" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("concert-pick")).toHaveValue("rec:kevatkonsertti-2026");
   await expect(page.locator(".dock")).toContainText("/ 0:22");
   await expect(page.getByRole("group", { name: "Tempo" })).toHaveCount(0);
+  expect((await sounding()).map((a) => a.i)).toEqual([replacement]);
   expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).concert, MEMORY)).toBe("kevatkonsertti-2026");
   // Piano still answers.
   await page.unroute("**/score.mid");

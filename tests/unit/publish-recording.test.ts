@@ -109,16 +109,18 @@ describe("publish-recording.sh", () => {
   it("gives each run its own copy, so two runs at once never read each other's files", async () => {
     // The run command stands in for the container: it waits, then prints the timing it was given.
     const fake = join(cut(), "run");
-    writeFileSync(fake, '#!/usr/bin/env bash\nsleep 1\ncat "${@: -1}/timing.json"\n', { mode: 0o755 });
+    writeFileSync(fake, '#!/usr/bin/env bash\nsleep 1\ncat "${@: -1}/audio.mp3"; echo; cat "${@: -1}/timing.json"\n', { mode: 0o755 });
     const sh = (dir: string) => promisify(execFile)("bash", ["scripts/recordings/publish-recording.sh", "--local", "jm", "kokeilu", "x", "X", "-", dir],
       { env: { ...process.env, PUBLISH_RECORDING_RUN: fake } });
-    const a = cut(), b = cut();
+    const a = cut("audio A"), b = cut("audio B");
     writeFileSync(join(b, "timing.json"), JSON.stringify({ ...TIMING, duration: 33 }));
     const first = sh(a);
     await new Promise((r) => setTimeout(r, 300));
     const [ra, rb] = await Promise.all([first, sh(b)]);
-    expect(JSON.parse(ra.stdout).duration).toBe(22);
-    expect(JSON.parse(rb.stdout).duration).toBe(33);
+    // Each run's staged pair: its own audio with its own timing.
+    const pair = (out: string) => { const [audio, timing] = out.split("\n"); return [audio, JSON.parse(timing).duration]; };
+    expect(pair(ra.stdout)).toEqual(["audio A", 22]);
+    expect(pair(rb.stdout)).toEqual(["audio B", 33]);
     expect(readdirSync(".wrangler").filter((f) => f.startsWith("publish-recording."))).toEqual([]);
   }, 20_000);
 });
