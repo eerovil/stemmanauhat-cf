@@ -434,9 +434,11 @@ onMounted(async () => {
     lockScreen.setRate(playRate.value);
     track("song_open", where());
     window.addEventListener("pagehide", leaving);
-    // A recording chosen for this song plays again; else singing, if chosen.
-    const rememberedConcert = recordings.value.find((r) => r.id === memory.concert);
-    if (rememberedConcert) { concert.value = lastConcert.value = rememberedConcert.id; void loadConcert(rememberedConcert); }
+    // Konsertti follows the singer from song to song (eeron-omat-taskit#350): the same concert when
+    // this song was recorded there, else the one last chosen for this song, else the newest. Before
+    // the choice was carried, only the recording chosen for this song opened again.
+    const rememberedConcert = openingConcert(carried.concert, memory.concert);
+    if (rememberedConcert) { concert.value = lastConcert.value = rememberedConcert.id; void loadConcert(rememberedConcert, true); }
     else if (sound.value === "sung" && hasSung.value) void loadSung();
     // The score box exists only once loading is false.
     await new Promise(requestAnimationFrame);
@@ -580,7 +582,7 @@ let concertLoad = 0;
  * put in at the same note: the place, the practice loop and the score's scrolling move to the
  * recording's timing. A load that fails leaves the old sound playing, and the Ääni choice says so.
  */
-async function loadConcert(rec: Recording) {
+async function loadConcert(rec: Recording, opening = false) {
   const s = song.value;
   if (!s) return;
   const load = ++concertLoad;
@@ -588,6 +590,7 @@ async function loadConcert(rec: Recording) {
   switching.value = true;
   concertFailed.value = false;
   let player: ConcertPlayer | null = null;
+  let singInstead = false;
   try {
     const [{ ConcertPlayer }, timingJson] = await Promise.all([
       import("../player/concert"),
@@ -614,11 +617,15 @@ async function loadConcert(rec: Recording) {
     if (load === concertLoad) {
       concertFailed.value = true;
       // The choice goes back to what still plays, so the list and the next visit do not name the failed one.
-      keepPlayingChoice(sound.value);
+      // One that fails as the song opens leaves the carried and the song's choice as they were.
+      keepPlayingChoice(sound.value, !opening);
+      // Laulu carried with it: the song sings, as it would have without the recording.
+      singInstead = opening && sound.value === "sung" && hasSung.value;
     }
   } finally {
     if (load === concertLoad) switching.value = false;
   }
+  if (singInstead) void loadSung();
 }
 
 /**
@@ -1202,17 +1209,27 @@ async function setSound(next: string) {
   if (!song.value || !mixer) return;
   const rec = recordings.value.find((r) => recSound(r) === next);
   if (rec) {
-    if (concert.value === rec.id && (switching.value || shownSound.value === next)) return;
+    if (concert.value === rec.id && (switching.value || shownSound.value === next)) {
+      // Already playing (opened from this song's own memory or as its newest): the tap still
+      // makes it the concert the next songs open on.
+      carrySettings({ concert: rec.id });
+      return;
+    }
     concert.value = rec.id;
     lastConcert.value = rec.id;
     rememberSong(props.choir, props.slug, { concert: rec.id });
+    carrySettings({ concert: rec.id });
     track("sound_choice", { ...where(), value: "concert" });
     noteSetting("sound", () => "concert");
     await loadConcert(rec);
     return;
   }
   if (next !== "piano" && next !== "sung") return;
-  if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) return;
+  if (next === sound.value && concert.value === null && (switching.value || next === shownSound.value)) {
+    // Already playing, as after a carried recording that failed as the song opened: it still ends Konsertti.
+    carrySettings({ concert: null });
+    return;
+  }
   const load = ++concertLoad;
   const before = sound.value;
   const fromConcert = playerKind.value === "concert";
@@ -1223,7 +1240,7 @@ async function setSound(next: string) {
     rememberSong(props.choir, props.slug, { concert: undefined });
   }
   sound.value = next;
-  carrySettings({ sound: next });
+  carrySettings({ sound: next, concert: null });
   if (next === "sung") endSungDot();
   track("sound_choice", { ...where(), value: next });
   noteSetting("sound", () => next);
@@ -1261,13 +1278,23 @@ async function setSound(next: string) {
   }
 }
 
+/** The recording a song opens on, from the carried Konsertti choice and this song's own memory. */
+function openingConcert(carriedConcert: string | null | undefined, songConcert: string | undefined): Recording | null {
+  const find = (id: string | null | undefined) => recordings.value.find((r) => r.id === id) ?? null;
+  if (carriedConcert === undefined) return find(songConcert);
+  if (carriedConcert === null) return null;
+  return find(carriedConcert) ?? find(songConcert) ?? recordings.value[0] ?? null;
+}
+
 /** After a failed switch: the choice goes back to the sound still playing, and so does its memory. */
-function keepPlayingChoice(before: string) {
+function keepPlayingChoice(before: string, carry = true) {
   const rec = playerKind.value === "concert" ? playingConcert.value : null;
   concert.value = rec?.id ?? null;
   if (rec) lastConcert.value = rec.id;
   sound.value = before === "sung" ? "sung" : "piano";
-  carrySettings({ sound: sound.value });
+  // A recording that failed as the song opened leaves both choices as they were, to try again.
+  if (!carry) return;
+  carrySettings({ sound: sound.value, concert: rec?.id ?? null });
   rememberSong(props.choir, props.slug, { concert: rec?.id });
 }
 
