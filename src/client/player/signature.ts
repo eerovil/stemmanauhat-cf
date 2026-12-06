@@ -12,10 +12,33 @@ export const KINDS: Kind[] = ["clef", "key", "time"];
 
 /** The line's first bar starts its clef here, so the pinned copy lies exactly over it. */
 export const LEFT = 25;
-/** Space before a key and a time signature, as VexFlow spaces them after the piece before. */
-const GAP: Record<Kind, number> = { clef: 0, key: 11, time: 16.5 };
+/** Space before a key and a time signature: tighter than VexFlow's 11 and 16.5, to leave the music room (Eero, 2026-12-06). */
+const GAP: Record<Kind, number> = { clef: 0, key: 3, time: 6 };
 /** Clear room kept between the pinned signature and the music passing under it. */
-const RIGHT = 8;
+const RIGHT = 3;
+/** Of the line's own left margin, the pinned copy leaves out this much: its clef sits LEFT - TRIM from the edge. */
+export const TRIM = 19;
+
+/** Room for the notes already sung, between the pinned signs and the playhead, as a share of the screen's width. */
+export const PLAYHEAD_ROOM = 0.3;
+/** The playhead never sits left of this share of the screen's width. */
+export const PLAYHEAD_MIN = 0.42;
+/** Where the room would put the playhead past this share, the signs are left off instead. */
+export const PLAYHEAD_MAX = 0.65;
+
+/**
+ * Where the note being sung sits across the one-line view (pixels) on a screen `screen`
+ * wide, given the song's widest pinned signs at this zoom (`signs`, 0 for none), and
+ * whether the signs show. The playhead follows the zoom: the bigger the signs, the
+ * further right it sits, so the notes just sung stay in view beside them (Eero, 2026-12-06).
+ */
+export function playheadAt(screen: number, signs: number): { x: number; pinned: boolean } {
+  const least = screen * PLAYHEAD_MIN;
+  if (signs <= 0) return { x: least, pinned: false };
+  const x = signs + screen * PLAYHEAD_ROOM;
+  if (x > screen * PLAYHEAD_MAX) return { x: least, pinned: false };
+  return { x: Math.max(least, x), pinned: true };
+}
 
 /**
  * Where each kind starts and how wide the whole pinned signature is, given the widest

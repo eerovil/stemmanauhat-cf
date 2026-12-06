@@ -319,6 +319,16 @@ export class Score {
    * `offset` pixels and moved down by `vertical`; `playhead` is where the note being sung is,
    * `handles` where the practice loop's handles are on screen (their centres).
    */
+  /** The widest pinned signs in pixels at this zoom; 0 in the page view or with none. */
+  signatureWidth(): number {
+    return this.singleLine ? this.pinned?.widest() ?? 0 : 0;
+  }
+
+  /** Whether the pinned signs may show at all at this zoom (playheadAt in signature.ts). */
+  set pinnedOn(on: boolean) {
+    if (this.pinned) this.pinned.enabled = on;
+  }
+
   pin(offset: number, vertical: number, playhead: number, handles: number[] = []): void {
     this.pinned?.show(offset, vertical, playhead, this.noteWidth + 4, handles);
   }

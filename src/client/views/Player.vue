@@ -15,6 +15,7 @@ import { focusOf, keepChoirPart, partLabel, staffOf, startingPart, visibleStaves
 import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
+import { playheadAt } from "../player/signature";
 import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
@@ -92,8 +93,12 @@ const dockObserver = new ResizeObserver(([entry]) => {
   dockHeight.value = entry ? (entry.target as HTMLElement).offsetHeight : 0;
 });
 
-/** Where the sung note sits across the screen in the one-line view: the videos' playhead. */
-const PLAYHEAD = 0.35;
+/** Where the sung note sits across the one-line view (pixels): right of the pinned signs, by zoom (signature.ts). */
+function playheadX(width: number): number {
+  const at = playheadAt(width, score?.signatureWidth() ?? 0);
+  if (score) score.pinnedOn = at.pinned;
+  return at.x;
+}
 const smoothClock = new SmoothClock();
 let curve: ScrollCurve | null = null;
 let curveVersion = -1;
@@ -279,7 +284,7 @@ function scrollUnderHandle(frameTime: number) {
   const speed = edgeSpeed(h.x, r.left, r.right);
   if (!speed) return;
   // Never past the line's start or its end.
-  const base = Math.max(0, curveAt(curve, mixer.time()) - box.clientWidth * PLAYHEAD);
+  const base = Math.max(0, curveAt(curve, mixer.time()) - playheadX(box.clientWidth));
   const wrap = box.firstElementChild as HTMLElement | null;
   const width = score?.barBoxes().reduce((w, b) => Math.max(w, b.x1), 0) ?? wrap?.scrollWidth ?? 0;
   const most = Math.max(0, width - box.clientWidth + 16 - base);
@@ -699,7 +704,7 @@ function scrollTo(t: number) {
     }, box.clientWidth * JUMP_FRACTION);
     curveVersion = score.version;
   }
-  const shift = box.clientWidth * PLAYHEAD;
+  const shift = playheadX(box.clientWidth);
   const vertical = verticalOffset(box.clientHeight);
   // A drag past a repeat sign peeks the line sideways (#157): the pinned signs follow it too.
   const offset = Math.max(0, curveAt(curve, t) - shift) + peek;

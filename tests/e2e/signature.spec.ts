@@ -70,15 +70,20 @@ test("the clef, key and time signature in force stay at the left edge as the lin
   await expect(pinned).toBeHidden();
   const startLeft = await leftOf(clef);
 
-  // Bar 7: the first bar's signs, over the line, in the place they had.
+  // Bar 7: the first bar's signs, over the line, nearer the edge than the line's own were.
   await progress.fill("12");
   await expect(page.locator(".info-meta")).toContainText("Tahti 7 / 26");
   await expect(pinned).toBeVisible();
   await expectPinned(page, { clef: [0, 0], key: 0, time: 0 });
-  expect(Math.abs((await leftOf(pinned.locator("svg:not([hidden]) g.vf-clef").first())) - startLeft)).toBeLessThan(1);
-  // ...clear of the marker on the note being sung.
+  const pinnedLeft = await leftOf(pinned.locator("svg:not([hidden]) g.vf-clef").first());
+  expect(pinnedLeft).toBeGreaterThan(0);
+  expect(pinnedLeft).toBeLessThan(startLeft - 10);
+  // ...clear of the marker on the note being sung, with room for the notes just sung between.
   const cursorLeft = await leftOf(page.getByTestId("cursor"));
-  expect(await pinned.locator("svg:not([hidden])").evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(cursorLeft);
+  const signsRight = await pinned.locator("svg:not([hidden])").evaluate((el) => el.getBoundingClientRect().right);
+  expect(signsRight).toBeLessThan(cursorLeft);
+  const screen = await page.evaluate(() => window.innerWidth);
+  expect(cursorLeft - signsRight).toBeGreaterThan(screen * 0.2);
 
   // Bar 11, after 3/4 began at bar 9: only the time signature changed.
   await progress.fill("19");
@@ -166,7 +171,7 @@ async function handlesStayClear(page: Page) {
   const pinned = page.getByTestId("signature").locator("svg:not([hidden])");
   let hiddenOver = 0;
   let shownBeside = 0;
-  for (let i = 122; i <= 160; i++) {
+  for (let i = 122; i <= 200; i++) {
     const t = i / 10;
     await progress.fill(String(t));
     await page.waitForTimeout(50);
@@ -186,13 +191,15 @@ async function handlesStayClear(page: Page) {
   expect(shownBeside).toBeGreaterThan(0);
 
   // With the handle at the left edge, under where the signs were, it is what a press takes.
-  for (let i = 122; i <= 160; i++) {
-    const t = i / 10;
-    await progress.fill(String(t));
+  let atEdge = false;
+  for (let i = 122; i <= 200 && !atEdge; i++) {
+    await progress.fill(String(i / 10));
     await page.waitForTimeout(50);
     const h = (await handle.boundingBox())!;
-    if (h.x + h.width / 2 > 10 && h.x + h.width / 2 < 100) break;
+    // Under where the signs sit (about 58 px wide on this phone).
+    atEdge = h.x + h.width / 2 > 10 && h.x + h.width / 2 < 50;
   }
+  expect(atEdge, "the handle reached the left edge").toBe(true);
   await expect(page.getByTestId("signature")).toBeHidden();
   const h = (await handle.boundingBox())!;
   const at = { x: h.x + h.width / 2, y: h.y + h.height / 2 };

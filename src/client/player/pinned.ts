@@ -1,4 +1,4 @@
-import { columns, KINDS, stampAt, type Kind, type Stamp } from "./signature";
+import { columns, KINDS, stampAt, TRIM, type Kind, type Stamp } from "./signature";
 import { HANDLE_WIDTH } from "./loop-handles";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -22,7 +22,7 @@ export type KeySize = (bar: number, row: number) => number | undefined;
 
 interface Shown {
   svg: SVGSVGElement;
-  /** In drawing units. */
+  /** In drawing units; `width` leaves out the trimmed margin (TRIM). */
   end: number;
   width: number;
 }
@@ -45,6 +45,8 @@ export class PinnedSignature {
   private visible = false;
   private clip = "";
   private top = "";
+  /** Off at a zoom where the signs would leave the music too little room (playheadAt). */
+  enabled = true;
 
   constructor(private readonly host: HTMLElement) {}
 
@@ -98,16 +100,17 @@ export class PinnedSignature {
     const widths = { clef: 0, key: 0, time: 0 };
     for (const row of current) for (const kind of KINDS) widths[kind] = Math.max(widths[kind], row[kind]?.width ?? 0);
     if (!KINDS.some((kind) => widths[kind] > 0)) return null;
-    const { x, width } = columns(widths);
+    const { x, width: full } = columns(widths);
+    const width = full - TRIM;
     const svg = document.createElementNS(SVG, "svg");
-    svg.setAttribute("viewBox", `${box.vbX} ${box.vbY} ${width} ${box.vbH}`);
+    svg.setAttribute("viewBox", `${box.vbX + TRIM} ${box.vbY} ${width} ${box.vbH}`);
     svg.setAttribute("aria-hidden", "true");
     svg.classList.add("signature-set");
     svg.toggleAttribute("hidden", true);
     const cover = document.createElementNS(SVG, "rect");
     cover.setAttribute("x", String(box.vbX));
     cover.setAttribute("y", String(box.coverTop));
-    cover.setAttribute("width", String(width));
+    cover.setAttribute("width", String(full));
     cover.setAttribute("height", String(box.vbY + box.vbH - box.coverTop));
     cover.setAttribute("fill", "#fff");
     svg.appendChild(cover);
@@ -115,7 +118,7 @@ export class PinnedSignature {
       for (const line of lines[r]!) {
         const copy = line.el.cloneNode(false) as SVGPathElement;
         copy.removeAttribute("id");
-        copy.setAttribute("d", `M${box.vbX} ${line.y}L${box.vbX + width} ${line.y}`);
+        copy.setAttribute("d", `M${box.vbX} ${line.y}L${box.vbX + full} ${line.y}`);
         svg.appendChild(copy);
       }
       for (const kind of KINDS) {
@@ -157,9 +160,12 @@ export class PinnedSignature {
     const index = stampAt(stamps, offset);
     const width = stamps[index]!.width;
     const fits = width <= playhead - reach;
+    // Not until the line's own first signs have slid fully under where the pinned ones sit:
+    // spaced tighter, they would otherwise show beside the line's own.
+    const later = offset >= stamps[0]!.end - stamps[0]!.width;
     // A practice loop handle under the signs would be hidden yet still grabbed: they give way.
     const clear = handles.every((x) => x - HANDLE_WIDTH / 2 >= width || x + HANDLE_WIDTH / 2 <= 0);
-    const on = offset > 0.5 && fits && clear;
+    const on = this.enabled && offset > 0.5 && later && fits && clear;
     if (on !== this.visible) {
       this.host.hidden = !on;
       this.visible = on;
@@ -177,6 +183,11 @@ export class PinnedSignature {
     // While the line's own left margin is still on screen, the staff lines start where it does.
     const clip = `inset(0 0 0 ${Math.max(0, Math.round((MARGIN * this.k - offset) * 2) / 2)}px)`;
     if (clip !== this.clip) { this.sets[index]!.svg.style.clipPath = clip; this.clip = clip; }
+  }
+
+  /** The widest set of signs this song pins, in pixels at the present zoom (0 for none). */
+  widest(): number {
+    return this.scaled.reduce((w, s) => Math.max(w, s.width), 0);
   }
 
   clear(): void {
