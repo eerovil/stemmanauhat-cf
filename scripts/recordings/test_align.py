@@ -68,10 +68,12 @@ def sung(bar: float, loud: float = 0.2, rest: float = 0.0, rest_bars: tuple = ()
 
 def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tuple = (0,),
         every: bool = False, bar: float = BAR, start: float = 0.0, end: float | None = None,
-        tail: float = 0.05, extra: tuple = (), lengths: list[float] | None = None) -> tuple[str, list]:
+        tail: float = 0.05, extra: tuple = (), lengths: list[float] | None = None,
+        span: tuple | None = None, keep: dict | None = None) -> tuple[str, list]:
     """align.py's printout and the bar starts it wrote (every point with every), for audio made of parts.
     With lengths, align.py runs in this process with those sung bar lengths given to its two-bar check,
-    and the second value is the check record's said lines instead."""
+    and the second value is the check record's said lines instead. span replaces the detected singing
+    span; keep, when given, gets the whole timing.json."""
     with tempfile.TemporaryDirectory() as d:
         song = os.path.join(d, "song")
         os.mkdir(song)
@@ -82,12 +84,14 @@ def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tupl
         args = ["--concert", wav, "--start", str(start), "--end", str(len(y) / SR if end is None else end),
                 "--verses", str(verses), "--song", song, "--song-prefix", "songs/test/song/1/",
                 "--out", os.path.join(d, "out"), *extra]
-        if lengths is None:
+        if lengths is None and span is None:
             out = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), *args],
                                  capture_output=True, text=True, check=True).stdout
         else:
-            out = in_process(args, lengths)
+            out = in_process(args, lengths, span)
         timing = json.load(open(os.path.join(d, "out", "timing.json")))
+        if keep is not None:
+            keep.update(timing)
         # Every line printed before the closing "wrote" line is kept in the check record, as printed:
         # the publish gate and Eero read that record.
         said = timing["check"]["said"]
@@ -98,15 +102,21 @@ def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tupl
         return out, [p[0] + 0.2 for p in points if every or p[2] == 0.0]  # without the 0.2 s lead
 
 
-def in_process(args: list[str], lengths: list[float]) -> str:
-    """align.py's main run here on args, its two-bar check fed the given sung bar lengths: the rest of the
-    run is real, so the test reaches the check through main and into the saved record."""
+def in_process(args: list[str], lengths: list[float] | None, span: tuple | None = None) -> str:
+    """align.py's main run here on args, its two-bar check fed the given sung bar lengths and its
+    detected singing span replaced by span, when given: the rest of the run is real, so the test
+    reaches the check through main and into the saved record."""
     real_off, real_lines = align.off_pieces, align.speed_lines
-    with mock.patch.object(sys, "argv", ["align.py", *args]), \
-            mock.patch.object(align, "off_pieces", lambda _, printed, per=0: real_off(lengths, printed, per)), \
-            mock.patch.object(align, "speed_lines", lambda f, s, n, _, printed, bar, song:
-                              real_lines(f, s, n, lengths, printed, bar, song)), \
-            contextlib.redirect_stdout(io.StringIO()) as out:
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(sys, "argv", ["align.py", *args]))
+        if lengths is not None:
+            stack.enter_context(mock.patch.object(align, "off_pieces", lambda _, printed, per=0:
+                                                  real_off(lengths, printed, per)))
+            stack.enter_context(mock.patch.object(align, "speed_lines", lambda f, s, n, _, printed, bar, song:
+                                                  real_lines(f, s, n, lengths, printed, bar, song)))
+        if span is not None:
+            stack.enter_context(mock.patch.object(align, "sung_span", lambda quiet, dt: span))
+        out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         align.main()
     return out.getvalue()
 
@@ -276,6 +286,68 @@ class EndToEnd(unittest.TestCase):
         for wrong in ("-1", "99"):  # before the cut, or past the singing
             with self.assertRaises(subprocess.CalledProcessError):
                 run(parts, 1, rest=1.8, extra=("--sung-from", wrong))
+
+    def test_outro_the_score_lacks(self):
+        """An outro after the singing (Suomalainen rukous, #344): --sung-to keeps the last bars on the
+        singing instead of stretching them over the outro."""
+        # A made-up outro no longer pulls the last bar since pauses may hold the score (#181), but
+        # the real piano outro still did (bars 29-31 at 7-12 s), so this checks the option only.
+        parts = [silence(1), sung(2.0), tone([62, 66, 69], 6), silence(1)]
+        t = {}
+        out, bars = run(parts, 1, extra=("--sung-to", "9.0"), keep=t)
+        self.assertNotIn("ASK:", out)
+        self.assertNear(bars, [1, 3, 5, 7])
+        end, bar_, beat = t["points"][-1]
+        self.assertEqual((bar_, beat), (3, 2.0))  # the score's end point, after the last bar's two beats
+        self.assertNear([end + 0.2], [9.0], within=0.25)  # at the given end, the 0.2 s lead put back
+        self.assertEqual(t["duration"], 16.0)  # the audio keeps the outro
+        self.assertEqual(t["check"]["sung"][1], 9.0)
+
+    def test_sung_from_and_sung_to_together(self):
+        """Both ends given, past a detected end a loud intro made too early (review of #180): the start
+        is checked against the given end, and the end against the start."""
+        parts = [silence(1), tone([62, 66, 69], 4), silence(1), sung(2.0), silence(1)]
+        out, bars = run(parts, 1, extra=("--sung-from", "6.0", "--sung-to", "14.0"), span=(1.0, 5.0))
+        self.assertNotIn("ASK:", out)
+        self.assertNear(bars, [6, 8, 10, 12])
+        for wrong in (("--sung-from", "10.0", "--sung-to", "8.0"), ("--sung-from", "6.0", "--sung-to", "99")):
+            with self.assertRaises(SystemExit):
+                run(parts, 1, extra=wrong, span=(1.0, 5.0))
+        for wrong in ("0.5", "99"):  # before the singing, or past the cut
+            with self.assertRaises(subprocess.CalledProcessError):
+                run(parts, 1, extra=("--sung-to", wrong))
+
+    def test_part_of_the_song_repeated(self):
+        """Bars 3-4 sung again (Psallite, #344): --form lines the score up in that order, each bar
+        keeping its own number; a wrong order or one with --verses is refused."""
+        again = np.concatenate([tone(c, 2.0) for c in CHORDS[2:]])
+        parts = [silence(1), sung(2.0), again, silence(1)]
+        t = {}
+        out, bars = run(parts, 1, extra=("--form", "1-4,3-4"), keep=t)
+        self.assertNotIn("ASK:", out)
+        self.assertNear(bars, [1, 3, 5, 7, 9, 11])
+        self.assertEqual([m for s, m, b in t["points"] if b == 0.0], [0, 1, 2, 3, 2, 3])  # the bars the player marks
+        self.assertEqual([s for s, m, b in t["points"]], sorted(s for s, m, b in t["points"]))
+        for wrong in ("1-5", "3-2", "1-4,x", "0-4", ""):
+            with self.assertRaises(subprocess.CalledProcessError):
+                run(parts, 1, extra=("--form", wrong))
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(parts, 2, extra=("--form", "1-4,3-4"))
+
+    def test_in_form(self):
+        timing = {"duration": 8.0, "points": [[0.0, 0, 0.0], [2.0, 1, 0.0], [4.0, 2, 0.0], [6.0, 3, 0.0]]}
+        frames = round(8 * align.FPS)
+        M1, rests = np.tile(np.arange(frames, dtype=float), (13, 1)), np.zeros(frames)
+        t, M, r = align.in_form("1-4,3-4", timing, M1, rests, self.fail)
+        self.assertEqual(t["duration"], 12.0)
+        self.assertEqual([m for s, m, b in t["points"]], [0, 1, 2, 3, 2, 3])
+        self.assertEqual([s for s, m, b in t["points"]], [0.0, 2.0, 4.0, 6.0, 8.0, 10.0])
+        self.assertLessEqual(abs(M.shape[1] - 12 * align.FPS), 2)  # each of the 2 parts rounds to whole frames
+        self.assertEqual(M[0, round(8 * align.FPS)], round(4 * align.FPS))  # bar 3 again after bar 4
+        self.assertEqual(len(r), M.shape[1])
+        played_twice = dict(timing, points=timing["points"][:2] + timing["points"])  # a score with its own repeat
+        with self.assertRaises(SystemExit):
+            align.in_form("1-2", played_twice, M1, rests, lambda m: sys.exit(m))
 
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""

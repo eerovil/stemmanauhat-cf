@@ -217,6 +217,31 @@ def score_chroma(midi: str, dur: float) -> tuple[np.ndarray, np.ndarray]:
     return with_silence(M1, rests), rests
 
 
+def in_form(form: str, timing: dict, M1: np.ndarray, rests: np.ndarray, error) -> tuple[dict, np.ndarray, np.ndarray]:
+    """The score in the order form gives ("1-24,9-24", bars as the site numbers them): its timing
+    points, chroma and rests laid end to end, each bar keeping its own number."""
+    bars = [m for s, m, b in timing["points"] if b == 0.0]
+    if len(set(bars)) < len(bars):
+        # song-app writes a score's own repeats out in play order, so a bar number would name two places.
+        error("--form needs a score without its own repeats: this one plays some bars twice already")
+    starts = {m: s for s, m, b in timing["points"] if b == 0.0}
+    points, cols, off = [], [], 0.0
+    for part in form.split(","):
+        try:
+            lo, hi = (int(x) - 1 for x in part.split("-"))
+        except ValueError:
+            error(f"--form: {part!r} is not <first bar>-<last bar>")
+        if not (lo in starts and hi in starts and lo <= hi):
+            error(f"--form: {part!r} must run forward inside bars 1-{len(starts)}")
+        s0 = starts[lo]
+        s1 = starts.get(hi + 1, timing["duration"])
+        points += [[off + s - s0, m, b] for s, m, b in timing["points"] if lo <= m <= hi]
+        cols.append(np.arange(int(round(s0 * FPS)), int(round(s1 * FPS))))
+        off += s1 - s0
+    idx = np.minimum(np.concatenate(cols), M1.shape[1] - 1)
+    return dict(timing, points=points, duration=off), M1[:, idx], rests[idx]
+
+
 def odd_bars(lengths: list[float], score_lengths: list[float], per_pass: int = 0) -> tuple[list[int], list[int]]:
     """The bars (counted from 0) lined up to under SHORT or over LONG times their length at the
     song's own speed (the median): the score there met nothing that fits it, as an intro the
@@ -477,6 +502,11 @@ def main() -> None:
     ap.add_argument("--sung-from", type=float,
                     help="seconds into the cut where the singing starts, when something before it sounds "
                          "(an intro the score does not have, a speech): the score's opening rests go there")
+    ap.add_argument("--sung-to", type=float,
+                    help="seconds into the cut where the singing ends, when something after it sounds "
+                         "(an outro the score does not have): the score's closing rests go there")
+    ap.add_argument("--form", help="the bars in the order sung, as the site numbers them, when only part of "
+                                   "the song is repeated: 1-24,9-24 (with --verses 1)")
     a = ap.parse_args()
     said: list[str] = []
 
@@ -486,6 +516,8 @@ def main() -> None:
         said.append(" ".join(map(str, words)))
     if a.verses < 1:
         ap.error("--verses must be 1 or more")
+    if a.form is not None and a.verses != 1:
+        ap.error("--form gives the whole order: use it with --verses 1")
     os.makedirs(a.out, exist_ok=True)
     # An earlier run's timing.json goes first: a run that fails after the new audio.mp3 is written
     # must not leave the old timing (and its clean check) beside it for publishing (review of #179).
@@ -503,9 +535,17 @@ def main() -> None:
     quiet, applause, dt = quiet_runs(y)
     sung_from, sung_to = sung_span(quiet | applause, dt)
     if a.sung_from is not None:
-        if not 0 <= a.sung_from < sung_to:
-            ap.error(f"--sung-from must be at least 0 and before the singing ends ({sung_to:.1f} s)")
+        # Against the end the run will use: a given --sung-to may lie past a detected end that a loud
+        # intro made too early; the end itself is checked against this start below.
+        end = a.sung_to if a.sung_to is not None else sung_to
+        if not 0 <= a.sung_from < end:
+            ap.error(f"--sung-from must be at least 0 and before the singing ends ({end:.1f} s)")
         sung_from = a.sung_from
+    # An outro the score lacks (Suomalainen rukous, Eero #344) would stretch the last bars over it.
+    if a.sung_to is not None:
+        if not sung_from < a.sung_to <= duration:
+            ap.error(f"--sung-to must be after the singing starts ({sung_from:.1f} s) and inside the cut ({duration:.1f} s)")
+        sung_to = a.sung_to
     spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses, say)
     say(f"singing {sung_from:.1f}-{sung_to:.1f} s; " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in spans))
     # A cut that starts or ends while the choir sings has lost its first or last notes (Finlandia's
@@ -549,6 +589,11 @@ def main() -> None:
     dur = timing["duration"]
     frames = int(round(dur * FPS))
     M1, rests = score_chroma(os.path.join(a.song, "score.mid"), dur)
+    if a.form is not None:
+        # A repeat of part of the song (Psallite, Jouluriemua, Ylioppilaslaulu; Eero #344): the score
+        # is laid out in the sung order, and the rest runs as for one pass of it.
+        timing, M1, rests = in_form(a.form, timing, M1, rests, lambda m: ap.error(m))
+        dur, frames = timing["duration"], M1.shape[1]
     # The score's own rests before its first and after its last note: the singing starts and ends
     # on notes, so those rests are left out of the line-up and put before and after it.
     sounding = np.flatnonzero(rests == 0)
@@ -660,7 +705,7 @@ def main() -> None:
     out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points,
            "song_prefix": a.song_prefix,
            "check": {"cost": round(cost_sum / cost_frames, 4), "transpose": transpose,
-                     "sung": [round(sung_from, 2), round(sung_to, 2)], "verses": a.verses,
+                     "sung": [round(sung_from, 2), round(sung_to, 2)], "verses": a.verses, "form": a.form,
                      "bar_lengths": [round(float(x), 2) for x in lengths], "said": said}}
     with open(os.path.join(a.out, "timing.json"), "w") as f:
         json.dump(out, f)
