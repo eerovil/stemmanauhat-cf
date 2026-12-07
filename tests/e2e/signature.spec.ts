@@ -77,12 +77,19 @@ test("the clef, key and time signature in force stay at the left edge as the lin
   let shown = 0;
   for (let i = 0; i <= 40; i++) {
     await progress.fill(String(i / 10));
-    const own = await ownTime.evaluate((el) => el.getBoundingClientRect().right);
-    if (await pinned.isVisible()) {
+    // One read, so the line and the pinned signs are from the same frame: they move every frame
+    // as the clock settles after the seek, and separate reads raced (1 run in 8 failed).
+    const at = await ownTime.evaluate((el) => {
+      const box = document.querySelector<HTMLElement>("[data-testid=signature]")!;
+      const shownSvg = box.hidden ? null : box.querySelector("svg:not([hidden])");
+      const clef = document.querySelector("[data-testid=score] svg:not(.highlights) g.vf-clef")!;
+      return { own: el.getBoundingClientRect().right, pinned: shownSvg?.getBoundingClientRect().right ?? null,
+        clef: clef.getBoundingClientRect().left };
+    });
+    if (at.pinned !== null) {
       shown++;
-      const right = await pinned.locator("svg:not([hidden])").evaluate((el) => el.getBoundingClientRect().right);
-      expect(own, `at ${i / 10} s the line's own signs end under the pinned ones`).toBeLessThanOrEqual(right + 2);
-    } else if ((await leftOf(clef)) < startLeft - 2) {
+      expect(at.own, `at ${i / 10} s the line's own signs end under the pinned ones`).toBeLessThanOrEqual(at.pinned + 2);
+    } else if (at.clef < startLeft - 2) {
       hiddenScrolled++;
     }
   }
