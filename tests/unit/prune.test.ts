@@ -236,8 +236,21 @@ describe("the one-off script", () => {
     await prune(s, { log: (l: string) => lines.push(l), now: NOW });
     expect(deleted).toEqual([]);
     expect(lines).toContain(`delete ${p("20261001T000000Z")} (0.0 MB)`);
-    await prune(s, { apply: true, log: () => {}, now: NOW });
+    const waits: number[] = [];
+    await prune(s, { apply: true, log: () => {}, now: NOW, pace: async (ms: number) => { waits.push(ms); } });
     expect(deleted.sort()).toEqual(v1.objects.map((o) => o.key).sort());
+    // Paced under the Cloudflare API's 4 requests a second, one manifest read or delete at a time.
+    const reads = 1; // v2's manifest: usable, so it is the fallback
+    expect(waits).toHaveLength(reads + deleted.length - 1);
+    expect(waits.every((ms) => ms >= 250)).toBe(true);
+  });
+
+  it("stops at a delete that fails, leaving the rest for the next run", async () => {
+    const deleted: string[] = [];
+    const s = { ...store((o) => new Date(o.uploaded).toISOString(), deleted),
+      delete: async (key: string) => { if (deleted.length === 1) throw new Error("429"); deleted.push(key); } };
+    await expect(prune(s, { apply: true, log: () => {}, now: NOW, pace: async () => {} })).rejects.toThrow("429");
+    expect(deleted).toHaveLength(1);
   });
 
   it("keeps a version whose upload time it cannot read", async () => {

@@ -14,15 +14,15 @@ import { cloudflareStore } from "./publish-songs.mjs";
 
 const GB = (bytes) => `${(bytes / 1e9).toFixed(2)} GB`;
 
-/** Run `jobs` `limit` at a time. */
-async function pool(items, limit, job) {
-  let next = 0;
-  await Promise.all(Array.from({ length: limit }, async () => {
-    while (next < items.length) await job(items[next++]);
-  }));
-}
-
-export async function prune(store, { apply = false, list = false, log = console.log, now = Date.now() } = {}) {
+/**
+ * The Cloudflare API allows 1,200 requests per 5 minutes per user (4 a second), shared with
+ * song-app's publishes; 8 deletes at a time hit it after about 1,000 files (#184). One request
+ * (manifest read or delete) every 300 ms is 1,000 per 5 minutes, leaving room for the listing,
+ * D1 and publishes: 4,000 files take about 20 minutes.
+ */
+const REQUEST_EVERY_MS = 300;
+export async function prune(store, { apply = false, list = false, log = console.log, now = Date.now(),
+  pace = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   // A time that does not parse counts as now: the version is then kept as recent, never deleted on a guess.
   const objects = (await store.list(SONGS)).map((o) => {
     const uploaded = Date.parse(o.last_modified);
@@ -33,7 +33,11 @@ export async function prune(store, { apply = false, list = false, log = console.
     store.query("SELECT prefix FROM songs").then((rows) => new Set(rows.map((r) => r.prefix))),
     store.query("SELECT song_prefix AS prefix FROM recordings").then((rows) => new Set(rows.map((r) => r.prefix))),
   ]);
+  // Every manifest read and delete waits its turn behind the one before.
+  let requests = 0;
+  const paced = async () => { if (requests++ > 0) await pace(REQUEST_EVERY_MS); };
   const plan = await prunePlan(objects, live, recorded, now, async (prefix) => {
+    await paced();
     const text = await store.get(prefix + "manifest.json");
     return text === null ? null : parseManifest(text);
   });
@@ -50,11 +54,13 @@ export async function prune(store, { apply = false, list = false, log = console.
     log("dry run: nothing deleted. Run again with --apply to delete.");
     return plan;
   }
-  let done = 0;
-  await pool(plan.deletes, 8, async (key) => {
+  // One at a time, paced. A failure stops the run: what is left is unreferenced and
+  // unserved, and the next run (or the Worker's hourly one) finishes it.
+  for (const [i, key] of plan.deletes.entries()) {
+    await paced();
     await store.delete(key);
-    if (++done % 500 === 0) log(`deleted ${done} of ${plan.deletes.length} files`);
-  });
+    if ((i + 1) % 500 === 0) log(`deleted ${i + 1} of ${plan.deletes.length} files`);
+  }
   log(`deleted ${plan.deletes.length} files, ${GB(plan.deleteBytes)}`);
   return plan;
 }

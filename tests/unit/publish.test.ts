@@ -460,6 +460,13 @@ describe("cloudflareStore", () => {
     expect(urls.at(-1)).toBe("DELETE https://api.cloudflare.com/client/v4/accounts/a/r2/buckets/stemmanauhat/objects/p/a%20b");
     expect(urls[2]).toContain("cursor=c1");
   });
+  it("counts a delete of a key already gone as done, once (#184)", async () => {
+    let n = 0;
+    const store = cloudflareStore({ CLOUDFLARE_API_TOKEN: "t", CLOUDFLARE_ACCOUNT_ID: "a" },
+      async () => { n++; return new Response("gone", { status: 404 }); }, async () => {});
+    await expect(store.delete("songs/jm/a/1/x")).resolves.toBe("");
+    expect(n).toBe(1);
+  });
   it("stops at once on a 403 and needs the token", async () => {
     let n = 0;
     const store = cloudflareStore({ CLOUDFLARE_API_TOKEN: "t", CLOUDFLARE_ACCOUNT_ID: "a" },
