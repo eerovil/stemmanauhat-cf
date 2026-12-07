@@ -2,7 +2,10 @@
 // R2 and D1. Run it through scripts/recordings/publish-recording.sh, which puts the folder where
 // the container sees it.
 //
-//   node scripts/recordings/publish-recording.mjs --local|--remote <choir> <slug> <id> <name> <recorded-on|-> <dir>
+//   node scripts/recordings/publish-recording.mjs --local|--remote <choir> <slug> <id> <name> <recorded-on|-> <dir> [--asked]
+//
+// A cut whose line-up asked (an `ASK:` line in timing.json's check) is refused until Eero has
+// listened to it and said it is right: then add --asked.
 //
 // <dir> holds what align.py wrote: audio.mp3 and timing.json (recording seconds).
 // The files go to recordings/<choir>/<slug>/<id>/<content>/, a folder named by their hash, so a
@@ -30,7 +33,7 @@ export function contentOf(buffers) {
 }
 
 /** What goes up and the row that points at it. Throws on anything that should not be published. */
-export function recordingPlan({ choir, slug, id, name, recordedOn, songPrefix, timing, buffers, now }) {
+export function recordingPlan({ choir, slug, id, name, recordedOn, songPrefix, timing, buffers, now, asked = false }) {
   if (choir === "public") throw new Error("a concert recording never goes on the open list");
   for (const [what, value] of [["choir", choir], ["id", id]]) {
     if (!NAME.test(value)) throw new Error(`bad ${what}: ${value}`);
@@ -44,6 +47,10 @@ export function recordingPlan({ choir, slug, id, name, recordedOn, songPrefix, t
   // the cut was never matched against.
   if (timing?.song_prefix !== songPrefix) {
     throw new Error(`lined up with ${timing?.song_prefix ?? "an unknown version"}, but ${songPrefix} is live now: line it up again`);
+  }
+  const asks = (timing.check?.said ?? []).filter((line) => String(line).startsWith("ASK:"));
+  if (asks.length > 0 && !asked) {
+    throw new Error(`the line-up asked, so Eero listens first; once he says it is right, add --asked:\n${asks.join("\n")}`);
   }
   if (timing.version !== 1 || !Array.isArray(timing.points) || timing.points.length === 0) throw new Error("timing.json is not version 1 with points");
   const duration = Number(timing.duration);
@@ -68,11 +75,11 @@ export function rowMismatch(want, got) {
     .map((k) => `${k}: wrote ${want[k]}, read ${got[k]}`);
 }
 
-export async function publishRecording(store, { choir, slug, id, name, recordedOn, dir, log = console.log, now = new Date() }) {
+export async function publishRecording(store, { choir, slug, id, name, recordedOn, dir, asked = false, log = console.log, now = new Date() }) {
   const buffers = FILES.map((f) => readFileSync(join(dir, f)));
   const timing = JSON.parse(buffers[1].toString("utf8"));
   const [song] = await store.query(`SELECT prefix FROM songs WHERE choir = ${quote(choir)} AND slug = ${quote(slug)}`);
-  const plan = recordingPlan({ choir, slug, id, name, recordedOn, songPrefix: song?.prefix, timing, buffers, now });
+  const plan = recordingPlan({ choir, slug, id, name, recordedOn, songPrefix: song?.prefix, timing, buffers, now, asked });
   for (const [i, f] of FILES.entries()) await store.put(plan.prefix + f, buffers[i], TYPES[f]);
   // Read the files back before any row points at them.
   const sizes = new Map((await store.list(plan.prefix)).map((o) => [o.key, o.size]));
@@ -91,16 +98,17 @@ export async function publishRecording(store, { choir, slug, id, name, recordedO
 }
 
 async function main(args) {
-  const rest = args;
+  const asked = args.at(-1) === "--asked";
+  const rest = asked ? args.slice(0, -1) : args;
   const [where, choir, slug, id, name, recordedOn, dir] = rest;
   if (!["--local", "--remote"].includes(where ?? "") || rest.length !== 7) {
-    console.error("usage: publish-recording.mjs --local|--remote <choir> <slug> <id> <name> <recorded-on|-> <dir>");
+    console.error("usage: publish-recording.mjs --local|--remote <choir> <slug> <id> <name> <recorded-on|-> <dir> [--asked]");
     process.exit(2);
   }
   for (const f of FILES) statSync(join(dir, f));
   const store = where === "--local" ? await localStore() : cloudflareStore(process.env);
   try {
-    await publishRecording(store, { choir, slug, id, name, recordedOn: recordedOn === "-" ? null : recordedOn, dir });
+    await publishRecording(store, { choir, slug, id, name, recordedOn: recordedOn === "-" ? null : recordedOn, dir, asked });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

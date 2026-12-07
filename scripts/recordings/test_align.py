@@ -202,10 +202,13 @@ class EndToEnd(unittest.TestCase):
         v = sung(2.0, rest=1.8, rest_bars=(0,))[int(1.8 * SR):]  # bar 1 is a rest but for its last 0.2 s
         parts = [silence(1), tone([62, 66, 69], 6), v, silence(1)]
         out, _ = run(parts, 1, rest=1.8)
-        self.assertIn("ASK: bars 2 took over three times their share", out)
+        self.assertRegex(out, r"ASK: bar 2 \(\d+ s\) took over three times their share")
         out, bars = run(parts, 1, rest=1.8, extra=("--sung-from", "7.0"))
         self.assertNotIn("ASK:", out)
         self.assertNear(bars, [5.2, 7.2, 9.2, 11.2])
+        for wrong in ("-1", "99"):  # before the cut, or past the singing
+            with self.assertRaises(subprocess.CalledProcessError):
+                run(parts, 1, rest=1.8, extra=("--sung-from", wrong))
 
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""

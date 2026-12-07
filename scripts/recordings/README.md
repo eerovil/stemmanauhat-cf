@@ -40,9 +40,13 @@ before Eero has listened to it:
   keeps its speed from bar to bar, but a score stretched over music it lacks does not (a missing
   repeat, a wrong `--verses`, a wrong cut). On the cuts Eero confirmed, the right ones had at most
   2 such bars in a row and the wrong ones 6 to 11 (eerovil/eeron-omat-taskit#344). A real tempo
-  change the score does not have is asked about too.
+  change the score does not have is asked about too. Both name the verse, the site's bar number
+  and the time in the cut.
 
-What the run found (the cost, the key, where the singing is, every bar's length and every line it
+`publish-recording.sh` refuses a cut whose timing.json says `ASK:`. Once Eero has listened and says
+it is right, publish it with `--asked` at the end.
+
+What the run found (the cost, the key, where the singing is, every bar's length and the lines it
 printed) is kept in the cut's timing.json under `check`, so a later look needs no new run.
 
 `--song-prefix` is the R2 folder the score came from (`songs.prefix`); it goes into the cut's

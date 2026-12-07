@@ -136,7 +136,7 @@ def sung_span(quiet: np.ndarray, dt: float) -> tuple[float, float]:
     return loud[0] * dt, (loud[-1] + 1) * dt
 
 
-def verse_spans(quiet: np.ndarray, dt: float, start: float, end: float, verses: int) -> list[tuple[float, float]]:
+def verse_spans(quiet: np.ndarray, dt: float, start: float, end: float, verses: int, say=print) -> list[tuple[float, float]]:
     """Each verse's start and end: split at the quiet run nearest where each verse should end, if
     every one has one within a fifth of a verse; else one span for all of them."""
     if verses == 1:
@@ -158,7 +158,7 @@ def verse_spans(quiet: np.ndarray, dt: float, start: float, end: float, verses: 
         want = start + k * length
         near = [r for r in runs if abs((r[0] + r[1]) / 2 - want) < length / 5]
         if not near:
-            print(f"no pause near verse {k + 1}'s start ({want:.1f} s): the verses are lined up together")
+            say(f"no pause near verse {k + 1}'s start ({want:.1f} s): the verses are lined up together")
             return [(start, end)] * 1
         cuts.append(min(near, key=lambda r: abs((r[0] + r[1]) / 2 - want)))
     edges = [start] + [c for r in cuts for c in r] + [end]
@@ -284,8 +284,10 @@ def main() -> None:
     quiet, applause, dt = quiet_runs(y)
     sung_from, sung_to = sung_span(quiet | applause, dt)
     if a.sung_from is not None:
+        if not 0 <= a.sung_from < sung_to:
+            ap.error(f"--sung-from must be at least 0 and before the singing ends ({sung_to:.1f} s)")
         sung_from = a.sung_from
-    spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses)
+    spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses, say)
     say(f"singing {sung_from:.1f}-{sung_to:.1f} s; " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in spans))
     # A cut that starts or ends while the choir sings has lost its first or last notes (Finlandia's
     # "Oi", Eero #344): the quiet and applause around a song are left out anyway, so cut wider.
@@ -388,13 +390,19 @@ def main() -> None:
     score_lengths = (list(np.diff(starts)) + [dur - starts[-1]]) * a.verses
     short, long = odd_bars(lengths, score_lengths, len(starts))
     ids = [m for s, m, b in points if b == 0.0]
-    for bad, what in ((short, "got almost no time"), (long, "took over three times their share")):
+    per_pass = len(starts)
+
+    def bar(i: int) -> str:
+        """Bar i (counted from 0 over every verse) as the site numbers it, with its verse and time."""
+        verse = f"verse {i // per_pass + 1} " if a.verses > 1 else ""
+        return f"{verse}bar {ids[i] + 1} ({bars[i]:.0f} s)"
+    for bad, what in ((short, "got almost no time"), (long, "took over three times their share (at least 3 s)")):
         if bad:
-            say(f"ASK: bars {', '.join(str(ids[i] + 1) for i in bad)} {what}: the score there met nothing "
+            say(f"ASK: {', '.join(bar(i) for i in bad)} {what}: the score there met nothing "
                   "that fits (an intro the score lacks: --sung-from; a wrong --verses; a wrong cut). "
                   "Ask Eero before publishing.")
     for first, last in unsteady_runs(lengths, score_lengths, len(starts)):
-        say(f"ASK: bars {ids[first] + 1}-{ids[last] + 1} ran over {RUN_FACTOR}x faster or slower than the song's "
+        say(f"ASK: {bar(first)} to {bar(last)} ran over {RUN_FACTOR}x faster or slower than the song's "
             "own speed, bar after bar: the score was stretched over music it lacks (a missing repeat, a wrong "
             "--verses, a wrong cut). Ask Eero before publishing.")
 

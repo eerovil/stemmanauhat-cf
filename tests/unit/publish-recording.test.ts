@@ -55,6 +55,12 @@ describe("recordingPlan", () => {
     expect(() => plan({ timing: { ...TIMING, points: [] } })).toThrow(/points/);
     expect(() => plan({ timing: { ...TIMING, song_prefix: undefined } })).toThrow(/line it up again/);
   });
+  it("refuses a line-up that asked until Eero has listened", () => {
+    const timing = { ...TIMING, check: { said: ["cost per frame 0.27", "ASK: bar 3 (40 s) to bar 8 (60 s) ran over 1.5x faster"] } };
+    expect(() => plan({ timing })).toThrow(/Eero listens first[\s\S]*ASK: bar 3/);
+    expect(plan({ timing, asked: true }).prefix).toMatch(/^recordings\/jm\/kokeilu\//);
+    expect(plan({ timing: { ...TIMING, check: { said: ["cost per frame 0.27"] } } }).prefix).toBeTruthy();
+  });
   it("takes any slug the site takes", () => {
     expect(plan({ slug: "Laulu_2" }).prefix).toMatch(/^recordings\/jm\/Laulu_2\//);
   });
