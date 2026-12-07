@@ -360,9 +360,18 @@ onMounted(async () => {
   // Added before anything is awaited, so leaving during the load removes them too.
   window.addEventListener("keydown", onKey);
   window.addEventListener("keyup", onKey);
-  me.value = (await loadMe()).me;
+  // The song is asked at once, beside loadMe (#187), as the song list does; asked again if it was
+  // refused before loadMe brought this choir's link back from the device (#153).
+  const songUrl = `/api/songs/${encodeURIComponent(props.choir)}/${encodeURIComponent(props.slug)}`;
+  const loaded = loadMe();
+  const songData = getJson<Song>(songUrl).catch(async (error) => {
+    if (error instanceof Refused && (await loaded).restored.includes(props.choir)) return getJson<Song>(songUrl);
+    throw error;
+  });
+  songData.catch(() => {}); // Awaited below; this only keeps an early failure from going unhandled.
+  me.value = (await loaded).me;
   try {
-    song.value = await getJson<Song>(`/api/songs/${encodeURIComponent(props.choir)}/${encodeURIComponent(props.slug)}`);
+    song.value = await songData;
   } catch (error) {
     if (error instanceof Refused) { refused.value = error.status; return; }
     throw error;

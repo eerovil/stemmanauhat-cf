@@ -53,6 +53,38 @@ export async function loadFacts(db: D1Database, session: Session | null, choir: 
   };
 }
 
+/** One choir's facts, with its name, as {@link loadAllFacts} reads them. */
+export interface ChoirFacts extends AccessFacts {
+  id: string;
+  name: string;
+}
+
+/**
+ * Every choir's facts for this visitor in one query (#187): `/api/me` used to read
+ * them one choir at a time, a database round trip each, and the page waited for all of them.
+ */
+export async function loadAllFacts(db: D1Database, session: Session | null): Promise<ChoirFacts[]> {
+  const email = session?.email ?? "";
+  const { results } = await db.prepare(
+    `SELECT c.id AS id, c.name AS name, c.public AS public, c.staging AS staging,
+            (SELECT generation FROM choir_links l WHERE l.choir = c.id AND l.hash IS NOT NULL) AS gen,
+            EXISTS (SELECT 1 FROM members m WHERE m.choir = c.id AND m.email = ?1) AS member,
+            EXISTS (SELECT 1 FROM admins a WHERE a.email = ?1) AS admin
+       FROM choirs c ORDER BY c.name`,
+  ).bind(email).all<{ id: string; name: string; public: number; staging: number; gen: number | null; member: number;
+    admin: number }>();
+  return results.map((row) => ({
+    id: row.id,
+    name: row.name,
+    choirExists: true,
+    choirPublic: row.public === 1,
+    choirStaging: row.staging === 1,
+    linkGeneration: row.gen,
+    isMember: email !== "" && row.member === 1,
+    isAdmin: email !== "" && row.admin === 1,
+  }));
+}
+
 export async function isAdmin(db: D1Database, session: Session | null): Promise<boolean> {
   // A link session never makes anyone an admin: only a Google email can.
   if (!session?.email) return false;
