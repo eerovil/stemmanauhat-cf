@@ -77,6 +77,13 @@ MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down
 HOLD_COST, HOLD_PAUSE = 0.3, 0.0
 ADV_PAUSE = 0.5
 DIP_DB, DIP_MIN = 12, 0.8
+# A soft dip's edges come from loudness smoothed over 0.3 s, so a beat this close before one is in it.
+STOP_EARLY = 0.2
+STOP_QUIET, STOP_SHARE, STOP_BACK = 0.3, 0.3, 0.2
+# A bar that starts this soon after a stop still waits through it: the bar before ends where the
+# singing stops. Sydämeni laulu's bars 5 and 29 started 0.3-0.5 s after the sound had come back over
+# QUIET_DB; their own starts stay where the notes put them.
+STOP_AFTER = 0.5
 
 
 def smooth(chroma: np.ndarray, width: int = 9) -> np.ndarray:
@@ -386,16 +393,78 @@ def pause_frames(db: np.ndarray, applause: np.ndarray) -> np.ndarray:
     return runs_of(d < ref - DIP_DB, DIP_MIN * FPS).astype(float)
 
 
-def out_of_pauses(times: list[float], sings: list[bool], pauses: list[tuple[float, float]]) -> list[float]:
+def out_of_pauses(times: list[float], sings: list[bool], pauses: list[tuple[float, ...]],
+                  closes: list[bool] | None = None, score: list[float] | None = None) -> list[float]:
     """Points' recording times with a sung one that falls inside a silent pause moved to the pause's
     end, where the singing resumes, and every point kept in time order: a resting point after it in
     the same pause would otherwise come before it (#181's review), and the player looks the points
-    up in order."""
-    out = []
-    for t, sung in zip(times, sings):
-        if sung:
-            t = next((p1 for p0, p1 in pauses if p0 <= t < p1), t)
+    up in order. A pause is (from, end) or (from, end, where the singing stops). A point that closes
+    a bar (closes[i]: the next point is the next bar's start, at the same score time) goes to where
+    the singing stops when that start moves: the bar ends there and the player waits through the
+    stop, instead of creeping through it (Sydämeni laulu bars 10-11 and 12-13, Eero 2026-12-07);
+    so does a resting one, whose rest is in the stop. A next start up to STOP_AFTER after the stop's
+    end counts as in it, but stays where it is.
+    With the points' score times (score), the points after a moved one up to its bar's end come no
+    sooner than spread evenly by score time from where the singing resumes: after a long stop the
+    line-up rushed the first beats of a bar of repeated notes, half a bar too fast (Sydämeni laulu
+    bars 13 and 23, Eero 2026-12-07). A point it put later stays: there the notes told it where."""
+    def stop_of(t: float, at_end: bool = False) -> tuple[float, float] | None:
+        # a stop that holds t, else (at_end) the latest one that ended at most STOP_AFTER before it
+        p = next((p for p in pauses if p[0] <= t < p[1]), None) or \
+            next((p for p in reversed(pauses) if at_end and p[1] <= t <= p[1] + STOP_AFTER), None)
+        return (p[1], p[2] if len(p) > 2 else p[0]) if p else None
+
+    moved = [stop_of(t) if sung else None for t, sung in zip(times, sings)]
+    out: list[float] = []
+    for i, t in enumerate(times):
+        # the next bar's start in the stop, or at most STOP_AFTER after its end
+        nxt = stop_of(times[i + 1], True) if closes and closes[i] and sings[i + 1] else None
+        if nxt:
+            t = min(t, nxt[1])
+        elif moved[i]:
+            t = moved[i][0]
         out.append(max(t, out[-1]) if out else t)
+    if closes and score and len(out) > 1:
+        for i, m in enumerate(moved):
+            # the bar's end; the cut's last bar ends at its last point
+            k = next((j for j in range(i + 1, len(out)) if closes[j]), len(out) - 1)
+            if m is None or out[i] != m[0] or score[k] <= score[i]:
+                continue
+            for j in range(i + 1, k):
+                out[j] = max(out[j], out[i] + (score[j] - score[i]) / (score[k] - score[i]) * (out[k] - out[i]))
+    return out
+
+
+def stops(db: np.ndarray, P: np.ndarray, H: np.ndarray) -> list[tuple[float, float, float]]:
+    """The pauses where the choir stops, in seconds (from, end, where the singing stops): the silent runs, and the soft dips that are
+    under QUIET_DB for STOP_QUIET s and STOP_SHARE of their length. Sydämeni laulu stops for about a
+    second after bar 1 and bar 2 (Eero 2026-12-07): too short to stay under QUIET_DB for DIP_MIN, so
+    its bars started in the stop before them; its stops were under it for 0.4-0.8 s, 36-67% of
+    each. A soft sung passage dips under it only briefly: 13-20% of 3-4 s in two cuts Eero had
+    judged right (J09, K14 in #357), whose sung beats it moved.
+    The stop ends where the sound first comes back over QUIET_DB for STOP_BACK s: a soft dip's own
+    end came 0.5 s after the singing had resumed in Suomen laulu (X01 in #357), and a dip may hold
+    singing between two quiet runs (#182's helper checks); a silent run after that comeback is its
+    own stop (#182's review). A soft dip's edges come from loudness
+    smoothed over 0.3 s, so a span that starts with one starts STOP_EARLY sooner; a silent run's
+    edges are not smoothed."""
+    out = []
+    back = max(1, int(STOP_BACK * FPS))
+    spans = spans_of([(i, 0) for i in np.flatnonzero((P > 0) | (H > 0))])
+    while spans:
+        x, y = spans.pop(0)
+        q = db[x:y] < QUIET_DB
+        quiet = np.flatnonzero(q)
+        silent = bool(H[x:y].any())
+        if not silent and (len(quiet) < STOP_QUIET * FPS or len(quiet) < STOP_SHARE * (y - x)):
+            continue
+        q_on = np.concatenate([q, db[y:y + back] < QUIET_DB])
+        end = next((i + 1 for i in quiet if not q_on[i + 1:i + 1 + back].any()), quiet[-1] + 1)
+        out.append((x / FPS - (0.0 if H[x] else STOP_EARLY), (x + end) / FPS, x / FPS))
+        # a later silent run in the same dip, after the singing came back, is a stop of its own
+        later = np.flatnonzero(H[x + end:y])
+        if len(later):
+            spans.insert(0, (x + end + int(later[0]), y))
     return out
 
 
@@ -513,7 +582,7 @@ def main() -> None:
     quiet_a = np.clip((-20 - db) / 15, 0, 1)  # 0 at -20 dB under the loudest moment, 1 at -35
     A_all = with_silence(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP), quiet_a)
     # The pauses (#357): soft dips under the singing around them, and silent runs. A soft held chord
-    # dips too, so only the silent ones move a sung beat to where the singing resumes (below).
+    # dips too, so stops() keeps only the dips that go quiet enough to be the choir stopping.
     P_all = pause_frames(db, clapping)
     H_all = runs_of(db < QUIET_DB, DIP_MIN * FPS).astype(float)
     timing = json.load(open(os.path.join(a.song, "timing.json")))
@@ -598,11 +667,15 @@ def main() -> None:
     transpose = shift if shift <= 6 else shift - 12
     say(f"cost per frame {cost_sum / cost_frames:.3f}; sung {transpose:+d} semitones from the printed key")
 
-    pause_spans = [(x / FPS, y / FPS) for x, y in spans_of([(i, 0) for i in np.flatnonzero(H_all)])]
+    pause_spans = stops(db, P_all, H_all)
     times = [at(k, s) for k in range(a.verses) for s, m, b in timing["points"]]
     sings = [rests[min(int(s * FPS), len(rests) - 1)] < 0.5 for k in range(a.verses) for s, m, b in timing["points"]]
     marks = [(m, b) for k in range(a.verses) for s, m, b in timing["points"]]
-    points = [[round(max(0.0, t - a.lead), 3), m, b] for t, (m, b) in zip(out_of_pauses(times, sings, pause_spans), marks)]
+    # score time through all verses: a verse's end and the next verse's start are the same moment
+    at_score = [k * dur + s for k in range(a.verses) for s, m, b in timing["points"]]
+    closes = [x == y for x, y in zip(at_score, at_score[1:])] + [False]
+    points = [[round(max(0.0, t - a.lead), 3), m, b]
+              for t, (m, b) in zip(out_of_pauses(times, sings, pause_spans, closes, at_score), marks)]
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
     say("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))

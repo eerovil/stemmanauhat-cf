@@ -398,6 +398,64 @@ class Parts(unittest.TestCase):
         self.assertEqual(align.out_of_pauses([10, 10, 11], [True, False, False], pauses), [12, 12, 12])
         self.assertEqual(align.out_of_pauses([8, 10, 11], [True, False, True], pauses), [8, 10, 12])  # a rest stays
         self.assertEqual(align.out_of_pauses([12, 13], [True, True], pauses), [12, 13])  # the pause's end is outside
+        # a bar's end goes to where the singing stops when the next bar's start moves out of the stop
+        self.assertEqual(align.out_of_pauses([8, 10, 10], [True, True, True], [(9.0, 12.0, 9.5)], [False, True, False]),
+                         [8, 9.5, 12])
+        self.assertEqual(align.out_of_pauses([8, 9.2, 9.2], [True, True, True], [(9.0, 12.0, 9.5)], [False, True, False]),
+                         [8, 9.2, 12])  # it never goes later
+        self.assertEqual(align.out_of_pauses([8, 12, 12], [True, True, True], [(9.0, 12.0, 9.5)], [False, True, False]),
+                         [8, 9.5, 12])  # the next bar already starts at the stop's end
+        self.assertEqual(align.out_of_pauses([8, 12.3, 12.3, 14], [True] * 4, [(9.0, 12.0, 9.5)], [False, True, False, False]),
+                         [8, 9.5, 12.3, 14])  # a start just after the stop stays where the notes put it
+        self.assertEqual(align.out_of_pauses([8, 10, 10, 14], [True, False, True, True], [(9.0, 12.0, 9.5)],
+                                             [False, True, False, False]), [8, 9.5, 12, 14])  # a resting bar end too
+        # after the stop, the rest of the bar comes no sooner than spread evenly up to the bar's end
+        self.assertEqual(align.out_of_pauses([8, 10, 12.5, 16, 16], [True] * 5, [(9.0, 12.0, 9.5)],
+                                             [False, False, False, True, False], [0, 4, 6, 8, 8]), [8, 12, 14, 16, 16])
+        self.assertEqual(align.out_of_pauses([8, 10, 15, 16, 16], [True] * 5, [(9.0, 12.0, 9.5)],
+                                             [False, False, False, True, False], [0, 4, 6, 8, 8]), [8, 12, 15, 16, 16])
+        # the cut's last bar spreads up to its last point too
+        self.assertEqual(align.out_of_pauses([8, 10, 12.5, 16], [True] * 4, [(9.0, 12.0, 9.5)],
+                                             [False] * 4, [0, 4, 6, 8]), [8, 12, 14, 16])
+        # two stops close together: the next start in the later one ends the bar at that one
+        self.assertEqual(align.out_of_pauses([1, 3.4, 3.4], [True] * 3, [(2, 3, 2), (3.3, 4.5, 3.5)],
+                                             [False, True, False]), [1, 3.4, 4.5])
+        self.assertEqual(align.out_of_pauses([1, 3.8, 3.8], [True] * 3, [(2, 3, 2), (3.3, 4.5, 3.5)],
+                                             [False, True, False]), [1, 3.5, 4.5])
+
+    def test_stops(self):
+        """A short dip that is mostly under QUIET_DB is a stop and ends where the sound comes back;
+        a soft passage that only touches QUIET_DB is not (Sydämeni laulu, J09 and K14 in #357)."""
+        f = int(align.FPS)
+        db = np.full(10 * f, -10.0)
+        P = np.zeros(10 * f)
+        P[2 * f:int(3.2 * f)] = 1  # a 1.2 s dip, 0.6 s of it silent
+        db[int(2.4 * f):3 * f] = align.QUIET_DB - 10
+        P[5 * f:9 * f] = 1  # a 4 s soft passage, 0.4 s of it silent
+        db[6 * f:int(6.4 * f)] = align.QUIET_DB - 10
+        got = align.stops(db, P, np.zeros(10 * f))
+        self.assertEqual(len(got), 1)
+        self.assertAlmostEqual(got[0][2], 2.0, delta=0.05)  # where the singing stops
+        self.assertAlmostEqual(got[0][0], 2.0 - align.STOP_EARLY, delta=0.05)  # a smoothed edge
+        self.assertAlmostEqual(got[0][1], 3.0, delta=0.05)
+        db[int(2.6 * f):int(2.8 * f)] = -10  # it ends where the singing comes back, not at a later quiet run
+        db[2 * f:int(2.6 * f)] = align.QUIET_DB - 10
+        self.assertAlmostEqual(align.stops(db, P, np.zeros(10 * f))[0][1], 2.6, delta=0.05)
+        H = np.zeros(10 * f)
+        H[int(2.4 * f):3 * f] = 1  # a silent run inside a soft dip: the dip's smoothed start
+        self.assertAlmostEqual(align.stops(db, P, H)[0][0], 2.0 - align.STOP_EARLY, delta=0.05)
+        # two silent runs in one dip with singing between: each is a stop
+        db2 = np.full(10 * f, -10.0)
+        P2, H2 = np.zeros(10 * f), np.zeros(10 * f)
+        P2[1 * f:5 * f] = 1
+        db2[1 * f:2 * f] = db2[int(2.3 * f):int(3.3 * f)] = align.QUIET_DB - 10
+        H2[1 * f:2 * f] = H2[int(2.3 * f):int(3.3 * f)] = 1
+        got = align.stops(db2, P2, H2)
+        self.assertEqual([round(x, 1) for g in got for x in g], [1.0, 2.0, 1.0, 2.3, 3.3, 2.3])
+        # and a beat in the second goes to its end
+        self.assertAlmostEqual(align.out_of_pauses([0.5, 2.8], [True, True], got)[1], 3.3, delta=0.05)
+        P[:] = 0
+        self.assertAlmostEqual(align.stops(db, P, H)[0][0], 2.4, delta=0.05)  # a silent run's own start
 
     def test_pool_keeps_the_silence_row(self):
         self.assertEqual(align.pool(np.ones((13, 10)), 3).shape, (13, 3))
