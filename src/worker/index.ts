@@ -403,12 +403,14 @@ export function popularGroups(rows: { song: string; people: number; seconds: num
 }
 
 async function songList(ctx: Ctx, choir: string): Promise<Response> {
-    // Every query at once, one database round trip instead of eight (#187). Nothing they
-    // read leaves here before the access check below has passed.
+  // Access first, so a refused request reads nothing else; then every query at once: two
+  // database round trips instead of eight (#187).
   const db = ctx.env.DB;
+  const facts = await loadFacts(db, ctx.session, choir);
+  const access = decideAccess(ctx.session, choir, facts);
+  if (access !== "ok") return json({ error: access }, statusOf(access));
   const since = new Date((ctx.now - POPULAR_DAYS * 24 * 60 * 60) * 1000).toISOString();
-  const [facts, choirRow, { results }, lists, requests, flags, popular] = await Promise.all([
-    loadFacts(db, ctx.session, choir),
+  const [choirRow, { results }, lists, requests, flags, popular] = await Promise.all([
     db.prepare("SELECT name FROM choirs WHERE id = ?").bind(choir).first<{ name: string }>(),
     // Whether a song has a concert recording lined up with the version live now, as its page lists
     // them (listedRecordings): the list marks those (Eero, 2026-12-06). Never on the open list.
@@ -441,9 +443,7 @@ async function songList(ctx: Ctx, choir: string): Promise<Response> {
         GROUP BY song ORDER BY people DESC, seconds DESC`,
     ).bind(choir, POPULAR_MIN_SECONDS, since).all<{ song: string; people: number; seconds: number }>(),
   ]);
-  const access = decideAccess(ctx.session, choir, facts);
-  if (access !== "ok") return json({ error: access }, statusOf(access));
-  // The open list (or an unknown choir, which the access check has already refused).
+  // The open list (an unknown choir was refused above).
   const open = facts.choirPublic;
   // A song that has left the choir is skipped; the next save drops it for good.
   const slugs = new Set(results.map((r) => r.slug));
@@ -460,11 +460,13 @@ async function songList(ctx: Ctx, choir: string): Promise<Response> {
 }
 
 async function song(ctx: Ctx, choir: string, slug: string): Promise<Response> {
-  // Two database round trips instead of seven (#187): what needs only the address at once,
-  // then what needs the song's version. Nothing read leaves here before the access check.
+  // Access first, so a refused request reads nothing else; then every query at once: two
+  // database round trips instead of seven (#187).
   const db = ctx.env.DB;
-  const [facts, row, flags, voices] = await Promise.all([
-    loadFacts(db, ctx.session, choir),
+  const facts = await loadFacts(db, ctx.session, choir);
+  const access = decideAccess(ctx.session, choir, facts);
+  if (access !== "ok") return json({ error: access }, statusOf(access));
+  const [row, flags, voices, layouts, recordings] = await Promise.all([
     db.prepare(
       `SELECT slug, title, parts, duration, published_at, ${CREDITS}, prefix FROM songs WHERE choir = ? AND slug = ?`,
     ).bind(choir, slug).first<SongRow & { prefix: string }>(),
@@ -477,29 +479,31 @@ async function song(ctx: Ctx, choir: string, slug: string): Promise<Response> {
     // The voice tree (#107): which part names mean the same voice. A song still loads without it.
     db.prepare("SELECT id, parent, name_fi, name_en, names FROM voices")
       .all<VoiceRow>().then((r) => parseVoices(r.results), () => []),
+    // Saved bar widths for the one-line view (#137), of the version live now. A song still loads without them.
+    // Each row names its version, so a publish between these reads never mixes two versions.
+    db.prepare(
+      `SELECT l.visible AS visible, l.factors AS factors, s.prefix AS prefix FROM songs s
+        JOIN song_layouts l ON l.prefix = s.prefix WHERE s.choir = ? AND s.slug = ?`,
+    ).bind(choir, slug).all<{ visible: string; factors: string; prefix: string }>().then((r) => r.results, () => []),
+    // Concert recordings (eeron-omat-taskit#344), for a private choir's own singers only, lined up
+    // with the version live now below. A song still loads without them.
+    facts.choirPublic ? [] : db.prepare(
+      `SELECT id, name, recorded_on, song_prefix, prefix, content, duration, published_at FROM recordings
+        WHERE choir = ? AND slug = ?`,
+    ).bind(choir, slug).all<RecordingRow>().then((r) => r.results, () => []),
   ]);
-  const access = decideAccess(ctx.session, choir, facts);
-  if (access !== "ok") return json({ error: access }, statusOf(access));
   if (row === null) return json({ error: "unknown" }, 404);
   const { prefix, ...song } = row;
   // The version is in the address, so a republished song is a new URL and the
   // year-long cache on /files never serves the old one.
   const base = `/files/${encodeURIComponent(choir)}/${encodeURIComponent(slug)}/${encodeURIComponent(versionOf(prefix))}/`;
-  const [layouts, recordings] = await Promise.all([
-    // Saved bar widths for the one-line view (#137). A song still loads without them.
-    db.prepare("SELECT visible, factors FROM song_layouts WHERE prefix = ?").bind(prefix)
-      .all<{ visible: string; factors: string }>().then((r) => layoutMap(r.results), () => ({})),
-    // Concert recordings (eeron-omat-taskit#344), for a private choir's own singers only. A song
-    // still loads without them.
-    facts.choirPublic ? [] : choirRecordings(ctx, choir, slug, prefix).catch(() => []),
-  ]);
   return json({
     ...song, parts: JSON.parse(row.parts), choir, base,
     flags: flags.results.map((f) => ({ ...f, problems: problemList(f.problems) })),
     voices,
     version: versionOf(prefix),
-    layouts,
-    recordings,
+    layouts: layoutMap(layouts.filter((l) => l.prefix === prefix)),
+    recordings: listedRecordings(recordings, choir, slug, prefix),
   });
 }
 
@@ -507,15 +511,6 @@ async function song(ctx: Ctx, choir: string, slug: string): Promise<Response> {
 async function isPublicChoir(ctx: Ctx, choir: string): Promise<boolean> {
   const row = await ctx.env.DB.prepare("SELECT public FROM choirs WHERE id = ?").bind(choir).first<{ public: number }>();
   return !row || row.public === 1;
-}
-
-/** A private choir's recordings of one song; the caller has checked the choir is not the open list. */
-async function choirRecordings(ctx: Ctx, choir: string, slug: string, songPrefix: string) {
-  const rows = await ctx.env.DB.prepare(
-    `SELECT id, name, recorded_on, song_prefix, prefix, content, duration, published_at FROM recordings
-      WHERE choir = ? AND slug = ?`,
-  ).bind(choir, slug).all<RecordingRow>();
-  return listedRecordings(rows.results, choir, slug, songPrefix);
 }
 
 /**
