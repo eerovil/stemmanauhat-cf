@@ -1,7 +1,7 @@
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { linkKeep } from "../../src/worker/links";
 import { sessionCookie } from "../../src/worker/session";
-import { fetchIn, PASSPHRASE, signInAs } from "./helpers";
+import { choosePartIfAsked, fetchIn, PASSPHRASE, signInAs } from "./helpers";
 
 // Link access is kept in the device's own storage as well as in the cookie (#153):
 // a browser that loses the cookie still gets back into the choir without the link.
@@ -265,6 +265,25 @@ test("a newer kept copy brings the choir back even when the cookie holds an old 
   await page.goto("/");
   await expect(page).toHaveURL(/\/c\/jm$/);
   expect((await fetchIn(page, "/api/songs?choir=jm")).status).toBe(200);
+});
+
+// The song, asked before loadMe brought this choir's link back from the device (#153), was refused (#187):
+// the player asks again once the link is back, and the song opens.
+test("a song refused before the kept link came back is asked again and opens", async ({ page, context }) => {
+  await page.goto("/signin");
+  await page.waitForLoadState("networkidle");
+  // The cookie holds a link generation that no longer counts; the device keeps the current one.
+  const stale = (await sessionCookie(SECRET, { links: { jm: 0 }, since: 0 }, Math.floor(Date.now() / 1000))).split(";")[0]!;
+  const [name, value] = [stale.slice(0, stale.indexOf("=")), stale.slice(stale.indexOf("=") + 1)];
+  await context.addCookies([{ name, value, url: page.url() }]);
+  const current = await linkKeep(SECRET, "jm", 1, 0, Math.floor(Date.now() / 1000) + 3600);
+  await page.evaluate(([key, token]) => localStorage.setItem(key!, JSON.stringify({ jm: token })), [KEEP_KEY, current]);
+  const statuses: number[] = [];
+  page.on("response", (r) => { if (r.url().endsWith("/api/songs/jm/kokeilu")) statuses.push(r.status()); });
+  await page.goto("/c/jm/kokeilu");
+  await choosePartIfAsked(page, "Tenori");
+  await expect(page.locator(".info-title")).toHaveText("Kokeilulaulu");
+  expect(statuses).toEqual([403, 200]);
 });
 
 test("a late /api/me answer never replaces a newer copy another tab saved", async ({ page, context }) => {
