@@ -245,6 +245,14 @@ describe("the one-off script", () => {
     expect(waits.every((ms) => ms >= 250)).toBe(true);
   });
 
+  it("stops at a delete that fails, leaving the rest for the next run", async () => {
+    const deleted: string[] = [];
+    const s = { ...store((o) => new Date(o.uploaded).toISOString(), deleted),
+      delete: async (key: string) => { if (deleted.length === 1) throw new Error("429"); deleted.push(key); } };
+    await expect(prune(s, { apply: true, log: () => {}, now: NOW, pace: async () => {} })).rejects.toThrow("429");
+    expect(deleted).toHaveLength(1);
+  });
+
   it("keeps a version whose upload time it cannot read", async () => {
     const plan = await prune(store(() => undefined), { log: () => {}, now: NOW });
     expect(plan.deletes).toEqual([]);
