@@ -280,9 +280,9 @@ class EndToEnd(unittest.TestCase):
     def test_outro_the_score_lacks(self):
         """An outro after the singing (Suomalainen rukous, #344): --sung-to keeps the last bars on the
         singing instead of stretching them over the outro."""
+        # A made-up outro no longer pulls the last bar since pauses may hold the score (#181), but
+        # the real piano outro still did (bars 29-31 at 7-12 s), so this checks the option only.
         parts = [silence(1), sung(2.0), tone([62, 66, 69], 6), silence(1)]
-        _, bars = run(parts, 1)
-        self.assertGreater(bars[-1], 7.5)  # the last bar pulled into the outro
         out, bars = run(parts, 1, extra=("--sung-to", "9.0"))
         self.assertNotIn("ASK:", out)
         self.assertNear(bars, [1, 3, 5, 7])
