@@ -19,6 +19,12 @@ async function fileStatus(page: Page, url: string) {
   return page.evaluate(async (u) => (await fetch(u, { cache: "no-store" })).status, url);
 }
 
+/** The address of a song's live version folder, as the player gets it: `/files/<choir>/<slug>/<version>/`. */
+async function songBase(page: Page, choir: string, slug: string) {
+  return page.evaluate(async ([c, s]) => ((await (await fetch(`/api/songs/${c}/${s}`)).json()) as { base: string }).base,
+    [choir, slug] as const);
+}
+
 /** A JSON POST from inside the page, with its cookies. */
 async function postIn(page: Page, url: string, body: unknown) {
   return page.evaluate(async ([u, b]) => {
@@ -89,19 +95,25 @@ test("an admin tries a new song on the test list, then moves it to a choir's lis
   await expect(page.locator(".move-message")).toHaveText("Uusi laulu siirretty listalle Joensuun Mieslaulajat.");
   await expect(page.locator(".songs li .song-title")).toHaveText(["Iltalaulu"]);
   expect(await fileStatus(page, "/files/testi/uusi/20261016T120000Z/timing.json")).toBe(404);
-  expect(await fileStatus(page, "/files/jm/uusi/20261016T120000Z/timing.json")).toBe(200);
+  // The copy is a fresh version folder, never the test list's name (#184).
+  const moved = await songBase(page, "jm", "uusi");
+  expect(moved).not.toContain("20261016T120000Z");
+  expect(await fileStatus(page, `${moved}timing.json`)).toBe(200);
   await page.goto("/c/jm");
   await expect(page.locator(".songs li .song-title")).toContainText(["Uusi laulu"]);
   await playSong(page, "Uusi laulu");
 
   // A song the choir has already is replaced by the tried-out version. jm's old
-  // copy is naiskuoro's too (one copy for several lists, #104), so its files stay.
+  // copy stays in R2 as its fallback, for the hourly prune to retire (#184); it
+  // is naiskuoro's too (one copy for several lists, #104), which still plays it.
   await page.goto("/c/testi");
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByLabel("Siirrä kuorolle: Iltalaulu").selectOption({ label: "Joensuun Mieslaulajat" });
   await expect(page.locator(".move-message")).toHaveText("Iltalaulu siirretty listalle Joensuun Mieslaulajat.");
   await expect(page.locator(".songs li")).toHaveCount(0);
-  expect(await fileStatus(page, "/files/jm/iltalaulu/20261016T120000Z/timing.json")).toBe(200);
+  const replacedBy = await songBase(page, "jm", "iltalaulu");
+  expect(await fileStatus(page, `${replacedBy}timing.json`)).toBe(200);
+  // Not served under jm any more: the Worker serves only the live version.
   expect(await fileStatus(page, "/files/jm/iltalaulu/20261009T120000Z/timing.json")).toBe(404);
   await page.goto("/c/jm");
   await expect(page.locator(".songs li .song-title").filter({ hasText: "Iltalaulu" })).toHaveCount(1);

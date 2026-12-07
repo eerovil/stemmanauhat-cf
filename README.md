@@ -39,10 +39,17 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
   puts it on `joy` as well (`ALSO_ON`). song-app's own Publish panel does not do that yet: publish a song that is on several
   lists with sing-song or `publish-songs.sh`. `scripts/merge-duplicate-songs.mjs` turned the earlier copies
   into one.
+- **Old versions** (#184): the Worker deletes old song versions from R2 every hour, one choir's
+  folder at a time (`src/worker/prune.ts`). Each song keeps its live version, its newest complete
+  earlier version (manifest, score, MIDI, timing and every part file the manifest names), every
+  version a concert recording was lined up with, and anything uploaded in the last 7 days, so a
+  publish in progress is never touched. `recordings/`, `sound/` and `requests/` are never pruned.
+  `./scripts/run.sh --cloudflare node scripts/prune-song-versions.mjs` prints what the same rule
+  would delete now; `--apply` deletes it.
 - **Test list:** `testi` ("Testilista", D1 `choirs.staging = 1`) is where a new song is tried out
   before a choir gets it. Only admins open it: it has no members, link, requests or flags. song-app
   publishes there like to any choir; on the list an admin picks "Siirrä…" and a choir, and the song
-  moves: its files are copied to the choir's folder, it replaces a song of the same name there, and
+  moves: its files are copied to a new version folder in the choir's folder, it replaces a song of the same name there, and
   it leaves the test list.
 - **Setlists:** a choir's named song lists in their own order, such as a concert's program (D1
   `setlists`). Singers pick one from the song list's dropdown and see only its songs, numbered;
