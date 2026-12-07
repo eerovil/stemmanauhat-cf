@@ -12,8 +12,17 @@ const openSongs = ref<SongSummary[]>([]);
 const signedOut = computed(() => !!me.value && !me.value.email && !me.value.linked.length);
 const openChoir = computed(() => me.value?.choirs.find((c) => c.public) ?? null);
 
+// Shown until /api/me answers, and if it fails: the page was blank after its title (#187).
+const failed = ref(false);
+
 onMounted(async () => {
-  const loaded = await loadMe();
+  let loaded: Awaited<ReturnType<typeof loadMe>>;
+  try {
+    loaded = await loadMe();
+  } catch {
+    failed.value = true;
+    return;
+  }
   // Link access came back from the device's storage (#153): the Worker's home sends a one-choir singer on.
   if (loaded.restored.length) { location.replace("/"); return; }
   me.value = loaded.me;
@@ -22,6 +31,7 @@ onMounted(async () => {
     openSongs.value = data.songs.sort(byTitle);
   }
 });
+const reload = () => location.reload();
 const songUrl = (slug: string) => `/c/${encodeURIComponent(openChoir.value!.id)}/${encodeURIComponent(slug)}`;
 </script>
 
@@ -29,7 +39,10 @@ const songUrl = (slug: string) => `/c/${encodeURIComponent(openChoir.value!.id)}
   <main class="page narrow home">
     <div class="brand"><Icon name="note" :size="34" /></div>
     <h1>{{ t.siteName }}</h1>
-    <template v-if="me && signedOut">
+    <p v-if="failed" class="error" role="alert">{{ t.homeLoadFailed }}
+      <button type="button" class="link" @click="reload">{{ t.retry }}</button></p>
+    <p v-else-if="!me" class="hint" data-testid="home-loading">{{ t.loading }}</p>
+    <template v-else-if="signedOut">
       <template v-if="openChoir">
         <h2>{{ openChoir.name }}</h2>
         <p class="hint">{{ t.homeOpenHint }}</p>

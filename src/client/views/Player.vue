@@ -2,8 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered,
-  rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Recording, type Song,
-} from "../api";
+  rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Recording, type Song, type CarriedSettings, type SongMemory } from "../api";
 import Icon from "../components/Icon.vue";
 import { lang, t, words } from "../i18n";
 import { FilePlayer, wantsFilePlayback } from "../player/file-player";
@@ -37,6 +36,8 @@ const loading = ref(true);
 const failure = ref("");
 /** What the loading message says while the piano loads. */
 const loadingNote = ref("");
+/** The piano is in (#187): the score shows before it, and Play waits for it. */
+const soundReady = ref(false);
 
 const myPart = ref(0);
 const rate = ref(1);
@@ -408,67 +409,83 @@ onMounted(async () => {
     const scoreCode = import("../player/score");
     scoreCode.catch(() => {});
     // The page always opens on the piano; chosen singing loads behind it (loadSung).
-    const [xml, timingJson, piano] = await Promise.all([
+    const pianoLoad = createPiano(s);
+    pianoLoad.catch(() => {}); // Awaited in startSound; this only keeps an early failure from going unhandled.
+    const [xml, timingJson] = await Promise.all([
       fetch(s.base + "score.musicxml").then((r) => r.text()),
       fetch(s.base + "timing.json").then((r) => r.json()),
-      createPiano(s),
     ]);
     // Left while loading: no player, and nothing left on the phone's lock screen.
-    if (gone) { piano.destroy(); return; }
-    playerKind.value = pianoKind();
+    if (gone) { void pianoLoad.then((piano) => piano.destroy(), () => {}); return; }
     timing = scoreTiming = parseTiming(timingJson);
     barCount.value = timing.measures;
     passes.value = scorePasses = passesOf(timing);
     loop.value = validLoop(memory.loop, passes.value);
-    mixer = piano;
-    mixer.setMaster(myPart.value);
-    mixer.onEnded = onEnded;
-    setMode(carried.mode ?? "focus", false);
-    if (carried.others !== undefined && carried.mode !== "minus" && carried.mode !== "solo") setOthers(carried.others, false);
-    // Before tempo carried, each song kept its own: the first song opened after
-    // the change hands its tempo on, so nobody's saved tempo resets to 100 %.
-    const carriedRate = validRate(carried.rate);
-    const oldRate = validRate(memory.rate);
-    if (carriedRate) setRate(carriedRate, false);
-    else if (oldRate) { setRate(oldRate, false); carrySettings({ rate: oldRate }); }
+    // The score shows without waiting for the piano (#187): its sound file is 15 MB, 40 seconds
+    // on a slow phone link, and the score's own files are in within a few seconds.
     loading.value = false;
-    lockScreen = new LockScreen({
-      play: () => { if (!wantsPlaying()) void togglePlay(); },
-      pause: () => { if (wantsPlaying()) void togglePlay(); },
-      seek: (seconds) => { if (mixer) seek(seconds); else if (handoff) handoff.t = seconds; },
-      time: () => mixer?.time() ?? handoff?.t ?? 0,
-    });
-    showSongOnLockScreen();
-    lockScreen.setRate(playRate.value);
-    track("song_open", where());
-    window.addEventListener("pagehide", leaving);
-    // Konsertti follows the singer from song to song (eeron-omat-taskit#350): the same concert when
-    // this song was recorded there, else the one last chosen for this song, else the newest. Before
-    // the choice was carried, only the recording chosen for this song opened again.
-    const rememberedConcert = openingConcert(carried.concert, memory.concert);
-    if (rememberedConcert) { concert.value = lastConcert.value = rememberedConcert.id; void loadConcert(rememberedConcert, true); }
-    else if (sound.value === "sung" && hasSung.value) void loadSung();
-    // The score box exists only once loading is false.
-    await new Promise(requestAnimationFrame);
-    const { Score } = await scoreCode;
-    score = new Score(scoreBox.value!);
-    score.barLengths = barLengths(timing);
-    score.savedFactors = savedFactors;
-    score.onFactors = saveFactors;
-    score.signatureHost = signatureBox.value;
-    if (dock.value) dockObserver.observe(dock.value);
-    score.singleLine = singleLine.value;
-    score.zoom = zoom.value;
-    await score.load(xml, visibleParts());
-    laidOutWidth = window.innerWidth;
-    windowHeight = window.innerHeight;
-    window.addEventListener("resize", onResize);
-    frame = requestAnimationFrame(tick);
+    await Promise.all([showScore(xml, scoreCode), startSound(pianoLoad, carried, memory)]);
   } catch (error) {
     failure.value = String(error);
     loading.value = false;
   }
 });
+
+/** Draws the score once its box is on the page. */
+async function showScore(xml: string, scoreCode: Promise<typeof import("../player/score")>) {
+  // The score box exists only once loading is false.
+  await new Promise(requestAnimationFrame);
+  const { Score } = await scoreCode;
+  if (gone) return;
+  score = new Score(scoreBox.value!);
+  score.barLengths = barLengths(timing!);
+  score.savedFactors = savedFactors;
+  score.onFactors = saveFactors;
+  score.signatureHost = signatureBox.value;
+  if (dock.value) dockObserver.observe(dock.value);
+  score.singleLine = singleLine.value;
+  score.zoom = zoom.value;
+  await score.load(xml, visibleParts());
+  laidOutWidth = window.innerWidth;
+  windowHeight = window.innerHeight;
+  window.addEventListener("resize", onResize);
+  frame = requestAnimationFrame(tick);
+}
+
+/** Puts the piano in once it has loaded, with the carried settings, then the recording or singing chosen. */
+async function startSound(pianoLoad: Promise<MidiPlayer | FilePlayer>, carried: CarriedSettings, memory: SongMemory) {
+  const piano = await pianoLoad;
+  if (gone) { piano.destroy(); return; }
+  playerKind.value = pianoKind();
+  mixer = piano;
+  mixer.setMaster(myPart.value);
+  mixer.onEnded = onEnded;
+  setMode(carried.mode ?? "focus", false);
+  if (carried.others !== undefined && carried.mode !== "minus" && carried.mode !== "solo") setOthers(carried.others, false);
+  // Before tempo carried, each song kept its own: the first song opened after
+  // the change hands its tempo on, so nobody's saved tempo resets to 100 %.
+  const carriedRate = validRate(carried.rate);
+  const oldRate = validRate(memory.rate);
+  if (carriedRate) setRate(carriedRate, false);
+  else if (oldRate) { setRate(oldRate, false); carrySettings({ rate: oldRate }); }
+  soundReady.value = true;
+  lockScreen = new LockScreen({
+    play: () => { if (!wantsPlaying()) void togglePlay(); },
+    pause: () => { if (wantsPlaying()) void togglePlay(); },
+    seek: (seconds) => { if (mixer) seek(seconds); else if (handoff) handoff.t = seconds; },
+    time: () => mixer?.time() ?? handoff?.t ?? 0,
+  });
+  showSongOnLockScreen();
+  lockScreen.setRate(playRate.value);
+  track("song_open", where());
+  window.addEventListener("pagehide", leaving);
+  // Konsertti follows the singer from song to song (eeron-omat-taskit#350): the same concert when
+  // this song was recorded there, else the one last chosen for this song, else the newest. Before
+  // the choice was carried, only the recording chosen for this song opened again.
+  const rememberedConcert = openingConcert(carried.concert, memory.concert);
+  if (rememberedConcert) { concert.value = lastConcert.value = rememberedConcert.id; void loadConcert(rememberedConcert, true); }
+  else if (sound.value === "sung" && hasSung.value) void loadSung();
+}
 
 /** The piano: score.mid through the synth, or a rendered file on Firefox for Android. */
 async function createPiano(s: Song): Promise<MidiPlayer | FilePlayer> {
@@ -2026,14 +2043,15 @@ const pressBubbleStyle = computed(() => {
                 :aria-label="`${t.loop}: ${t.bar} ${loopBars}`" @click="sheetOpen = true"><Icon name="loop" :size="13" />{{ loopBars }}</button>
               <template v-else><span data-testid="time">{{ clock(now) }}</span> / {{ clock(duration) }}</template></span>
             <!-- The voice's terms: credit it wherever its singing plays (AGENTS.md). -->
-            <span v-if="switching && concert" class="info-credits sung-loading">{{ t.loadingConcert }}</span>
+            <span v-if="!soundReady" class="info-credits sung-loading" data-testid="sound-loading">{{ loadingNote || t.loadingPiano }}</span>
+            <span v-else-if="switching && concert" class="info-credits sung-loading">{{ t.loadingConcert }}</span>
             <span v-else-if="switching && sound === 'sung'" class="info-credits sung-loading">{{ t.loadingSinging }}</span>
             <span v-else-if="playerKind === 'concert' && playingConcert" class="info-credits concert-name" data-testid="concert-name">{{ playingConcert.name }}</span>
             <span v-else-if="playerKind === 'sung'" class="info-credits sung-credit">{{ sungCredit(song.parts) }}</span>
           </div>
           <button type="button" class="own" :aria-label="t.changePart" @click="askPart = true">
             <span class="own-tag">{{ t.ownTag }}</span><span class="own-name">{{ labelOf(song.parts[myPart]?.name) }}</span></button>
-          <button type="button" class="play" :aria-label="buttonPlaying ? t.pause : t.play"
+          <button type="button" class="play" :aria-label="buttonPlaying ? t.pause : t.play" :disabled="!soundReady"
             :data-sounding="sounding ? '1' : '0'" @click="togglePlay"><Icon :name="buttonPlaying ? 'pause' : 'play'" :size="24" /></button>
           <button type="button" class="settings" :class="{ on: sheetOpen }" :aria-expanded="sheetOpen"
             :aria-label="sheetOpen ? t.closeSettings : t.settings" @click="sheetOpen = !sheetOpen">
