@@ -239,8 +239,9 @@ describe("the one-off script", () => {
     const waits: number[] = [];
     await prune(s, { apply: true, log: () => {}, now: NOW, pace: async (ms: number) => { waits.push(ms); } });
     expect(deleted.sort()).toEqual(v1.objects.map((o) => o.key).sort());
-    // Paced under the Cloudflare API's 4 requests a second, one delete at a time.
-    expect(waits).toHaveLength(deleted.length - 1);
+    // Paced under the Cloudflare API's 4 requests a second, one manifest read or delete at a time.
+    const reads = 1; // v2's manifest: usable, so it is the fallback
+    expect(waits).toHaveLength(reads + deleted.length - 1);
     expect(waits.every((ms) => ms >= 250)).toBe(true);
   });
 

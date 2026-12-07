@@ -314,7 +314,8 @@ export function cloudflareStore(env, fetchFn = fetch, wait = (ms) => new Promise
       } while (cursor);
       return out;
     },
-    delete: (key) => call("DELETE", objectPath(key)),
+    /** Deletes `key`; one already gone (another prune run took it) is done too. */
+    delete: (key) => call("DELETE", objectPath(key), undefined, undefined, { missing: "" }),
     close: async () => {},
   };
 }
