@@ -203,7 +203,10 @@ def odd_bars(lengths: list[float], score_lengths: list[float], per_pass: int = 0
     #344)."""
     sung, printed = np.array(lengths), np.array(score_lengths)
     inside = [i for i in range(len(sung) - 1) if not per_pass or (i + 1) % per_pass]
-    speed = np.median(sung[printed > 0] / printed[printed > 0])
+    ref = [i for i in inside if printed[i] > 0]  # verse ends' pauses would pull the median up
+    if not ref:
+        return [], []
+    speed = np.median(sung[ref] / printed[ref])
     want = printed * speed
     short = [i for i in inside if want[i] >= SQUEEZE_MIN and sung[i] < SHORT * want[i]]
     long = [i for i in inside if sung[i] > LONG * max(want[i], SQUEEZE_MIN)]
@@ -265,6 +268,24 @@ def questions(fast: list[tuple[int, float]], slow: list[tuple[int, float]], leng
     return out
 
 
+def speed_lines(fast: list[tuple[int, float]], slow: list[tuple[int, float]], pieces: int, lengths: list[float],
+                score_lengths: list[float], bar, song: str) -> list[str]:
+    """What the two-bar check says: an ASK line when too fast or too slow pieces reach their own
+    share, then one question per off span, as ASK lines then and listen lines otherwise."""
+    over = [f"{len(off)} of {pieces} two-bar pieces ({len(off) / pieces:.0%}) ran over {PIECE_FACTOR}x {how} "
+            f"than the song's own speed (asks at {limit:.0%})"
+            for off, how, limit in ((fast, "faster", FAST_SHARE), (slow, "slower", SLOW_SHARE))
+            if off and len(off) / pieces >= limit]
+    # A bar in both a fast and a slow piece is one bad bar (review of #179).
+    bad = len({i for off in (fast, slow) for x, y in spans_of(off) for i in range(x, y + 1)})
+    out = []
+    if over:
+        out.append(f"ASK: {'; '.join(over)}, {bad} bars in all: the score may sit on the wrong music (a missing "
+                   "repeat, an interlude, a wrong --verses, a start lined up badly), or a section is sung at "
+                   "another speed. Ask Eero these before publishing:")
+    return out + [("ASK: " if over else "listen: ") + q for q in questions(fast, slow, lengths, score_lengths, bar, song)]
+
+
 def line_up(A: np.ndarray, M: np.ndarray, shift: int | None):
     """The cheapest path between the score's chroma M and the recording's A, as a map from score
     frames to recording frames; with shift None every transposition is tried."""
@@ -307,6 +328,12 @@ def main() -> None:
     if a.verses < 1:
         ap.error("--verses must be 1 or more")
     os.makedirs(a.out, exist_ok=True)
+    # An earlier run's timing.json goes first: a run that fails after the new audio.mp3 is written
+    # must not leave the old timing (and its clean check) beside it for publishing (review of #179).
+    try:
+        os.remove(os.path.join(a.out, "timing.json"))
+    except FileNotFoundError:
+        pass
     length = a.end - a.start
     mp3 = os.path.join(a.out, "audio.mp3")
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(a.start), "-t", str(length), "-i", a.concert,
@@ -328,7 +355,7 @@ def main() -> None:
     # says that instead.
     calm, edge = quiet | applause, int(round(0.3 / dt))
     if calm.all():
-        say("no singing found in the cut")
+        say("ASK: no singing found in the cut: check --start and --end. Ask Eero before publishing.")
     else:
         if not calm[:edge].all():
             say("the cut starts while the choir sings: start it earlier, in the pause before the song")
@@ -436,20 +463,10 @@ def main() -> None:
                   "Ask Eero before publishing.")
     fast, slow, pieces = off_pieces(lengths, score_lengths, len(starts))
 
-    bad = sum(y - x + 1 for off in (fast, slow) for x, y in spans_of(off))
-    over = [f"{len(off)} of {pieces} two-bar pieces ({len(off) / pieces:.0%}) ran over {PIECE_FACTOR}x {how} "
-            f"than the song's own speed (asks at {limit:.0%})"
-            for off, how, limit in ((fast, "faster", FAST_SHARE), (slow, "slower", SLOW_SHARE))
-            if off and len(off) / pieces >= limit]
-    if over:
-        say(f"ASK: {'; '.join(over)}, {bad} bars in all: the score may sit on the wrong music (a missing repeat, "
-            "an interlude, a wrong --verses, a start lined up badly), or a section is sung at another speed. "
-            "Ask Eero these before publishing:")
-    # Song name from the site's folder, songs/<choir>/<slug>/<version>/.
-    parts = a.song_prefix.strip("/").split("/")
-    song = parts[2] if len(parts) >= 3 else "the song"
-    for q in questions(fast, slow, lengths, score_lengths, bar, song):
-        say(("ASK: " if over else "listen: ") + q)
+    song_parts = a.song_prefix.strip("/").split("/")  # songs/<choir>/<slug>/<version>/
+    for line in speed_lines(fast, slow, pieces, lengths, score_lengths, bar,
+                            song_parts[2] if len(song_parts) >= 3 else "the song"):
+        say(line)
 
     # What this run found, kept with the cut so a later look needs no new run (Eero, #344).
     out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points,

@@ -32,6 +32,7 @@ right channel should fall on the bar lines.
 It also asks (`ASK:`) when the line-up itself looks wrong, and then the cut is not published
 before Eero has listened to it:
 
+- no singing was found in the cut at all: `--start` and `--end` are off;
 - a bar got almost no time, or over three times its share, at the song's own speed: the score met
   nothing there that fits. An intro the score lacks is the usual cause; give `--sung-from <seconds
   into the cut>` where the singing starts. A verse's last bar is left out of this check: it may hold
@@ -48,11 +49,12 @@ Each off spot becomes a question for Eero, worded by its shape: 4 bars or more i
 off ask whether that section is sung slower or faster ("Is varpunen-jouluaamuna sung slower from
 bar 17 to bar 27?"), a shorter slow spot whether a bar has a pause the score lacks, a shorter fast
 one whether the line-up slips there. Over a limit the questions are `ASK:` lines; under it they
-are `listen:` lines that do not stop the publish: on the cuts Eero listened to, each was a small
-slip in the line-up or a pause the score does not have. They name the verse, the site's bar number
+are `listen:` lines that do not stop the publish: on the cuts Eero listened to, 7 of the 8 spots
+named were a small slip in the line-up or a pause the score does not have. They name the verse, the site's bar number
 and the time in the cut.
 
-`publish-recording.sh` refuses a cut whose timing.json says `ASK:`. Once Eero has listened and says
+`publish-recording.sh` refuses a cut whose timing.json says `ASK:`. A run of align.py first removes
+the folder's earlier timing.json, so a run that fails leaves no old timing beside new audio. Once Eero has listened and says
 it is right, publish it with `--asked` at the end.
 
 What the run found (the cost, the key, where the singing is, every bar's length and the lines it
