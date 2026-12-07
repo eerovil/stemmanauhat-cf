@@ -333,6 +333,10 @@ class Parts(unittest.TestCase):
                          [8, 9.2, 12])  # it never goes later
         self.assertEqual(align.out_of_pauses([8, 12, 12], [True, True, True], [(9.0, 12.0, 9.5)], [False, True, False]),
                          [8, 9.5, 12])  # the next bar already starts at the stop's end
+        self.assertEqual(align.out_of_pauses([8, 12.3, 12.3, 14], [True] * 4, [(9.0, 12.0, 9.5)], [False, True, False, False]),
+                         [8, 9.5, 12.3, 14])  # a start just after the stop stays where the notes put it
+        self.assertEqual(align.out_of_pauses([8, 10, 10, 14], [True, False, True, True], [(9.0, 12.0, 9.5)],
+                                             [False, True, False, False]), [8, 9.5, 12, 14])  # a resting bar end too
         # after the stop, the rest of the bar comes no sooner than spread evenly up to the bar's end
         self.assertEqual(align.out_of_pauses([8, 10, 12.5, 16, 16], [True] * 5, [(9.0, 12.0, 9.5)],
                                              [False, False, False, True, False], [0, 4, 6, 8, 8]), [8, 12, 14, 16, 16])
