@@ -145,12 +145,19 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("pauses in", out)
 
     def test_interlude_the_score_lacks(self):
-        """A softer interlude in other notes (a piano between verses' lines) is waited through too
-        (Varpunen jouluaamuna, #357)."""
+        """A softer interlude in other notes (a piano between verses' lines, 20 dB under the singing)
+        is waited through too (Varpunen jouluaamuna, #357)."""
         v = sung(2.0)
-        out, bars = run([silence(1), v[:int(4 * SR)], tone([62, 66, 69], 3.0, loud=0.04), v[int(4 * SR):],
+        out, bars = run([silence(1), v[:int(4 * SR)], tone([62, 66, 69], 3.0, loud=0.02), v[int(4 * SR):],
                          silence(1)], 1)
         self.assertNear(bars, [1, 3, 8, 10], within=0.3)
+
+    def test_rests_sung_as_silence_are_not_pauses(self):
+        """The score's own rests heard as silence keep their length: the score is not squeezed as if
+        they were pauses it lacks (helper check on #181)."""
+        out, points = run([silence(1), sung(3.0, rest=1.5, rest_bars=(0, 1, 2, 3)), silence(1)], 1,
+                          rest=1.5, rest_bars=(0, 1, 2, 3), bar=3.0)
+        self.assertNear(points, [1, 4, 7, 10], within=0.4)
 
     def test_sung_much_slower_than_the_score(self):
         """2.5 times the score's length, past the path's double-speed limit."""

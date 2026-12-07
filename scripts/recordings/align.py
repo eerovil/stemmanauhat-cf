@@ -306,6 +306,8 @@ def speed_lines(fast: list[tuple[int, float]], slow: list[tuple[int, float]], pi
 def _dtw(C, hold, adv, sung):
     """Dynamic time warping over the cost matrix C (score frames x recording frames) with the steps
     (1,1), (1,2), (2,1) and a hold (0,1): the recording goes on while the score stands, at hold[j].
+    Every cell also pays its own cost: making a held frame free in a silent pause let the score
+    hold anywhere, and moved Psalmi 23 bar 21 back before its pause (#181's helper checks).
     A step that moves the score on costs adv[j] * sung[i] more. Returns the cost and the path."""
     n, m = C.shape
     D = np.full((n, m), np.inf)
@@ -483,10 +485,12 @@ def main() -> None:
         R = np.tile(rests, per)[lead:end]
         # The score stretched to the sung length first: the path's steps allow only half or double
         # speed around that, and a choir may sing a song much slower or faster than its marking
-        # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06). The pauses are left
-        # out of that length: the score holds through them instead (#357).
+        # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06). The pauses the score
+        # lacks are left out of that length: the score holds through them instead (#357).
+        # The score's own rests are heard as quiet too: only the quiet past them is pause it lacks.
         paused = (P > 0) | (H > 0)
-        sung_frames = max(A.shape[1] // 2, A.shape[1] - int(paused.sum()))
+        rest_frames = R.sum() * A.shape[1] / max(1, len(R))
+        sung_frames = max(A.shape[1] // 2, A.shape[1] - int(max(0.0, paused.sum() - rest_frames)))
         f = sung_frames / M.shape[1]
         M = stretch(M, sung_frames)
         k = max(1, -(-A.shape[1] // MAX_FRAMES))
