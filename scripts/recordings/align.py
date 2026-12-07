@@ -77,9 +77,9 @@ MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down
 HOLD_COST, HOLD_PAUSE = 0.3, 0.0
 ADV_PAUSE = 0.5
 DIP_DB, DIP_MIN = 12, 0.8
-# A pause's edges come from loudness smoothed over 0.3 s, so a beat this close before one is in it.
+# A soft dip's edges come from loudness smoothed over 0.3 s, so a beat this close before one is in it.
 STOP_EARLY = 0.2
-STOP_QUIET, STOP_SHARE = 0.3, 0.3
+STOP_QUIET, STOP_SHARE, STOP_BACK = 0.3, 0.3, 0.2
 
 
 def smooth(chroma: np.ndarray, width: int = 9) -> np.ndarray:
@@ -365,14 +365,14 @@ def pause_frames(db: np.ndarray, applause: np.ndarray) -> np.ndarray:
 
 
 def out_of_pauses(times: list[float], sings: list[bool], pauses: list[tuple[float, float]]) -> list[float]:
-    """Points' recording times with a sung one that falls inside a silent pause, or STOP_EARLY before
-    it, moved to the pause's end, where the singing resumes, and every point kept in time order: a
+    """Points' recording times with a sung one that falls inside a silent pause moved to the pause's
+    end, where the singing resumes, and every point kept in time order: a
     resting point after it in the same pause would otherwise come before it (#181's review), and the
     player looks the points up in order."""
     out = []
     for t, sung in zip(times, sings):
         if sung:
-            t = next((p1 for p0, p1 in pauses if p0 - STOP_EARLY <= t < p1), t)
+            t = next((p1 for p0, p1 in pauses if p0 <= t < p1), t)
         out.append(max(t, out[-1]) if out else t)
     return out
 
@@ -384,13 +384,22 @@ def stops(db: np.ndarray, P: np.ndarray, H: np.ndarray) -> list[tuple[float, flo
     its bars started in the stop before them; its stops were under it for 0.4-0.8 s, 36-67% of
     each. A soft sung passage dips under it only briefly: 13-20% of 3-4 s in two cuts Eero had
     judged right (J09, K14 in #357), whose sung beats it moved.
-    The stop ends where the sound comes back over QUIET_DB: a soft dip's own end came 0.5 s after
-    the singing had resumed in Suomen laulu (X01 in #357)."""
+    The stop ends where the sound first comes back over QUIET_DB for STOP_BACK s: a soft dip's own
+    end came 0.5 s after the singing had resumed in Suomen laulu (X01 in #357), and a dip may hold
+    singing between two quiet runs (#182's helper checks). A soft dip's edges come from loudness
+    smoothed over 0.3 s, so a span that starts with one starts STOP_EARLY sooner; a silent run's
+    edges are not smoothed."""
     out = []
+    back = max(1, int(STOP_BACK * FPS))
     for x, y in spans_of([(i, 0) for i in np.flatnonzero((P > 0) | (H > 0))]):
-        quiet = np.flatnonzero(db[x:y] < QUIET_DB)
-        if H[x:y].any() or (len(quiet) >= STOP_QUIET * FPS and len(quiet) >= STOP_SHARE * (y - x)):
-            out.append((x / FPS, (x + quiet[-1] + 1) / FPS))
+        q = db[x:y] < QUIET_DB
+        quiet = np.flatnonzero(q)
+        silent = bool(H[x:y].any())
+        if not silent and (len(quiet) < STOP_QUIET * FPS or len(quiet) < STOP_SHARE * (y - x)):
+            continue
+        q_on = np.concatenate([q, db[y:y + back] < QUIET_DB])
+        end = next((i + 1 for i in quiet if not q_on[i + 1:i + 1 + back].any()), quiet[-1] + 1)
+        out.append((x / FPS - (0.0 if H[x] else STOP_EARLY), (x + end) / FPS))
     return out
 
 
