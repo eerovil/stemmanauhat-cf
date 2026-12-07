@@ -15,7 +15,7 @@ import {
   clearRestoredCookies, clearSessionCookie, outAt, outAtCookie, readSession, restoredCookie, SESSION_SECONDS,
   sessionCookie, type Session,
 } from "./session";
-import { pruneSongVersions, scopeForHour } from "./prune";
+import { choirFolders, pruneSongVersions, scopeForHour } from "./prune";
 import { base64UrlEncode, cookieValue, readValue, signValue } from "./signing";
 
 const OAUTH_COOKIE = "stemmanauhat_oauth";
@@ -56,8 +56,7 @@ export default {
   /** The hourly cron (wrangler.jsonc): delete one choir's old song versions (#184, prune.ts). */
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil((async () => {
-      const choirs = (await env.DB.prepare("SELECT id FROM choirs").all<{ id: string }>()).results.map((r) => r.id);
-      const scope = scopeForHour(choirs, controller.scheduledTime);
+      const scope = scopeForHour(await choirFolders(env.SONGS), controller.scheduledTime);
       if (!scope) return;
       const plan = await pruneSongVersions(env, scope, controller.scheduledTime);
       console.log(`${scope}: pruned ${plan.deletes.length} files (${(plan.deleteBytes / 1e6).toFixed(0)} MB) of `

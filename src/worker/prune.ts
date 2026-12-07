@@ -102,7 +102,8 @@ export function usable(version: Version, manifest: unknown): boolean {
 
 /**
  * What to keep and delete. `live` and `recorded` are the prefixes D1 names,
- * read *after* the listing. `readManifest` fetches a version's manifest.json
+ * read *after* the listing. `readManifest` fetches a version's parsed manifest.json:
+ * null when it is missing or not JSON, a throw when the read itself failed
  * (null when missing or unreadable). Throws, deleting nothing, when the inputs
  * look incomplete: no live rows, or a live version missing from the listing.
  */
@@ -127,14 +128,23 @@ export async function prunePlan(objects: StoredObject[], live: Set<string>, reco
     }
     const newestLive = versions.find((v) => live.has(v.prefix));
     const older = versions.filter((v) => !newestLive || v.prefix < newestLive.prefix);
+    // Not checked this run (out of reads, or a read failed): keep it and every older one in the folder.
+    const keepFrom = (v: Version) => { for (const rest of older.slice(older.indexOf(v))) rest.keep ??= "unchecked"; };
     for (const v of older) {
       if (reads >= maxReads) {
-        // Not checked this run: keep this one and every older one in the folder.
-        for (const rest of older.slice(older.indexOf(v))) rest.keep ??= "unchecked";
+        keepFrom(v);
         break;
       }
       reads++;
-      if (usable(v, await readManifest(v.prefix).catch(() => null))) {
+      let manifest: unknown;
+      try {
+        manifest = await readManifest(v.prefix);
+      } catch {
+        // An R2 or API error says nothing about the version: never let it pick the fallback.
+        keepFrom(v);
+        break;
+      }
+      if (usable(v, manifest)) {
         v.keep ??= "fallback";
         break;
       }
@@ -163,11 +173,36 @@ export async function referencedPrefixes(db: D1Database): Promise<{ live: Set<st
   };
 }
 
-/** The choir folder an hourly run prunes: the choirs in turn, one an hour, so each run lists only part of the bucket. */
-export function scopeForHour(choirs: string[], now: number): string | null {
-  if (choirs.length === 0) return null;
-  const sorted = [...choirs].sort();
-  return `${SONGS}${sorted[Math.floor(now / 3600_000) % sorted.length]}/`;
+/** Parsed JSON, or null when it is not JSON: a corrupt manifest is a missing one. */
+export function parseManifest(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The choir folder an hourly run prunes: the folders under `songs/` in turn, one an
+ * hour, so each run lists only part of the bucket. `folders` are `songs/<choir>/`,
+ * as R2 lists them (not the choirs table: a folder of a choir no longer there is pruned too).
+ */
+export function scopeForHour(folders: string[], now: number): string | null {
+  if (folders.length === 0) return null;
+  const sorted = [...folders].sort();
+  return sorted[Math.floor(now / 3600_000) % sorted.length]!;
+}
+
+/** The choir folders under `songs/`: `songs/jm/`, … */
+export async function choirFolders(bucket: R2Bucket): Promise<string[]> {
+  const folders: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix: SONGS, delimiter: "/", cursor });
+    folders.push(...page.delimitedPrefixes);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return folders;
 }
 
 /**
@@ -186,7 +221,7 @@ export async function pruneSongVersions(env: { DB: D1Database; SONGS: R2Bucket }
   const { live, recorded } = await referencedPrefixes(env.DB);
   const plan = await prunePlan(objects, live, recorded, now, async (prefix) => {
     const object = await env.SONGS.get(prefix + "manifest.json");
-    return object ? JSON.parse(await object.text()) : null;
+    return object ? parseManifest(await object.text()) : null;
   }, { scope });
   for (let i = 0; i < plan.deletes.length; i += 1000) await env.SONGS.delete(plan.deletes.slice(i, i + 1000));
   return plan;

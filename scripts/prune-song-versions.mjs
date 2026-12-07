@@ -9,7 +9,7 @@
 //
 // Only `songs/` is listed; recordings/, sound/ and requests/ are never touched.
 import { fileURLToPath } from "node:url";
-import { prunePlan, SONGS } from "../src/worker/prune.ts";
+import { parseManifest, prunePlan, SONGS } from "../src/worker/prune.ts";
 import { cloudflareStore } from "./publish-songs.mjs";
 
 const GB = (bytes) => `${(bytes / 1e9).toFixed(2)} GB`;
@@ -23,7 +23,11 @@ async function pool(items, limit, job) {
 }
 
 export async function prune(store, { apply = false, list = false, log = console.log, now = Date.now() } = {}) {
-  const objects = (await store.list(SONGS)).map((o) => ({ key: o.key, size: o.size, uploaded: Date.parse(o.last_modified) }));
+  // A time that does not parse counts as now: the version is then kept as recent, never deleted on a guess.
+  const objects = (await store.list(SONGS)).map((o) => {
+    const uploaded = Date.parse(o.last_modified);
+    return { key: o.key, size: o.size, uploaded: Number.isNaN(uploaded) ? now : uploaded };
+  });
   // D1 after the listing: a version that goes live after this read has fresh files.
   const [live, recorded] = await Promise.all([
     store.query("SELECT prefix FROM songs").then((rows) => new Set(rows.map((r) => r.prefix))),
@@ -31,7 +35,7 @@ export async function prune(store, { apply = false, list = false, log = console.
   ]);
   const plan = await prunePlan(objects, live, recorded, now, async (prefix) => {
     const text = await store.get(prefix + "manifest.json");
-    return text === null ? null : JSON.parse(text);
+    return text === null ? null : parseManifest(text);
   });
   const gone = plan.versions.filter((v) => !v.keep);
   for (const v of plan.versions) {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { prunePlan, pruneSongVersions, scopeForHour, type StoredObject } from "../../src/worker/prune";
+// @ts-expect-error a plain .mjs script without types
+import { prune } from "../../scripts/prune-song-versions.mjs";
+import { parseManifest, prunePlan, pruneSongVersions, scopeForHour, type StoredObject } from "../../src/worker/prune";
 
 const DAY = 24 * 3600 * 1000;
 const NOW = Date.parse("2026-12-07T12:00:00Z");
@@ -143,6 +145,25 @@ describe("prunePlan", () => {
     expect(result.deletes).toEqual([]);
   });
 
+  it("keeps a version whose manifest read failed, and every older one, for this run", async () => {
+    const folders = {
+      [p("20261001T000000Z")]: version(p("20261001T000000Z")),
+      [p("20261002T000000Z")]: version(p("20261002T000000Z")),
+      [p("20261003T000000Z")]: version(p("20261003T000000Z")),
+    };
+    const objects = Object.values(folders).flatMap((v) => v.objects);
+    const result = await prunePlan(objects, new Set([p("20261003T000000Z")]), new Set(), NOW, async (prefix) => {
+      if (prefix === p("20261002T000000Z")) throw new Error("R2 said 503");
+      return folders[prefix]!.manifest;
+    });
+    expect(Object.fromEntries(result.versions.map((v) => [v.prefix, v.keep]))).toEqual({
+      [p("20261003T000000Z")]: "live",
+      [p("20261002T000000Z")]: "unchecked",
+      [p("20261001T000000Z")]: "unchecked",
+    });
+    expect(result.deletes).toEqual([]);
+  });
+
   it("deletes nothing when D1 names no live versions", async () => {
     await expect(plan({ [p("20261001T000000Z")]: version(p("20261001T000000Z")) }, [])).rejects.toThrow(/no live/);
   });
@@ -164,7 +185,7 @@ describe("one choir at a time", () => {
 
   it("takes the choirs in turn, one an hour", () => {
     const hour = 3600_000;
-    expect([0, 1, 2, 3].map((h) => scopeForHour(["jm", "public", "joy"], h * hour)))
+    expect([0, 1, 2, 3].map((h) => scopeForHour(["songs/jm/", "songs/public/", "songs/joy/"], h * hour)))
       .toEqual(["songs/jm/", "songs/joy/", "songs/public/", "songs/jm/"]);
     expect(scopeForHour([], 0)).toBeNull();
   });
@@ -195,5 +216,37 @@ describe("one choir at a time", () => {
     expect(listed).toEqual(["songs/jm/"]);
     expect(deleted).toEqual(v1.objects.map((o) => o.key));
     expect(plan.versions.find((v) => v.prefix === p("20261002T000000Z"))?.keep).toBe("fallback");
+  });
+});
+
+describe("the one-off script", () => {
+  const v1 = version(p("20261001T000000Z")), v2 = version(p("20261002T000000Z")), v3 = version(p("20261003T000000Z"));
+  const store = (lastModified: (o: StoredObject) => string | undefined, deleted: string[] = []) => ({
+    list: async () => [...v1.objects, ...v2.objects, ...v3.objects]
+      .map((o) => ({ key: o.key, size: o.size, last_modified: lastModified(o) })),
+    query: async (sql: string) => (sql.includes("FROM songs") ? [{ prefix: p("20261003T000000Z") }] : []),
+    get: async () => JSON.stringify(v2.manifest),
+    delete: async (key: string) => { deleted.push(key); },
+  });
+
+  it("prints but deletes nothing without --apply, and deletes with it", async () => {
+    const deleted: string[] = [];
+    const lines: string[] = [];
+    const s = store((o) => new Date(o.uploaded).toISOString(), deleted);
+    await prune(s, { log: (l: string) => lines.push(l), now: NOW });
+    expect(deleted).toEqual([]);
+    expect(lines).toContain(`delete ${p("20261001T000000Z")} (0.0 MB)`);
+    await prune(s, { apply: true, log: () => {}, now: NOW });
+    expect(deleted.sort()).toEqual(v1.objects.map((o) => o.key).sort());
+  });
+
+  it("keeps a version whose upload time it cannot read", async () => {
+    const plan = await prune(store(() => undefined), { log: () => {}, now: NOW });
+    expect(plan.deletes).toEqual([]);
+  });
+
+  it("reads a manifest that is not JSON as a missing one", () => {
+    expect(parseManifest("{nope")).toBeNull();
+    expect(parseManifest('{"parts": []}')).toEqual({ parts: [] });
   });
 });
