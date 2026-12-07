@@ -136,6 +136,29 @@ class EndToEnd(unittest.TestCase):
         out, bars = run([silence(1), sung(2.0), silence(2), sung(2.0), silence(1)], 2)
         self.assertNear(bars, [1, 3, 5, 7, 11, 13, 15, 17])
 
+    def test_pause_the_score_lacks(self):
+        """The choir stops for 2 s inside the song where the score runs on: the score holds, and the
+        next bar starts where the singing resumes (Psalmi 23 bar 20, eeron-omat-taskit#357)."""
+        v = sung(2.0)
+        out, bars = run([silence(1), v[:int(4 * SR)], silence(2), v[int(4 * SR):], silence(1)], 1)
+        self.assertNear(bars, [1, 3, 7, 9], within=0.3)
+        self.assertIn("pauses in", out)
+
+    def test_interlude_the_score_lacks(self):
+        """A softer interlude in other notes (a piano between verses' lines, 20 dB under the singing)
+        is waited through too (Varpunen jouluaamuna, #357)."""
+        v = sung(2.0)
+        out, bars = run([silence(1), v[:int(4 * SR)], tone([62, 66, 69], 3.0, loud=0.02), v[int(4 * SR):],
+                         silence(1)], 1)
+        self.assertNear(bars, [1, 3, 8, 10], within=0.3)
+
+    def test_rests_sung_as_silence_are_not_pauses(self):
+        """The score's own rests heard as silence keep their length: the score is not squeezed as if
+        they were pauses it lacks (helper check on #181)."""
+        out, points = run([silence(1), sung(3.0, rest=1.5, rest_bars=(0, 1, 2, 3)), silence(1)], 1,
+                          rest=1.5, rest_bars=(0, 1, 2, 3), bar=3.0)
+        self.assertNear(points, [1, 4, 7, 10], within=0.4)
+
     def test_sung_much_slower_than_the_score(self):
         """2.5 times the score's length, past the path's double-speed limit."""
         out, bars = run([silence(1), sung(5.0), silence(1)], 1)
@@ -294,6 +317,15 @@ class Parts(unittest.TestCase):
     def test_runs_of(self):
         m = np.array([1, 1, 0, 1, 1, 1, 0], bool)
         self.assertEqual(align.runs_of(m, 3).tolist(), [0, 0, 0, 1, 1, 1, 0])
+
+    def test_out_of_pauses(self):
+        """A sung beat in a silent pause goes to its end; points stay in time order, also a resting
+        point after it in the same pause and a bar's end and the next bar's start at one time."""
+        pauses = [(9.0, 12.0)]
+        self.assertEqual(align.out_of_pauses([8, 10, 10.5, 13], [True, True, False, True], pauses), [8, 12, 12, 13])
+        self.assertEqual(align.out_of_pauses([10, 10, 11], [True, False, False], pauses), [12, 12, 12])
+        self.assertEqual(align.out_of_pauses([8, 10, 11], [True, False, True], pauses), [8, 10, 12])  # a rest stays
+        self.assertEqual(align.out_of_pauses([12, 13], [True, True], pauses), [12, 13])  # the pause's end is outside
 
     def test_pool_keeps_the_silence_row(self):
         self.assertEqual(align.pool(np.ones((13, 10)), 3).shape, (13, 3))
