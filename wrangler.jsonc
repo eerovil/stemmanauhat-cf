@@ -5,6 +5,10 @@
   "compatibility_date": "2026-09-01",
   "observability": { "enabled": true },
 
+  // Every hour: delete one choir folder's old song versions from R2, the folders in turn
+  // (#184, src/worker/prune.ts).
+  "triggers": { "crons": ["17 * * * *"] },
+
   // The site's addresses. WORKER_HOST is "<name>.<your subdomain>.workers.dev";
   // CI's live check and scripts/set-worker-secrets.sh read it from here.
   // PUBLIC_HOST is optional: a name of your own that a proxy forwards to

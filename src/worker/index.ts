@@ -15,6 +15,7 @@ import {
   clearRestoredCookies, clearSessionCookie, outAt, outAtCookie, readSession, restoredCookie, SESSION_SECONDS,
   sessionCookie, type Session,
 } from "./session";
+import { choirFolders, pruneSongVersions, scopeForHour } from "./prune";
 import { base64UrlEncode, cookieValue, readValue, signValue } from "./signing";
 
 const OAUTH_COOKIE = "stemmanauhat_oauth";
@@ -51,6 +52,16 @@ export default {
       if (error instanceof URIError) return new Response("Bad address", { status: 400 });
       throw error;
     }
+  },
+  /** The hourly cron (wrangler.jsonc): delete one choir's old song versions (#184, prune.ts). */
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil((async () => {
+      const scope = scopeForHour(await choirFolders(env.SONGS), controller.scheduledTime);
+      if (!scope) return;
+      const plan = await pruneSongVersions(env, scope, controller.scheduledTime);
+      console.log(`${scope}: pruned ${plan.deletes.length} files (${(plan.deleteBytes / 1e6).toFixed(0)} MB) of `
+        + `${plan.versions.filter((v) => !v.keep).length} old song versions`);
+    })().catch((error: unknown) => console.error(`prune stopped: ${error instanceof Error ? error.message : String(error)}`)));
   },
 };
 
@@ -572,6 +583,11 @@ export function parseVoices(rows: VoiceRow[]): { id: string; parent: string | nu
   });
 }
 
+/** A version folder's name for a time in Unix seconds: `20261009T120000Z`, song-app's format. */
+export function versionName(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
+}
+
 /** The last folder of a song's R2 prefix: `songs/jm/x/20261009T120000Z/` → `20261009T120000Z`. */
 export function versionOf(prefix: string): string {
   return prefix.split("/").filter(Boolean).pop() ?? "";
@@ -877,14 +893,12 @@ async function adminMove(ctx: Ctx): Promise<Response> {
   }
   // A JOY-alumnit song goes on JOY-kuoro's list too, with the same files.
   const lists = ALSO_ON[to] ? [to, ALSO_ON[to]] : [to];
-  const [song, ...replaced] = await db.batch<{ prefix: string }>([
-    db.prepare("SELECT prefix FROM songs WHERE choir = ? AND slug = ?").bind(from, slug),
-    ...lists.map((list) => db.prepare("SELECT prefix FROM songs WHERE choir = ? AND slug = ?").bind(list, slug)),
-  ]);
-  const prefix = song!.results[0]?.prefix;
+  const prefix = (await db.prepare("SELECT prefix FROM songs WHERE choir = ? AND slug = ?").bind(from, slug)
+    .first<{ prefix: string }>())?.prefix;
   if (!prefix) return json({ error: "unknown song" }, 400);
-  const oldPrefixes = [...new Set(replaced.map((r) => r.results[0]?.prefix).filter((p): p is string => !!p))];
-  const newPrefix = `songs/${to}/${slug}/${versionOf(prefix)}/`;
+  // A fresh version name, never the test list's: a folder of that name may already
+  // be in the choir's folder, old enough for the hourly prune to delete (#184).
+  const newPrefix = `songs/${to}/${slug}/${versionName(ctx.now)}/`;
 
   const keys = await listKeys(ctx.env.SONGS, prefix);
   if (keys.length === 0) return json({ error: "no files" }, 409);
@@ -907,14 +921,10 @@ async function adminMove(ctx: Ctx): Promise<Response> {
     ).bind(list, newPrefix, from, slug, now)),
     db.prepare("DELETE FROM songs WHERE choir = ? AND slug = ?").bind(from, slug),
   ]);
-  // Nothing points at these any more. A replaced version's folder may still
-  // be another list's (one copy for several lists, #104); then it stays.
-  const stale = [...keys];
-  for (const old of oldPrefixes) {
-    if (old === newPrefix || await db.prepare("SELECT 1 FROM songs WHERE prefix = ? LIMIT 1").bind(old).first()) continue;
-    stale.push(...await listKeys(ctx.env.SONGS, old));
-  }
-  for (let i = 0; i < stale.length; i += 1000) await ctx.env.SONGS.delete(stale.slice(i, i + 1000));
+  // The test list's copy goes now: its row is gone and the choir's folder has the
+  // files. A replaced version of the choir's own stays as its fallback; the hourly
+  // prune retires it (#184), checking recordings too.
+  for (let i = 0; i < keys.length; i += 1000) await ctx.env.SONGS.delete(keys.slice(i, i + 1000));
   return json({ moved: slug, to });
 }
 
