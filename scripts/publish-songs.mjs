@@ -272,7 +272,7 @@ export function cloudflareStore(env, fetchFn = fetch, wait = (ms) => new Promise
   if (!token || !account) throw new Error("no Cloudflare token: run through scripts/run.sh --cloudflare");
   const api = `https://api.cloudflare.com/client/v4/accounts/${account}`;
   const objectPath = (key) => `/r2/buckets/${BUCKET}/objects/${key.split("/").map(encodeURIComponent).join("/")}`;
-  async function call(method, path, body, type) {
+  async function call(method, path, body, type, { missing } = {}) {
     let last;
     for (let attempt = 0; attempt < TRIES; attempt++) {
       if (attempt > 0) await wait(1000 * 2 ** (attempt - 1));
@@ -280,6 +280,7 @@ export function cloudflareStore(env, fetchFn = fetch, wait = (ms) => new Promise
         const res = await fetchFn(api + path, { method, body, headers: { Authorization: `Bearer ${token}`, "Content-Type": type } });
         const text = await res.text();
         if (res.ok) return text;
+        if (res.status === 404 && missing !== undefined) return missing;
         last = `${method} ${path}: Cloudflare said ${res.status} ${text.slice(0, 300)}`;
         if (res.status !== 429 && res.status < 500) break;
       } catch (error) {
@@ -299,14 +300,16 @@ export function cloudflareStore(env, fetchFn = fetch, wait = (ms) => new Promise
     put: (key, data, type) => call("PUT", objectPath(key), data, type),
     sql: async (sql) => { await query(sql); },
     query,
-    /** Every object under `prefix`: `[{ key, etag, size }]`. */
+    /** An object's text, or null when there is none. */
+    get: (key) => call("GET", objectPath(key), undefined, undefined, { missing: null }),
+    /** Every object under `prefix`: `[{ key, etag, size, last_modified }]`. */
     async list(prefix) {
       const out = [];
       let cursor;
       do {
         const search = new URLSearchParams({ prefix, per_page: "1000", ...(cursor ? { cursor } : {}) });
         const reply = JSON.parse(await call("GET", `/r2/buckets/${BUCKET}/objects?${search}`));
-        out.push(...reply.result.map(({ key, etag, size }) => ({ key, etag, size })));
+        out.push(...reply.result.map(({ key, etag, size, last_modified }) => ({ key, etag, size, last_modified })));
         cursor = reply.result_info?.is_truncated ? reply.result_info.cursor : undefined;
       } while (cursor);
       return out;
