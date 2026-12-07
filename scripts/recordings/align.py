@@ -24,6 +24,8 @@ score waits through the pause (eeron-omat-taskit#344: Kevätsointuja ran on into
 When no such pause shows near where a verse should end, the verses are lined up together.
 Inside a verse the score may also stand still through a pause or a soft interlude it lacks,
 and a sung beat in a silent pause moves to where the singing resumes (eeron-omat-taskit#357).
+Bars whose notes tell little about where they are sung keep the tempo of the clear bars
+around them (eeron-omat-taskit#358).
 """
 import argparse
 import json
@@ -84,6 +86,17 @@ STOP_QUIET, STOP_SHARE, STOP_BACK = 0.3, 0.3, 0.2
 # singing stops. Sydämeni laulu's bars 5 and 29 started 0.3-0.5 s after the sound had come back over
 # QUIET_DB; their own starts stay where the notes put them.
 STOP_AFTER = 0.5
+# Bars whose notes tell little about where they are sung (eeron-omat-taskit#358). Jouluhymni's bars
+# 6-9 share their chords, and the line-up put the one chord that differs (bar 7's second half) a bar
+# late: bar 7 got 1.4 s and bar 9 3.8 s where the choir sang each in about 2.5 s. A bar's clarity is,
+# over its sung frames, how much better the score matches where the line-up put it (within a quarter
+# bar) than anywhere half a bar to one and a half bars away. A run of bars under UNCLEAR is spread
+# evenly, by score time, between the clear bars around it: the tempo around them holds (Eero chose
+# this, 2026-12-07). Never a bar with a stop in it, nor a run at the cut's start or end. On #357's 21
+# cuts and Jouluhymni at -0.04 the two-bar check answered the same on all 22, Jouluhymni's bars 7-9
+# got 2.54 s each, and the most any other cut's point moved was 0.98 s; at -0.03 more bars moved
+# (Ilmestys up to 2.6 s) with nothing that needed it.
+UNCLEAR = -0.04
 
 
 def smooth(chroma: np.ndarray, width: int = 9) -> np.ndarray:
@@ -435,6 +448,66 @@ def out_of_pauses(times: list[float], sings: list[bool], pauses: list[tuple[floa
     return out
 
 
+def clarity(times: list[float], score: list[float], starts: list[int], A: np.ndarray, M: np.ndarray,
+            quiet: np.ndarray, dur: float) -> np.ndarray:
+    """Each bar's clarity (UNCLEAR): A is the cut's chroma, M one pass of the score's in the key sung,
+    both smoothed, at FPS; times are the points' recording seconds and score their score seconds
+    through every pass; starts the bar starts' indices. A frame at least half quiet tells nothing
+    and is left out; a bar with no sung frame counts as clear. One recording frame at a time, so a
+    long song needs no matrix of all frames against all."""
+    n = M.shape[1]
+    Mn = M / (np.linalg.norm(M, axis=0, keepdims=True) + 1e-12)
+    An = A / (np.linalg.norm(A, axis=0, keepdims=True) + 1e-12)
+    total = score[-1] if score else 0.0
+    out = []
+    for k, i0 in enumerate(starts):
+        last = k + 1 == len(starts)
+        end_t = times[-1] if last else times[starts[k + 1]]
+        bar = (total if last else score[starts[k + 1]]) - score[i0]
+        w = max(4, int(bar * FPS))
+        vals = []
+        for j in range(int(times[i0] * FPS), max(int(times[i0] * FPS) + 1, int(end_t * FPS))):
+            j = min(j, An.shape[1] - 1)
+            if quiet[min(j, len(quiet) - 1)] >= 0.5:
+                continue
+            i = int((float(np.interp(j / FPS, times, score)) % dur) * FPS)
+            col = 1.0 - Mn.T @ An[:, j]  # cosine distance of this recording frame to every score frame
+            near = col[max(0, i - w // 4):min(n, i + w // 4 + 1)]
+            far = np.concatenate([col[max(0, i - 3 * w // 2):max(0, i - w // 2)], col[min(n, i + w // 2):min(n, i + 3 * w // 2)]])
+            if len(near) and len(far):
+                vals.append(far.min() - near.min())
+        out.append(float(np.mean(vals)) if vals else 1.0)
+    return np.array(out)
+
+
+def steady(times: list[float], score: list[float], starts: list[int], clear: np.ndarray,
+           pauses: list[tuple[float, ...]]) -> tuple[list[float], list[tuple[int, int]]]:
+    """The points' recording times with each run of unclear bars (clear[k] under UNCLEAR) spread
+    evenly by score time between the start of its first bar and the next clear bar's start, and the
+    runs moved (first and last bar, counted from 0). A bar with a stop in it stays: the stop
+    already tells where it is. A run at the cut's start or end has no clear bar on one side and
+    stays."""
+    ends = [times[s] for s in starts[1:]] + [times[-1]]
+    unclear = [c < UNCLEAR and not any(p[0] < ends[k] and p[1] > times[starts[k]] for p in pauses)
+               for k, c in enumerate(clear)]
+    out, runs, k, nb = list(times), [], 0, len(starts)
+    while k < nb:
+        if not unclear[k]:
+            k += 1
+            continue
+        j = k
+        while j + 1 < nb and unclear[j + 1]:
+            j += 1
+        if k > 0 and j + 1 < nb:
+            a, b = starts[k], starts[j + 1]
+            if score[b] > score[a]:
+                for p in range(a, b):
+                    out[p] = times[a] + (score[p] - score[a]) / (score[b] - score[a]) * (times[b] - times[a])
+                runs.append((k, j))
+        k = j + 1
+    return out, runs
+
+
 def stops(db: np.ndarray, P: np.ndarray, H: np.ndarray) -> list[tuple[float, float, float]]:
     """The pauses where the choir stops, in seconds (from, end, where the singing stops): the silent runs, and the soft dips that are
     under QUIET_DB for STOP_QUIET s and STOP_SHARE of their length. Sydämeni laulu stops for about a
@@ -674,8 +747,19 @@ def main() -> None:
     # score time through all verses: a verse's end and the next verse's start are the same moment
     at_score = [k * dur + s for k in range(a.verses) for s, m, b in timing["points"]]
     closes = [x == y for x, y in zip(at_score, at_score[1:])] + [False]
-    points = [[round(max(0.0, t - a.lead), 3), m, b]
-              for t, (m, b) in zip(out_of_pauses(times, sings, pause_spans, closes, at_score), marks)]
+    times = out_of_pauses(times, sings, pause_spans, closes, at_score)
+    # Bars whose notes do not tell where they are keep the tempo around them (#358).
+    score_m = M1.copy()
+    score_m[:12] = np.roll(M1[:12], shift, axis=0)
+    bar_at = [i for i, (m, b) in enumerate(marks) if b == 0.0]
+    clear = clarity(times, at_score, bar_at, smooth(A_all), smooth(score_m), quiet_a, dur)
+    times, runs = steady(times, at_score, bar_at, clear, pause_spans)
+    if runs:
+        per_verse = max(1, len(bar_at) // a.verses)
+        say("kept the tempo through unclear bars:", ", ".join(
+            (f"verse {k // per_verse + 1} " if a.verses > 1 else "")
+            + f"{marks[bar_at[k]][0] + 1}-{marks[bar_at[j]][0] + 1}" for k, j in runs))
+    points = [[round(max(0.0, t - a.lead), 3), m, b] for t, (m, b) in zip(times, marks)]
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
     say("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))

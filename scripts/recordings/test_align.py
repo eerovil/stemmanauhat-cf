@@ -525,6 +525,46 @@ class Parts(unittest.TestCase):
         self.assertEqual(s.shape, (13, 9))
         self.assertEqual(s[0, -1], 4.0)
 
+    def steady_song(self):
+        """Six 1 s bars, each beat its own pitch class, sung exactly as printed."""
+        n = int(6 * align.FPS)
+        beat = (np.arange(n) * 4 // int(align.FPS)).clip(0, 23)
+        m = np.zeros((13, n))
+        m[beat % 12, np.arange(n)] = 1
+        return m, [float(k) for k in range(7)], list(range(7))
+
+    def test_clarity(self):
+        m, score, starts = self.steady_song()
+        quiet = np.zeros(m.shape[1])
+        right = align.clarity(score, score, starts, m, m, quiet, 6.0)
+        self.assertTrue((right[:6] > 0.5).all())
+        # bars 3 and 4 put most of a bar late: their notes are heard where the score says other bars are
+        late = [0.0, 1.0, 2.8, 3.8, 4.0, 5.0, 6.0]
+        c = align.clarity(late, score, starts, m, m, quiet, 6.0)
+        self.assertTrue((c[1:4] < align.UNCLEAR).all())
+        self.assertTrue((c[[0, 4, 5]] > 0.5).all())
+        # a bar heard only as quiet tells nothing, and counts as clear
+        self.assertEqual(align.clarity(late, score, starts, m, m, np.ones(m.shape[1]), 6.0)[2], 1.0)
+
+    def test_steady(self):
+        m, score, starts = self.steady_song()
+        late = [0.0, 1.0, 2.8, 3.8, 4.0, 5.0, 6.0]
+        clear = align.clarity(late, score, starts, m, m, np.zeros(m.shape[1]), 6.0)
+        times, runs = align.steady(late, score, starts, clear, [])
+        self.assertEqual(runs, [(1, 3)])
+        np.testing.assert_allclose(times, score)
+        # a bar with a stop in it stays, and the run after it is spread from its end
+        times, runs = align.steady(late, score, starts, clear, [(2.0, 2.5, 2.0)])
+        self.assertEqual(runs, [(2, 3)])
+        np.testing.assert_allclose(times, [0.0, 1.0, 2.8, 3.4, 4.0, 5.0, 6.0])
+        # a run at the cut's start or end has no clear bar on one side and stays
+        for c in ([-1, -1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, -1, -1]):
+            self.assertEqual(align.steady(late, score, starts, np.array(c, float), []), (late, []))
+        # beats inside the run go with their score time
+        times, _ = align.steady([0.0, 1.0, 1.2, 2.0, 3.0], [0.0, 1.0, 1.5, 2.0, 3.0], [0, 1, 3, 4],
+                                np.array([1, -1, 1, 1.0]), [])
+        np.testing.assert_allclose(times, [0.0, 1.0, 1.5, 2.0, 3.0])
+
 
 if __name__ == "__main__":
     unittest.main()
