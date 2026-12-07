@@ -361,6 +361,19 @@ def pause_frames(db: np.ndarray, applause: np.ndarray) -> np.ndarray:
     return runs_of(d < ref - DIP_DB, DIP_MIN * FPS).astype(float)
 
 
+def out_of_pauses(times: list[float], sings: list[bool], pauses: list[tuple[float, float]]) -> list[float]:
+    """Points' recording times with a sung one that falls inside a silent pause moved to the pause's
+    end, where the singing resumes, and every point kept in time order: a resting point after it in
+    the same pause would otherwise come before it (#181's review), and the player looks the points
+    up in order."""
+    out = []
+    for t, sung in zip(times, sings):
+        if sung:
+            t = next((p1 for p0, p1 in pauses if p0 <= t < p1), t)
+        out.append(max(t, out[-1]) if out else t)
+    return out
+
+
 def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, adv: np.ndarray,
             sings: np.ndarray):
     """The cheapest path between the score's chroma M and the recording's A, as a map from score
@@ -541,16 +554,10 @@ def main() -> None:
     say(f"cost per frame {cost_sum / cost_frames:.3f}; sung {transpose:+d} semitones from the printed key")
 
     pause_spans = [(x / FPS, y / FPS) for x, y in spans_of([(i, 0) for i in np.flatnonzero(H_all)])]
-
-    def placed(k: int, s: float) -> float:
-        """at(), but a beat where the score sings that falls inside a pause goes to the pause's end."""
-        t = at(k, s)
-        if rests[min(int(s * FPS), len(rests) - 1)] < 0.5:
-            for p0, p1 in pause_spans:
-                if p0 <= t < p1:
-                    return p1
-        return t
-    points = [[round(max(0.0, placed(k, s) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
+    times = [at(k, s) for k in range(a.verses) for s, m, b in timing["points"]]
+    sings = [rests[min(int(s * FPS), len(rests) - 1)] < 0.5 for k in range(a.verses) for s, m, b in timing["points"]]
+    marks = [(m, b) for k in range(a.verses) for s, m, b in timing["points"]]
+    points = [[round(max(0.0, t - a.lead), 3), m, b] for t, (m, b) in zip(out_of_pauses(times, sings, pause_spans), marks)]
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
     say("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))

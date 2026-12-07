@@ -318,6 +318,15 @@ class Parts(unittest.TestCase):
         m = np.array([1, 1, 0, 1, 1, 1, 0], bool)
         self.assertEqual(align.runs_of(m, 3).tolist(), [0, 0, 0, 1, 1, 1, 0])
 
+    def test_out_of_pauses(self):
+        """A sung beat in a silent pause goes to its end; points stay in time order, also a resting
+        point after it in the same pause and a bar's end and the next bar's start at one time."""
+        pauses = [(9.0, 12.0)]
+        self.assertEqual(align.out_of_pauses([8, 10, 10.5, 13], [True, True, False, True], pauses), [8, 12, 12, 13])
+        self.assertEqual(align.out_of_pauses([10, 10, 11], [True, False, False], pauses), [12, 12, 12])
+        self.assertEqual(align.out_of_pauses([8, 10, 11], [True, False, True], pauses), [8, 10, 12])  # a rest stays
+        self.assertEqual(align.out_of_pauses([12, 13], [True, True], pauses), [12, 13])  # the pause's end is outside
+
     def test_pool_keeps_the_silence_row(self):
         self.assertEqual(align.pool(np.ones((13, 10)), 3).shape, (13, 3))
 
