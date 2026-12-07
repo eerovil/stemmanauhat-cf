@@ -213,6 +213,10 @@ def score_chroma(midi: str, dur: float) -> tuple[np.ndarray, np.ndarray]:
 def in_form(form: str, timing: dict, M1: np.ndarray, rests: np.ndarray, error) -> tuple[dict, np.ndarray, np.ndarray]:
     """The score in the order form gives ("1-24,9-24", bars as the site numbers them): its timing
     points, chroma and rests laid end to end, each bar keeping its own number."""
+    bars = [m for s, m, b in timing["points"] if b == 0.0]
+    if len(set(bars)) < len(bars):
+        # song-app writes a score's own repeats out in play order, so a bar number would name two places.
+        error("--form needs a score without its own repeats: this one plays some bars twice already")
     starts = {m: s for s, m, b in timing["points"] if b == 0.0}
     points, cols, off = [], [], 0.0
     for part in form.split(","):
@@ -443,7 +447,7 @@ def main() -> None:
         said.append(" ".join(map(str, words)))
     if a.verses < 1:
         ap.error("--verses must be 1 or more")
-    if a.form and a.verses != 1:
+    if a.form is not None and a.verses != 1:
         ap.error("--form gives the whole order: use it with --verses 1")
     os.makedirs(a.out, exist_ok=True)
     # An earlier run's timing.json goes first: a run that fails after the new audio.mp3 is written
@@ -513,7 +517,7 @@ def main() -> None:
     dur = timing["duration"]
     frames = int(round(dur * FPS))
     M1, rests = score_chroma(os.path.join(a.song, "score.mid"), dur)
-    if a.form:
+    if a.form is not None:
         # A repeat of part of the song (Psallite, Jouluriemua, Ylioppilaslaulu; Eero #344): the score
         # is laid out in the sung order, and the rest runs as for one pass of it.
         timing, M1, rests = in_form(a.form, timing, M1, rests, lambda m: ap.error(m))

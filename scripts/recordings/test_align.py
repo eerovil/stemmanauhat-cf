@@ -298,7 +298,7 @@ class EndToEnd(unittest.TestCase):
         out, bars = run(parts, 1, extra=("--form", "1-4,3-4"))
         self.assertNotIn("ASK:", out)
         self.assertNear(bars, [1, 3, 5, 7, 9, 11])
-        for wrong in ("1-5", "3-2", "1-4,x", "0-4"):
+        for wrong in ("1-5", "3-2", "1-4,x", "0-4", ""):
             with self.assertRaises(subprocess.CalledProcessError):
                 run(parts, 1, extra=("--form", wrong))
         with self.assertRaises(subprocess.CalledProcessError):
@@ -315,6 +315,9 @@ class EndToEnd(unittest.TestCase):
         self.assertLessEqual(abs(M.shape[1] - 12 * align.FPS), 2)  # each of the 2 parts rounds to whole frames
         self.assertEqual(M[0, round(8 * align.FPS)], round(4 * align.FPS))  # bar 3 again after bar 4
         self.assertEqual(len(r), M.shape[1])
+        played_twice = dict(timing, points=timing["points"][:2] + timing["points"])  # a score with its own repeat
+        with self.assertRaises(SystemExit):
+            align.in_form("1-2", played_twice, M1, rests, lambda m: sys.exit(m))
 
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""
