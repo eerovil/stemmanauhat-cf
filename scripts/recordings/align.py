@@ -753,19 +753,25 @@ def main() -> None:
     score_m[:12] = np.roll(M1[:12], shift, axis=0)
     bar_at = [i for i, (m, b) in enumerate(marks) if b == 0.0]
     clear = clarity(times, at_score, bar_at, smooth(A_all), smooth(score_m), quiet_a, dur)
+    # The checks below read the line-up's own bar lengths: an even spread must not hide a bar that
+    # met nothing that fits (#183's helper checks).
+    matched = [round(max(0.0, times[i] - a.lead), 3) for i in bar_at]
     times, runs = steady(times, at_score, bar_at, clear, pause_spans)
     if runs:
         per_verse = max(1, len(bar_at) // a.verses)
+
+        def where(k: int) -> str:
+            return (f"verse {k // per_verse + 1} " if a.verses > 1 else "") + f"bar {marks[bar_at[k]][0] + 1}"
         say("kept the tempo through unclear bars:", ", ".join(
-            (f"verse {k // per_verse + 1} " if a.verses > 1 else "")
-            + f"{marks[bar_at[k]][0] + 1}-{marks[bar_at[j]][0] + 1}" for k, j in runs))
+            where(k) if k == j else f"{where(k)} to {where(j)}" for k, j in runs))
     points = [[round(max(0.0, t - a.lead), 3), m, b] for t, (m, b) in zip(times, marks)]
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
     say("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))
+    checked = list(np.diff(matched)) + [at(a.verses - 1, dur) - a.lead - matched[-1]]
     starts = [s for s, m, b in timing["points"] if b == 0.0]
     score_lengths = (list(np.diff(starts)) + [dur - starts[-1]]) * a.verses
-    short, long = odd_bars(lengths, score_lengths, len(starts))
+    short, long = odd_bars(checked, score_lengths, len(starts))
     ids = [m for s, m, b in points if b == 0.0]
     per_pass = len(starts)
 
@@ -778,10 +784,10 @@ def main() -> None:
             say(f"ASK: {', '.join(bar(i) for i in bad)} {what}: the score there met nothing "
                   "that fits (an intro the score lacks: --sung-from; a wrong --verses; a wrong cut). "
                   "Ask Eero before publishing.")
-    fast, slow, pieces = off_pieces(lengths, score_lengths, len(starts))
+    fast, slow, pieces = off_pieces(checked, score_lengths, len(starts))
 
     song_parts = a.song_prefix.strip("/").split("/")  # songs/<choir>/<slug>/<version>/
-    for line in speed_lines(fast, slow, pieces, lengths, score_lengths, bar,
+    for line in speed_lines(fast, slow, pieces, checked, score_lengths, bar,
                             song_parts[2] if len(song_parts) >= 3 else "the song"):
         say(line)
 
