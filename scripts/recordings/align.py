@@ -466,8 +466,11 @@ def main() -> None:
     quiet, applause, dt = quiet_runs(y)
     sung_from, sung_to = sung_span(quiet | applause, dt)
     if a.sung_from is not None:
-        if not 0 <= a.sung_from < sung_to:
-            ap.error(f"--sung-from must be at least 0 and before the singing ends ({sung_to:.1f} s)")
+        # Against the end the run will use: a given --sung-to may lie past a detected end that a loud
+        # intro made too early; the end itself is checked against this start below.
+        end = a.sung_to if a.sung_to is not None else sung_to
+        if not 0 <= a.sung_from < end:
+            ap.error(f"--sung-from must be at least 0 and before the singing ends ({end:.1f} s)")
         sung_from = a.sung_from
     # An outro the score lacks (Suomalainen rukous, Eero #344) would stretch the last bars over it.
     if a.sung_to is not None:
