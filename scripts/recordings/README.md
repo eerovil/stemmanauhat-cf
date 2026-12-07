@@ -25,7 +25,7 @@ own between the pauses the choir takes between them; it prints where it found th
 each verse, or says it lined them up together when a pause was missing. Rests where the whole
 choir is silent are matched to quiet in the recording, which keeps a song sung almost as speech
 on track. The score is first stretched to the sung length, so a song sung much slower or
-faster than its marking still lines up. It prints the key the choir sang in and every bar's length: a bar much longer or
+faster than its marking still lines up. A pause or a softer interlude the score lacks (the choir stops, or a piano plays between lines) is waited through: the score holds there and the next notes start where the singing resumes; it prints the pauses it found (`pauses in`). It prints the key the choir sang in and every bar's length: a bar much longer or
 shorter than its neighbours is a pause or a bad match. Listen to `check.wav`: the clicks on the
 right channel should fall on the bar lines.
 

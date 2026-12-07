@@ -22,6 +22,8 @@ otherwise be matched to the first notes and set them moving early. With more tha
 each verse is lined up on its own between the breaths the choir takes between them, so the
 score waits through the pause (eeron-omat-taskit#344: Kevätsointuja ran on into the next verse).
 When no such pause shows near where a verse should end, the verses are lined up together.
+Inside a verse the score may also stand still through a pause or a soft interlude it lacks,
+and a sung beat in a silent pause moves to where the singing resumes (eeron-omat-taskit#357).
 """
 import argparse
 import json
@@ -30,9 +32,11 @@ import subprocess
 import warnings
 
 import librosa
+import numba
 import numpy as np
 import pretty_midi
 import soundfile
+from scipy.spatial.distance import cdist
 
 warnings.filterwarnings("ignore")
 SR, HOP = 22050, 512
@@ -61,6 +65,18 @@ SQUEEZE_MIN = 1.0  # seconds: a shorter bar may well be sung through quickly
 SHORT, LONG = 0.25, 3.0  # of a bar's length at the song's own speed
 MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down: its matrices
                    # grow with the square, and an 8-minute song needed about 4 GB at full rate
+
+# Pauses and interludes the score lacks (eeron-omat-taskit#357: Psalmi 23 bar 20, Herää Suomi
+# bar 35, Varpunen jouluaamuna's piano interludes). Besides the steps at half to double speed the
+# score may hold still while the recording goes on: at HOLD_COST per recording frame in singing,
+# free in a pause. Moving the score on through a pause where it has notes costs ADV_PAUSE per frame,
+# so the notes wait for the singing. A pause is a dip DIP_DB under the singing around it (+-6 s)
+# or a run under QUIET_DB, each for DIP_MIN s. Tried on 21 of #344's cuts Eero had judged: these
+# values kept the 12 right ones within the two-bar check and moved the bars at the four spots to
+# where the singing resumes; dropping the pauses from the score instead broke Psalmi 23.
+HOLD_COST, HOLD_PAUSE = 0.3, 0.0
+ADV_PAUSE = 0.5
+DIP_DB, DIP_MIN = 12, 0.8
 
 
 def smooth(chroma: np.ndarray, width: int = 9) -> np.ndarray:
@@ -286,19 +302,78 @@ def speed_lines(fast: list[tuple[int, float]], slow: list[tuple[int, float]], pi
     return out + [("ASK: " if over else "listen: ") + q for q in questions(fast, slow, lengths, score_lengths, bar, song)]
 
 
-def line_up(A: np.ndarray, M: np.ndarray, shift: int | None):
+@numba.njit(cache=True)
+def _dtw(C, hold, adv, sung):
+    """Dynamic time warping over the cost matrix C (score frames x recording frames) with the steps
+    (1,1), (1,2), (2,1) and a hold (0,1): the recording goes on while the score stands, at hold[j].
+    A step that moves the score on costs adv[j] * sung[i] more. Returns the cost and the path."""
+    n, m = C.shape
+    D = np.full((n, m), np.inf)
+    S = np.zeros((n, m), np.int8)
+    D[0, 0] = C[0, 0]
+    for i in range(n):
+        for j in range(m):
+            if i == 0 and j == 0:
+                continue
+            best, how = np.inf, -1
+            if i >= 1 and j >= 1 and D[i - 1, j - 1] + adv[j] * sung[i] < best:
+                best, how = D[i - 1, j - 1] + adv[j] * sung[i], 0
+            if i >= 1 and j >= 2 and D[i - 1, j - 2] + adv[j] * sung[i] < best:
+                best, how = D[i - 1, j - 2] + adv[j] * sung[i], 1
+            if i >= 2 and j >= 1 and D[i - 2, j - 1] + adv[j] * sung[i] < best:
+                best, how = D[i - 2, j - 1] + adv[j] * sung[i], 2
+            if j >= 1 and D[i, j - 1] + hold[j] < best:
+                best, how = D[i, j - 1] + hold[j], 3
+            D[i, j] = best + C[i, j]
+            S[i, j] = how
+    path = []
+    i, j = n - 1, m - 1
+    path.append((i, j))
+    while i > 0 or j > 0:
+        h = S[i, j]
+        if h == 0:
+            i, j = i - 1, j - 1
+        elif h == 1:
+            i, j = i - 1, j - 2
+        elif h == 2:
+            i, j = i - 2, j - 1
+        else:
+            j = j - 1
+        path.append((i, j))
+    return D[n - 1, m - 1], path
+
+
+def pause_frames(db: np.ndarray, applause: np.ndarray) -> np.ndarray:
+    """1 where the recording dips DIP_DB under the singing around it (+-6 s) for DIP_MIN s: a pause,
+    or a soft interlude. Applause is left out of what is around: loud clapping before quiet singing
+    made all of the singing look like a pause."""
+    w = max(1, int(0.3 * FPS))
+    d = np.convolve(db, np.ones(w) / w, "same")
+    around = np.where(applause, np.nan, d)
+    half = int(6 * FPS)
+    ref = []
+    for i in range(0, len(d), 10):
+        near = around[max(0, i - half):i + half + 1]
+        ref.append(np.nanpercentile(near, 90) if np.isfinite(near).any() else np.inf)
+    ref = np.repeat(np.array(ref), 10)[:len(d)]
+    return runs_of(d < ref - DIP_DB, DIP_MIN * FPS).astype(float)
+
+
+def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, adv: np.ndarray,
+            sings: np.ndarray):
     """The cheapest path between the score's chroma M and the recording's A, as a map from score
-    frames to recording frames; with shift None every transposition is tried."""
-    steps = np.array([[1, 1], [1, 2], [2, 1]])
+    frames to recording frames; with shift None every transposition is tried. The score may also
+    hold still while the recording goes on, at hold[j] per recording frame, and moving it on costs
+    adv[j] more where the score sings (sings[i] 1)."""
     best = None
     for sh in range(12) if shift is None else [shift]:
         X = M.copy()
         X[:12] = np.roll(M[:12], sh, axis=0)  # the pitch classes only, not the silence row
-        D, wp = librosa.sequence.dtw(X=X, Y=A, metric="cosine", step_sizes_sigma=steps,
-                                     weights_add=np.zeros(3), weights_mul=np.ones(3))
-        cost = D[-1, -1]  # the same closed-end path that is used
+        C = np.nan_to_num(cdist(X.T, A.T, metric="cosine"), nan=1.0)
+        cost, path = _dtw(np.ascontiguousarray(C), np.ascontiguousarray(hold, dtype=np.float64),
+                          np.ascontiguousarray(adv, dtype=np.float64), np.ascontiguousarray(sings, dtype=np.float64))
         if best is None or cost < best[0]:
-            best = (cost, sh, wp[::-1])
+            best = (cost, sh, np.array(path[::-1]))
     return best
 
 
@@ -382,6 +457,10 @@ def main() -> None:
     db = 20 * np.log10(rms / (ref + 1e-12) + 1e-12)
     quiet_a = np.clip((-20 - db) / 15, 0, 1)  # 0 at -20 dB under the loudest moment, 1 at -35
     A_all = with_silence(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP), quiet_a)
+    # The pauses (#357): soft dips under the singing around them, and silent runs. A soft held chord
+    # dips too, so only the silent ones move a sung beat to where the singing resumes (below).
+    P_all = pause_frames(db, clapping)
+    H_all = runs_of(db < QUIET_DB, DIP_MIN * FPS).astype(float)
     timing = json.load(open(os.path.join(a.song, "timing.json")))
     dur = timing["duration"]
     frames = int(round(dur * FPS))
@@ -396,22 +475,37 @@ def main() -> None:
     maps, shift, cost_sum, cost_frames = [], None, 0.0, 0
     for n, (s0, e0) in enumerate(spans):
         A = A_all[:, int(s0 * FPS):int(e0 * FPS)]
+        P = P_all[int(s0 * FPS):int(e0 * FPS)][:A.shape[1]]
+        H = H_all[int(s0 * FPS):int(e0 * FPS)][:A.shape[1]]
         # Every span starts and ends on sung notes, so each leaves out the score's rests at its ends.
         lead, end = head, per * frames - tail
         M = np.tile(M1, per)[:, lead:end]
+        R = np.tile(rests, per)[lead:end]
         # The score stretched to the sung length first: the path's steps allow only half or double
         # speed around that, and a choir may sing a song much slower or faster than its marking
-        # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06).
-        f = A.shape[1] / M.shape[1]
-        M = stretch(M, A.shape[1])
+        # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06). The pauses are left
+        # out of that length: the score holds through them instead (#357).
+        paused = (P > 0) | (H > 0)
+        sung_frames = max(A.shape[1] // 2, A.shape[1] - int(paused.sum()))
+        f = sung_frames / M.shape[1]
+        M = stretch(M, sung_frames)
         k = max(1, -(-A.shape[1] // MAX_FRAMES))
         A, M = smooth(pool(A, k), max(3, 9 // k)), smooth(pool(M, k), max(3, 9 // k))
-        cost, shift, wp = line_up(A, M, shift)
+        in_pause = (pool(P[None, :], k)[0][:A.shape[1]] > 0.5) | (pool(H[None, :], k)[0][:A.shape[1]] > 0.5)
+        hold = np.where(in_pause, HOLD_PAUSE, HOLD_COST)
+        adv = np.where(in_pause, ADV_PAUSE, 0.0)
+        score_sings = 1.0 - pool(stretch(R[None, :], sung_frames), k)[0][:M.shape[1]]
+        if paused.any():
+            say(f"pauses in {s0:.1f}-{e0:.1f} s:", " ".join(
+                f"{s0 + x / FPS:.1f}-{s0 + y / FPS:.1f}" for x, y in spans_of([(i, 0) for i in np.flatnonzero(paused)])))
+        cost, shift, wp = line_up(A, M, shift, hold, adv, score_sings)
         cost_sum, cost_frames = cost_sum + cost, cost_frames + M.shape[1]
         # The score's time to the recording's, one value per score time, never back.
         score_t, rec_t = (lead + wp[:, 0] * k / f) / FPS, s0 + wp[:, 1] * k / FPS
         u, idx = np.unique(score_t, return_inverse=True)
-        r = np.maximum.accumulate(np.bincount(idx, rec_t) / np.bincount(idx))
+        first = np.full(len(u), np.inf)
+        np.minimum.at(first, idx, rec_t)  # where the score holds, it moves on when the recording does
+        r = np.maximum.accumulate(first)
         r[0] = s0  # the first note where the singing starts
         # The rests left out go into the quiet before and after, at the span's own speed, but never
         # past the span before or after it (or the cut's ends): a short pause squeezes them.
@@ -442,7 +536,17 @@ def main() -> None:
     transpose = shift if shift <= 6 else shift - 12
     say(f"cost per frame {cost_sum / cost_frames:.3f}; sung {transpose:+d} semitones from the printed key")
 
-    points = [[round(max(0.0, at(k, s) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
+    pause_spans = [(x / FPS, y / FPS) for x, y in spans_of([(i, 0) for i in np.flatnonzero(H_all)])]
+
+    def placed(k: int, s: float) -> float:
+        """at(), but a beat where the score sings that falls inside a pause goes to the pause's end."""
+        t = at(k, s)
+        if rests[min(int(s * FPS), len(rests) - 1)] < 0.5:
+            for p0, p1 in pause_spans:
+                if p0 <= t < p1:
+                    return p1
+        return t
+    points = [[round(max(0.0, placed(k, s) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
     say("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))

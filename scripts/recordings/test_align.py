@@ -136,6 +136,22 @@ class EndToEnd(unittest.TestCase):
         out, bars = run([silence(1), sung(2.0), silence(2), sung(2.0), silence(1)], 2)
         self.assertNear(bars, [1, 3, 5, 7, 11, 13, 15, 17])
 
+    def test_pause_the_score_lacks(self):
+        """The choir stops for 2 s inside the song where the score runs on: the score holds, and the
+        next bar starts where the singing resumes (Psalmi 23 bar 20, eeron-omat-taskit#357)."""
+        v = sung(2.0)
+        out, bars = run([silence(1), v[:int(4 * SR)], silence(2), v[int(4 * SR):], silence(1)], 1)
+        self.assertNear(bars, [1, 3, 7, 9], within=0.3)
+        self.assertIn("pauses in", out)
+
+    def test_interlude_the_score_lacks(self):
+        """A softer interlude in other notes (a piano between verses' lines) is waited through too
+        (Varpunen jouluaamuna, #357)."""
+        v = sung(2.0)
+        out, bars = run([silence(1), v[:int(4 * SR)], tone([62, 66, 69], 3.0, loud=0.04), v[int(4 * SR):],
+                         silence(1)], 1)
+        self.assertNear(bars, [1, 3, 8, 10], within=0.3)
+
     def test_sung_much_slower_than_the_score(self):
         """2.5 times the score's length, past the path's double-speed limit."""
         out, bars = run([silence(1), sung(5.0), silence(1)], 1)
