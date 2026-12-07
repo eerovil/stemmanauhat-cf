@@ -48,8 +48,12 @@ test("the score shows while the piano is still loading", async ({ page }) => {
   await expect(shownScore(page)).toBeVisible();
   await expect(page.getByTestId("sound-loading")).toHaveText("Ladataan pianoa…");
   await expect(page.getByRole("button", { name: "Soita" })).toBeDisabled();
+  // Settings set the piano: a change made now would be lost when it comes in.
+  await expect(page.locator(".dock .settings")).toBeDisabled();
+  await expect(page.locator(".dock .progress")).toBeDisabled();
   release();
   await expect(page.getByTestId("sound-loading")).toHaveCount(0);
+  await expect(page.locator(".dock .settings")).toBeEnabled();
   await playAndSeeCursorMove(page);
 });
 

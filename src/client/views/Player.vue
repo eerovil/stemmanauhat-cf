@@ -455,7 +455,8 @@ async function showScore(xml: string, scoreCode: Promise<typeof import("../playe
 /** Puts the piano in once it has loaded, with the carried settings, then the recording or singing chosen. */
 async function startSound(pianoLoad: Promise<MidiPlayer | FilePlayer>, carried: CarriedSettings, memory: SongMemory) {
   const piano = await pianoLoad;
-  if (gone) { piano.destroy(); return; }
+  // Left, or the score failed and the page says so: no lock screen, no recording, no song_open.
+  if (gone || failure.value) { piano.destroy(); return; }
   playerKind.value = pianoKind();
   mixer = piano;
   mixer.setMaster(myPart.value);
@@ -1672,6 +1673,7 @@ function cancelPress() {
   press = null;
 }
 function openPress(x: number, y: number, held: boolean) {
+  if (!soundReady.value) return; // Its choices play or loop: nothing to do before the piano is in.
   press = null;
   if (pinch || handleDrag.value || !mixer || !passes.value.length) return;
   const at = passAtPoint(x, y, loopFrom(passes.value, mixer.time()).from);
@@ -2028,7 +2030,7 @@ const pressBubbleStyle = computed(() => {
         :data-loop-starts="loopStarts">
         <div v-if="loopSpan && duration" class="loop-band" data-testid="loop-band" aria-hidden="true"
           :style="{ left: `${(loopSpan[0] / duration) * 100}%`, width: `${((loopSpan[1] - loopSpan[0]) / duration) * 100}%` }"></div>
-        <input class="progress" type="range" min="0" :max="duration" step="0.1" :value="now"
+        <input class="progress" type="range" min="0" :max="duration" step="0.1" :value="now" :disabled="!soundReady"
           :style="{ '--fill': `${duration ? (now / duration) * 100 : 0}%` }" :aria-label="t.position"
           @input="seekTo" />
         <div class="dock-row">
@@ -2039,7 +2041,7 @@ const pressBubbleStyle = computed(() => {
             <span v-if="credits(song)" class="info-credits">{{ credits(song) }}</span>
             <!-- While the loop is on, its bars take the time's place: the dock has no room for both on a phone. -->
             <span class="info-meta">{{ t.bar }} {{ bar }} / {{ barCount }} ·
-              <button v-if="loopOn" type="button" class="loop-tag" data-testid="loop-tag"
+              <button v-if="loopOn" type="button" class="loop-tag" data-testid="loop-tag" :disabled="!soundReady"
                 :aria-label="`${t.loop}: ${t.bar} ${loopBars}`" @click="sheetOpen = true"><Icon name="loop" :size="13" />{{ loopBars }}</button>
               <template v-else><span data-testid="time">{{ clock(now) }}</span> / {{ clock(duration) }}</template></span>
             <!-- The voice's terms: credit it wherever its singing plays (AGENTS.md). -->
@@ -2053,7 +2055,9 @@ const pressBubbleStyle = computed(() => {
             <span class="own-tag">{{ t.ownTag }}</span><span class="own-name">{{ labelOf(song.parts[myPart]?.name) }}</span></button>
           <button type="button" class="play" :aria-label="buttonPlaying ? t.pause : t.play" :disabled="!soundReady"
             :data-sounding="sounding ? '1' : '0'" @click="togglePlay"><Icon :name="buttonPlaying ? 'pause' : 'play'" :size="24" /></button>
-          <button type="button" class="settings" :class="{ on: sheetOpen }" :aria-expanded="sheetOpen"
+          <!-- Säädöt, the loop and the press menu wait for the piano too: what they set goes to the piano,
+               and the piano's own start would put the opening settings back over a change (#192 helpers). -->
+          <button type="button" class="settings" :class="{ on: sheetOpen }" :aria-expanded="sheetOpen" :disabled="!soundReady"
             :aria-label="sheetOpen ? t.closeSettings : t.settings" @click="sheetOpen = !sheetOpen">
             <Icon :name="sheetOpen ? 'close' : 'more'" :size="22" />
             <span v-if="showSungDot && !sheetOpen" class="sung-dot" data-testid="sung-dot"></span></button>
