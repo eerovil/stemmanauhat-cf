@@ -254,6 +254,19 @@ class EndToEnd(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 run(parts, 1, rest=1.8, extra=("--sung-from", wrong))
 
+    def test_outro_the_score_lacks(self):
+        """An outro after the singing (Suomalainen rukous, #344): --sung-to keeps the last bars on the
+        singing instead of stretching them over the outro."""
+        parts = [silence(1), sung(2.0), tone([62, 66, 69], 6), silence(1)]
+        _, bars = run(parts, 1)
+        self.assertGreater(bars[-1], 7.5)  # the last bar pulled into the outro
+        out, bars = run(parts, 1, extra=("--sung-to", "9.0"))
+        self.assertNotIn("ASK:", out)
+        self.assertNear(bars, [1, 3, 5, 7])
+        for wrong in ("0.5", "99"):  # before the singing, or past the cut
+            with self.assertRaises(subprocess.CalledProcessError):
+                run(parts, 1, extra=("--sung-to", wrong))
+
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""
         with tempfile.TemporaryDirectory() as d:

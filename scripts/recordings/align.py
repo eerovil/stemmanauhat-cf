@@ -318,6 +318,9 @@ def main() -> None:
     ap.add_argument("--sung-from", type=float,
                     help="seconds into the cut where the singing starts, when something before it sounds "
                          "(an intro the score does not have, a speech): the score's opening rests go there")
+    ap.add_argument("--sung-to", type=float,
+                    help="seconds into the cut where the singing ends, when something after it sounds "
+                         "(an outro the score does not have): the score's closing rests go there")
     a = ap.parse_args()
     said: list[str] = []
 
@@ -347,6 +350,11 @@ def main() -> None:
         if not 0 <= a.sung_from < sung_to:
             ap.error(f"--sung-from must be at least 0 and before the singing ends ({sung_to:.1f} s)")
         sung_from = a.sung_from
+    # An outro the score lacks (Suomalainen rukous, Eero #344) would stretch the last bars over it.
+    if a.sung_to is not None:
+        if not sung_from < a.sung_to <= duration:
+            ap.error(f"--sung-to must be after the singing starts ({sung_from:.1f} s) and inside the cut ({duration:.1f} s)")
+        sung_to = a.sung_to
     spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses, say)
     say(f"singing {sung_from:.1f}-{sung_to:.1f} s; " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in spans))
     # A cut that starts or ends while the choir sings has lost its first or last notes (Finlandia's

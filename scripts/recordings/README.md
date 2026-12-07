@@ -35,7 +35,8 @@ before Eero has listened to it:
 - no singing was found in the cut at all: `--start` and `--end` are off;
 - a bar got almost no time, or over three times its share, at the song's own speed: the score met
   nothing there that fits. An intro the score lacks is the usual cause; give `--sung-from <seconds
-  into the cut>` where the singing starts. A verse's last bar is left out of this check: it may hold
+  into the cut>` where the singing starts. An outro after the singing stretches the last bars over
+  it: give `--sung-to <seconds into the cut>` where the singing ends (try a few, keep the cleanest check). A verse's last bar is left out of this check: it may hold
   the pause before the next verse, or the cut's end clips its held note.
 - Too many two-bar pieces ran over 1.5 times faster or slower than the song's own speed: 6% of
   the pieces too fast, or 15% too slow. Two bars together, so one held note or breath does not
