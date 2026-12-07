@@ -565,6 +565,32 @@ class Parts(unittest.TestCase):
                                 np.array([1, -1, 1, 1.0]), [])
         np.testing.assert_allclose(times, [0.0, 1.0, 1.5, 2.0, 3.0])
 
+    def test_checks_read_the_line_up_not_the_spread(self):
+        """Through main: bar 2 is held 7 s where the score gives it 2 s, and the checks ask about it.
+        Marked unclear, bars 2-3 are spread evenly: the saved bar lengths change, but what the checks
+        say stays as it is with every bar clear, as they read the line-up, not the spread."""
+        def check(clear: list[float]) -> tuple[str, dict]:
+            with tempfile.TemporaryDirectory() as d:
+                song = os.path.join(d, "song")
+                os.mkdir(song)
+                score(song)
+                wav = os.path.join(d, "concert.wav")
+                y = np.concatenate([silence(1), tone(CHORDS[0], 2.0), tone(CHORDS[1], 7.0),
+                                    tone(CHORDS[2], 2.0), tone(CHORDS[3], 2.0), silence(1)])
+                soundfile.write(wav, y, SR)
+                args = ["--concert", wav, "--start", "0", "--end", str(len(y) / SR), "--verses", "1", "--song",
+                        song, "--song-prefix", "songs/test/song/1/", "--out", os.path.join(d, "out")]
+                with mock.patch.object(align, "clarity", lambda *_: np.array(clear)):
+                    out = in_process(args, None)
+                return out, json.load(open(os.path.join(d, "out", "timing.json")))["check"]
+        out, spread = check([1.0, -1.0, -1.0, 1.0])
+        _, kept = check([1.0, 1.0, 1.0, 1.0])
+        self.assertIn("kept the tempo through unclear bars: bar 2 to bar 3", out)
+        self.assertGreater(kept["bar_lengths"][1], 5.0)
+        self.assertAlmostEqual(spread["bar_lengths"][1], spread["bar_lengths"][2], delta=0.1)
+        asks = lambda c: [x for x in c["said"] if x.startswith(("ASK:", "listen:"))]
+        self.assertTrue(any("bar 2 " in x for x in asks(kept)), kept["said"])
+        self.assertEqual(asks(spread), asks(kept))
 
 if __name__ == "__main__":
     unittest.main()
