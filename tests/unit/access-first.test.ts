@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import type { Env } from "../../src/worker/env";
 
@@ -36,10 +36,31 @@ describe("access first", () => {
       expect(asked).toHaveLength(1);
     });
   }
-  it("an allowed list request reads the rest in one more round", async () => {
-    const { db, asked } = fakeDb({ public: 1, staging: 0 });
-    const response = await worker.fetch(new Request("https://example.com/api/songs?choir=public"), env(db));
-    expect(response.status).toBe(200);
-    expect(asked.some((sql) => sql.includes("FROM events"))).toBe(true);
-  });
+  // Every query after the access check is held until all of them have started: awaited one by
+  // one, only the first would ever start and the wait below would time out.
+  for (const [url, rest] of [["/api/songs?choir=public", 6], ["/api/songs/public/kokeilu", 4]] as const) {
+    it(`${url}: the queries after the access check all start before any answers`, async () => {
+      const { db, asked } = fakeDb({ public: 1, staging: 0 });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let started = 0;
+      const held = {
+        prepare: (sql: string) => {
+          const inner = db.prepare(sql);
+          if (sql.includes("FROM choirs c WHERE c.id")) return inner;
+          const wrap = (s: D1PreparedStatement): D1PreparedStatement => ({
+            bind: (...args: unknown[]) => wrap(s.bind(...args)),
+            first: async () => { started++; await gate; return s.first(); },
+            all: async () => { started++; await gate; return s.all(); },
+          }) as unknown as D1PreparedStatement;
+          return wrap(inner);
+        },
+      } as unknown as D1Database;
+      const response = worker.fetch(new Request(`https://example.com${url}`), env(held));
+      await vi.waitFor(() => expect(started).toBe(rest), { timeout: 1000 });
+      release();
+      expect((await response).status).not.toBe(401);
+      expect(asked).toHaveLength(rest + 1);
+    });
+  }
 });
