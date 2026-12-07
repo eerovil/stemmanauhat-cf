@@ -342,6 +342,14 @@ class Parts(unittest.TestCase):
                                              [False, False, False, True, False], [0, 4, 6, 8, 8]), [8, 12, 14, 16, 16])
         self.assertEqual(align.out_of_pauses([8, 10, 15, 16, 16], [True] * 5, [(9.0, 12.0, 9.5)],
                                              [False, False, False, True, False], [0, 4, 6, 8, 8]), [8, 12, 15, 16, 16])
+        # the cut's last bar spreads up to its last point too
+        self.assertEqual(align.out_of_pauses([8, 10, 12.5, 16], [True] * 4, [(9.0, 12.0, 9.5)],
+                                             [False] * 4, [0, 4, 6, 8]), [8, 12, 14, 16])
+        # two stops close together: the next start in the later one ends the bar at that one
+        self.assertEqual(align.out_of_pauses([1, 3.4, 3.4], [True] * 3, [(2, 3, 2), (3.3, 4.5, 3.5)],
+                                             [False, True, False]), [1, 3.4, 4.5])
+        self.assertEqual(align.out_of_pauses([1, 3.8, 3.8], [True] * 3, [(2, 3, 2), (3.3, 4.5, 3.5)],
+                                             [False, True, False]), [1, 3.5, 4.5])
 
     def test_stops(self):
         """A short dip that is mostly under QUIET_DB is a stop and ends where the sound comes back;
@@ -364,6 +372,16 @@ class Parts(unittest.TestCase):
         H = np.zeros(10 * f)
         H[int(2.4 * f):3 * f] = 1  # a silent run inside a soft dip: the dip's smoothed start
         self.assertAlmostEqual(align.stops(db, P, H)[0][0], 2.0 - align.STOP_EARLY, delta=0.05)
+        # two silent runs in one dip with singing between: each is a stop
+        db2 = np.full(10 * f, -10.0)
+        P2, H2 = np.zeros(10 * f), np.zeros(10 * f)
+        P2[1 * f:5 * f] = 1
+        db2[1 * f:2 * f] = db2[int(2.3 * f):int(3.3 * f)] = align.QUIET_DB - 10
+        H2[1 * f:2 * f] = H2[int(2.3 * f):int(3.3 * f)] = 1
+        got = align.stops(db2, P2, H2)
+        self.assertEqual([round(x, 1) for g in got for x in g], [1.0, 2.0, 1.0, 2.3, 3.3, 2.3])
+        # and a beat in the second goes to its end
+        self.assertAlmostEqual(align.out_of_pauses([0.5, 2.8], [True, True], got)[1], 3.3, delta=0.05)
         P[:] = 0
         self.assertAlmostEqual(align.stops(db, P, H)[0][0], 2.4, delta=0.05)  # a silent run's own start
 
