@@ -65,7 +65,7 @@ def sung(bar: float, loud: float = 0.2, rest: float = 0.0, rest_bars: tuple = ()
 
 def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tuple = (0,),
         every: bool = False, bar: float = BAR, start: float = 0.0, end: float | None = None,
-        tail: float = 0.05) -> tuple[str, list]:
+        tail: float = 0.05, extra: tuple = ()) -> tuple[str, list]:
     """align.py's printout and the bar starts it wrote (every point with every), for audio made of parts."""
     with tempfile.TemporaryDirectory() as d:
         song = os.path.join(d, "song")
@@ -77,7 +77,7 @@ def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tupl
         out = subprocess.run(
             [sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", str(start),
              "--end", str(len(y) / SR if end is None else end), "--verses", str(verses), "--song", song,
-             "--song-prefix", "songs/test/song/1/", "--out", os.path.join(d, "out")],
+             "--song-prefix", "songs/test/song/1/", "--out", os.path.join(d, "out"), *extra],
             capture_output=True, text=True, check=True).stdout
         points = json.load(open(os.path.join(d, "out", "timing.json")))["points"]
         return out, [p[0] + 0.2 for p in points if every or p[2] == 0.0]  # without the 0.2 s lead
@@ -196,6 +196,17 @@ class EndToEnd(unittest.TestCase):
         out, _ = run([silence(1), sung(2.0), silence(1.0), tone(CHORDS[0], 0.2, 0.5), silence(3)], 1, end=9.5)
         self.assertNotIn("ASK:", out)
 
+    def test_intro_the_score_lacks(self):
+        """An intro before the singing (Suomalainen rukous, #344): it asks, and --sung-from puts the
+        score's opening rest there."""
+        v = sung(2.0, rest=1.8, rest_bars=(0,))[int(1.8 * SR):]  # bar 1 is a rest but for its last 0.2 s
+        parts = [silence(1), tone([62, 66, 69], 6), v, silence(1)]
+        out, _ = run(parts, 1, rest=1.8)
+        self.assertIn("ASK: bars 2 took over three times their share", out)
+        out, bars = run(parts, 1, rest=1.8, extra=("--sung-from", "7.0"))
+        self.assertNotIn("ASK:", out)
+        self.assertNear(bars, [5.2, 7.2, 9.2, 11.2])
+
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""
         with tempfile.TemporaryDirectory() as d:
@@ -222,6 +233,22 @@ class Parts(unittest.TestCase):
 
     def test_pool_keeps_the_silence_row(self):
         self.assertEqual(align.pool(np.ones((13, 10)), 3).shape, (13, 3))
+
+    def test_odd_bars(self):
+        """Bars far off the song's own speed; short bars may be sung through quickly."""
+        self.assertEqual(align.odd_bars([4, 0.2, 4, 4, 13, 0.1], [2, 2, 2, 2, 2, 0.4]), ([1], [4]))
+        self.assertEqual(align.odd_bars([4, 4, 4, 4, 0.2], [2, 2, 2, 2, 2]), ([], []))  # the cut clips the last
+        # two verses of three bars: the first verse's last bar holds the pause between them
+        self.assertEqual(align.odd_bars([4, 4, 30, 4, 4, 4], [2] * 6, 3), ([], []))
+        self.assertEqual(align.odd_bars([4, 30, 4, 4, 4, 4], [2] * 6, 3), ([], [1]))
+
+    def test_unsteady_runs(self):
+        """Four bars or more in a row far off the song's own speed; fewer, or the last bar, pass."""
+        printed = [2.0] * 12
+        self.assertEqual(align.unsteady_runs([2.0] * 12, printed), [])
+        self.assertEqual(align.unsteady_runs([2, 2, 2, 4, 4, 4, 2, 2, 2, 2, 2, 9.0], printed), [])
+        self.assertEqual(align.unsteady_runs([2, 2, 4, 4, 1, 4, 2, 2, 2, 2, 2, 2.0], printed), [(2, 5)])
+        self.assertEqual(align.unsteady_runs([2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0.0], printed), [])
 
     def test_stretch(self):
         m = np.vstack([np.arange(5.0)] * 13)

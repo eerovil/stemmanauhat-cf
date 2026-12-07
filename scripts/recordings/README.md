@@ -29,6 +29,22 @@ faster than its marking still lines up. It prints the key the choir sang in and 
 shorter than its neighbours is a pause or a bad match. Listen to `check.wav`: the clicks on the
 right channel should fall on the bar lines.
 
+It also asks (`ASK:`) when the line-up itself looks wrong, and then the cut is not published
+before Eero has listened to it:
+
+- a bar got almost no time, or over three times its share, at the song's own speed: the score met
+  nothing there that fits. An intro the score lacks is the usual cause; give `--sung-from <seconds
+  into the cut>` where the singing starts. A verse's last bar is left out of this check: it may hold
+  the pause before the next verse, or the cut's end clips its held note.
+- 4 bars or more in a row ran over 1.5 times faster or slower than the song's own speed: a choir
+  keeps its speed from bar to bar, but a score stretched over music it lacks does not (a missing
+  repeat, a wrong `--verses`, a wrong cut). On the cuts Eero confirmed, the right ones had at most
+  2 such bars in a row and the wrong ones 6 to 11 (eerovil/eeron-omat-taskit#344). A real tempo
+  change the score does not have is asked about too.
+
+What the run found (the cost, the key, where the singing is, every bar's length and every line it
+printed) is kept in the cut's timing.json under `check`, so a later look needs no new run.
+
 `--song-prefix` is the R2 folder the score came from (`songs.prefix`); it goes into the cut's
 timing.json, and publishing refuses a cut lined up with another version than the one live then.
 Line it up with the version live now. Republishing the song hides its recordings until each is
