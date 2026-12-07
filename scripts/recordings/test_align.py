@@ -245,13 +245,30 @@ class Parts(unittest.TestCase):
         self.assertEqual(align.odd_bars([4, 4, 30, 4, 4, 4], [2] * 6, 3), ([], []))
         self.assertEqual(align.odd_bars([4, 30, 4, 4, 4, 4], [2] * 6, 3), ([], [1]))
 
-    def test_unsteady_runs(self):
-        """Four bars or more in a row far off the song's own speed; fewer, or the last bar, pass."""
+    def test_off_pieces(self):
+        """Two bars at a time far off the song's own speed, fast and slow apart; a verse's last bar is left out."""
         printed = [2.0] * 12
-        self.assertEqual(align.unsteady_runs([2.0] * 12, printed), [])
-        self.assertEqual(align.unsteady_runs([2, 2, 2, 4, 4, 4, 2, 2, 2, 2, 2, 9.0], printed), [])
-        self.assertEqual(align.unsteady_runs([2, 2, 4, 4, 1, 4, 2, 2, 2, 2, 2, 2.0], printed), [(2, 5)])
-        self.assertEqual(align.unsteady_runs([2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0.0], printed), [])
+        self.assertEqual(align.off_pieces([2.0] * 12, printed), ([], [], 10))
+        self.assertEqual(align.off_pieces([2, 2, 2, 4, 4, 2, 2, 2, 2, 2, 2, 2.0], printed), ([], [(3, 2.0)], 10))
+        self.assertEqual(align.off_pieces([2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2.0], printed), ([(3, 0.5)], [], 10))
+        self.assertEqual(align.off_pieces([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0.1], printed), ([], [], 10))  # clipped end
+        # two verses of six bars: the first verse's last bar holds the pause between them
+        self.assertEqual(align.off_pieces([2, 2, 2, 2, 2, 30, 2, 2, 2, 2, 2, 2.0], printed, 6), ([], [], 8))
+
+    def test_spans_of(self):
+        self.assertEqual(align.spans_of([(3, 2.0), (4, 2.0), (8, 0.5)]), [(3, 5), (8, 9)])
+
+    def test_questions(self):
+        """A long steady span asks about a speed, a short slow one about a pause, a short fast one about a slip."""
+        lengths = [2, 5, 2, 2, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 2, 2, 2, 2, 2.0]
+        printed = [2.0] * 20
+        fast, slow, _ = align.off_pieces(lengths, printed)
+        q = align.questions(fast, slow, lengths, printed, lambda i: f"bar {i + 1}", "varpunen")
+        self.assertEqual(q, ["Is there a pause the score lacks in bar 2? If not, the line-up slips there.",
+                             "Is varpunen sung slower from bar 11 to bar 15? If not, the score there sits on "
+                             "the wrong music.",
+                             "Does the line-up slip at bar 5 to bar 6? They went by faster than the song's "
+                             "own speed."])
 
     def test_stretch(self):
         m = np.vstack([np.arange(5.0)] * 13)

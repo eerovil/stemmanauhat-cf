@@ -36,12 +36,21 @@ before Eero has listened to it:
   nothing there that fits. An intro the score lacks is the usual cause; give `--sung-from <seconds
   into the cut>` where the singing starts. A verse's last bar is left out of this check: it may hold
   the pause before the next verse, or the cut's end clips its held note.
-- 4 bars or more in a row ran over 1.5 times faster or slower than the song's own speed: a choir
-  keeps its speed from bar to bar, but a score stretched over music it lacks does not (a missing
-  repeat, a wrong `--verses`, a wrong cut). On the cuts Eero confirmed, the right ones had at most
-  2 such bars in a row and the wrong ones 6 to 11 (eerovil/eeron-omat-taskit#344). A real tempo
-  change the score does not have is asked about too. Both name the verse, the site's bar number
-  and the time in the cut.
+- Too many two-bar pieces ran over 1.5 times faster or slower than the song's own speed: 6% of
+  the pieces too fast, or 15% too slow. Two bars together, so one held note or breath does not
+  count. A score squeezed or stretched over the wrong music (a missing repeat, an interlude, a
+  wrong `--verses`, a start lined up badly) does this. On the cuts Eero listened to
+  (eerovil/eeron-omat-taskit#344), the right ones had 0-2% too fast and 0-6% too slow, the ones
+  with a problem 10-34% too fast or 26-40% too slow. A section sung faster than printed asks too
+  (Kyrie, 21-28%): Eero wants to hear those.
+
+Each off spot becomes a question for Eero, worded by its shape: 4 bars or more in a row steadily
+off ask whether that section is sung slower or faster ("Is varpunen-jouluaamuna sung slower from
+bar 17 to bar 27?"), a shorter slow spot whether a bar has a pause the score lacks, a shorter fast
+one whether the line-up slips there. Over a limit the questions are `ASK:` lines; under it they
+are `listen:` lines that do not stop the publish: on the cuts Eero listened to, each was a small
+slip in the line-up or a pause the score does not have. They name the verse, the site's bar number
+and the time in the cut.
 
 `publish-recording.sh` refuses a cut whose timing.json says `ASK:`. Once Eero has listened and says
 it is right, publish it with `--asked` at the end.

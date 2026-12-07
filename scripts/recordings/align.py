@@ -49,11 +49,14 @@ QUIET_MIN = 0.4   # seconds of quiet that make a pause between verses
 PAUSE_MIN = 1.5
 LOOK = 8.0  # seconds read past each end of the cut to find that pause
 SILENCE_WEIGHT = 0.7  # 0.7 and 1.5 gave the same path on Ankarata
-# A run of RUN_BARS bars or more in a row sung over RUN_FACTOR times faster or slower than the
-# song's own speed: the score was stretched over music it does not have. On eeron-omat-taskit#344's
-# cuts Eero confirmed, the right ones had at most 2 in a row, the wrong ones 6 (Ylioppilaslaulu
-# without its repeat), 8 and 11 (Suomalainen rukous lined up as two verses); Eero chose 4.
-RUN_FACTOR, RUN_BARS = 1.5, 4
+# Two bars at a time sung over PIECE_FACTOR times faster or slower than the song's own speed. On
+# eeron-omat-taskit#344's cuts Eero listened to, the right ones had 0-2% of such pieces too fast and
+# 0-6% too slow (single pauses); the cuts with a problem had 10-34% too fast or 26-40% too slow
+# (a missing repeat, a wrong --verses, an interlude, a badly lined-up start). Two Kyries sung faster
+# in one section than printed had 21-28% too fast: Eero wants those asked too. Eero chose separate
+# limits for fast and slow; the values sit between the two groups.
+PIECE_FACTOR = 1.5
+FAST_SHARE, SLOW_SHARE = 0.06, 0.15
 SQUEEZE_MIN = 1.0  # seconds: a shorter bar may well be sung through quickly
 SHORT, LONG = 0.25, 3.0  # of a bar's length at the song's own speed
 MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down: its matrices
@@ -207,29 +210,59 @@ def odd_bars(lengths: list[float], score_lengths: list[float], per_pass: int = 0
     return short, long
 
 
-def unsteady_runs(lengths: list[float], score_lengths: list[float], per_pass: int = 0) -> list[tuple[int, int]]:
-    """The runs (first and last bar, counted from 0) of RUN_BARS bars or more in a row lined up over
-    RUN_FACTOR times faster or slower than the song's own speed (the median). A choir keeps its
-    speed from bar to bar; a score stretched over music it lacks (a missing repeat, a wrong
-    --verses) does not. A verse's last bar is left out, as in odd_bars."""
-    sung, printed = np.array(lengths[:-1], dtype=float), np.array(score_lengths[:-1], dtype=float)
-    ok = printed > 0
-    q = np.zeros(len(sung))
-    q[ok] = np.log2(np.maximum(sung[ok], 0.02) / printed[ok])
-    if ok.any():
-        q[ok] -= np.median(q[ok])
-    off = ok & (np.abs(q) > np.log2(RUN_FACTOR))
+def off_pieces(lengths: list[float], score_lengths: list[float], per_pass: int = 0) -> tuple[list[tuple[int, float]], list[tuple[int, float]], int]:
+    """Every two bars in a row (the first counted from 0) sung over PIECE_FACTOR times faster or
+    slower than the song's own speed (the median), with that factor: the too fast ones, the too slow
+    ones, and how many pieces there were. Two bars together, as one held note or breath in a bar
+    is not a wrong line-up. A verse's last bar is left out, as in odd_bars."""
+    sung, printed = np.array(lengths, dtype=float), np.array(score_lengths, dtype=float)
+    inside = np.zeros(len(sung), dtype=bool)
+    inside[:-1] = True
     if per_pass:
-        off[per_pass - 1::per_pass] = False
-    runs, start = [], None
-    for i, o in enumerate(list(off) + [False]):
-        if o and start is None:
-            start = i
-        elif not o and start is not None:
-            if i - start >= RUN_BARS:
-                runs.append((start, i - 1))
-            start = None
-    return runs
+        inside[per_pass - 1::per_pass] = False
+    ok = inside & (printed > 0)
+    if not ok.any():
+        return [], [], 0
+    speed = np.median(sung[ok] / printed[ok])
+    pieces = {i: (sung[i] + sung[i + 1]) / ((printed[i] + printed[i + 1]) * speed)
+              for i in range(len(sung) - 1) if inside[i] and inside[i + 1] and printed[i] + printed[i + 1] > 0}
+    fast = [(i, f) for i, f in pieces.items() if f < 1 / PIECE_FACTOR]
+    slow = [(i, f) for i, f in pieces.items() if f > PIECE_FACTOR]
+    return fast, slow, len(pieces)
+
+
+def spans_of(pieces: list[tuple[int, float]]) -> list[tuple[int, int]]:
+    """Pieces in a row joined: (first bar, last bar), counted from 0."""
+    out: list[tuple[int, int]] = []
+    for i, _ in pieces:
+        if out and i <= out[-1][1]:
+            out[-1] = (out[-1][0], i + 1)
+        else:
+            out.append((i, i + 1))
+    return out
+
+
+STEADY_BARS = 4  # bars off in a row that read as a section sung at another speed, not one pause
+
+
+def questions(fast: list[tuple[int, float]], slow: list[tuple[int, float]], lengths: list[float],
+              score_lengths: list[float], bar, song: str) -> list[str]:
+    """One question for Eero per off span, worded by its shape (Eero, #344): a long steady span
+    asks whether that section is sung slower or faster, a short slow one whether a bar has a pause
+    the score lacks (the bar that took longest), a short fast one whether the line-up slips."""
+    out = []
+    for off, how in ((slow, "slower"), (fast, "faster")):
+        for x, y in spans_of(off):
+            if y - x + 1 >= STEADY_BARS:
+                out.append(f"Is {song} sung {how} from {bar(x)} to {bar(y)}? If not, the score there sits on "
+                           "the wrong music.")
+            elif how == "slower":
+                worst = max(range(x, y + 1), key=lambda i: lengths[i] / score_lengths[i] if score_lengths[i] else 0)
+                out.append(f"Is there a pause the score lacks in {bar(worst)}? If not, the line-up slips there.")
+            else:
+                out.append(f"Does the line-up slip at {bar(x)} to {bar(y)}? They went by faster than the song's "
+                           "own speed.")
+    return out
 
 
 def line_up(A: np.ndarray, M: np.ndarray, shift: int | None):
@@ -401,10 +434,22 @@ def main() -> None:
             say(f"ASK: {', '.join(bar(i) for i in bad)} {what}: the score there met nothing "
                   "that fits (an intro the score lacks: --sung-from; a wrong --verses; a wrong cut). "
                   "Ask Eero before publishing.")
-    for first, last in unsteady_runs(lengths, score_lengths, len(starts)):
-        say(f"ASK: {bar(first)} to {bar(last)} ran over {RUN_FACTOR}x faster or slower than the song's "
-            "own speed, bar after bar: the score was stretched over music it lacks (a missing repeat, a wrong "
-            "--verses, a wrong cut). Ask Eero before publishing.")
+    fast, slow, pieces = off_pieces(lengths, score_lengths, len(starts))
+
+    bad = sum(y - x + 1 for off in (fast, slow) for x, y in spans_of(off))
+    over = [f"{len(off)} of {pieces} two-bar pieces ({len(off) / pieces:.0%}) ran over {PIECE_FACTOR}x {how} "
+            f"than the song's own speed (asks at {limit:.0%})"
+            for off, how, limit in ((fast, "faster", FAST_SHARE), (slow, "slower", SLOW_SHARE))
+            if off and len(off) / pieces >= limit]
+    if over:
+        say(f"ASK: {'; '.join(over)}, {bad} bars in all: the score may sit on the wrong music (a missing repeat, "
+            "an interlude, a wrong --verses, a start lined up badly), or a section is sung at another speed. "
+            "Ask Eero these before publishing:")
+    # Song name from the site's folder, songs/<choir>/<slug>/<version>/.
+    parts = a.song_prefix.strip("/").split("/")
+    song = parts[2] if len(parts) >= 3 else "the song"
+    for q in questions(fast, slow, lengths, score_lengths, bar, song):
+        say(("ASK: " if over else "listen: ") + q)
 
     # What this run found, kept with the cut so a later look needs no new run (Eero, #344).
     out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points,
