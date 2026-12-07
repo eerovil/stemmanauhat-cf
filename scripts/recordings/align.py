@@ -77,6 +77,9 @@ MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down
 HOLD_COST, HOLD_PAUSE = 0.3, 0.0
 ADV_PAUSE = 0.5
 DIP_DB, DIP_MIN = 12, 0.8
+# A pause's edges come from loudness smoothed over 0.3 s, so a beat this close before one is in it.
+STOP_EARLY = 0.2
+STOP_QUIET, STOP_SHARE = 0.3, 0.3
 
 
 def smooth(chroma: np.ndarray, width: int = 9) -> np.ndarray:
@@ -362,15 +365,32 @@ def pause_frames(db: np.ndarray, applause: np.ndarray) -> np.ndarray:
 
 
 def out_of_pauses(times: list[float], sings: list[bool], pauses: list[tuple[float, float]]) -> list[float]:
-    """Points' recording times with a sung one that falls inside a silent pause moved to the pause's
-    end, where the singing resumes, and every point kept in time order: a resting point after it in
-    the same pause would otherwise come before it (#181's review), and the player looks the points
-    up in order."""
+    """Points' recording times with a sung one that falls inside a silent pause, or STOP_EARLY before
+    it, moved to the pause's end, where the singing resumes, and every point kept in time order: a
+    resting point after it in the same pause would otherwise come before it (#181's review), and the
+    player looks the points up in order."""
     out = []
     for t, sung in zip(times, sings):
         if sung:
-            t = next((p1 for p0, p1 in pauses if p0 <= t < p1), t)
+            t = next((p1 for p0, p1 in pauses if p0 - STOP_EARLY <= t < p1), t)
         out.append(max(t, out[-1]) if out else t)
+    return out
+
+
+def stops(db: np.ndarray, P: np.ndarray, H: np.ndarray) -> list[tuple[float, float]]:
+    """The pauses where the choir stops, in seconds: the silent runs, and the soft dips that are
+    under QUIET_DB for STOP_QUIET s and STOP_SHARE of their length. Sydämeni laulu stops for about a
+    second after bar 1 and bar 2 (Eero 2026-12-07): too short to stay under QUIET_DB for DIP_MIN, so
+    its bars started in the stop before them; its stops were under it for 0.4-0.8 s, 36-67% of
+    each. A soft sung passage dips under it only briefly: 13-20% of 3-4 s in two cuts Eero had
+    judged right (J09, K14 in #357), whose sung beats it moved.
+    The stop ends where the sound comes back over QUIET_DB: a soft dip's own end came 0.5 s after
+    the singing had resumed in Suomen laulu (X01 in #357)."""
+    out = []
+    for x, y in spans_of([(i, 0) for i in np.flatnonzero((P > 0) | (H > 0))]):
+        quiet = np.flatnonzero(db[x:y] < QUIET_DB)
+        if H[x:y].any() or (len(quiet) >= STOP_QUIET * FPS and len(quiet) >= STOP_SHARE * (y - x)):
+            out.append((x / FPS, (x + quiet[-1] + 1) / FPS))
     return out
 
 
@@ -553,7 +573,7 @@ def main() -> None:
     transpose = shift if shift <= 6 else shift - 12
     say(f"cost per frame {cost_sum / cost_frames:.3f}; sung {transpose:+d} semitones from the printed key")
 
-    pause_spans = [(x / FPS, y / FPS) for x, y in spans_of([(i, 0) for i in np.flatnonzero(H_all)])]
+    pause_spans = stops(db, P_all, H_all)
     times = [at(k, s) for k in range(a.verses) for s, m, b in timing["points"]]
     sings = [rests[min(int(s * FPS), len(rests) - 1)] < 0.5 for k in range(a.verses) for s, m, b in timing["points"]]
     marks = [(m, b) for k in range(a.verses) for s, m, b in timing["points"]]

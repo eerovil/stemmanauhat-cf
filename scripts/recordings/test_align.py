@@ -326,6 +326,22 @@ class Parts(unittest.TestCase):
         self.assertEqual(align.out_of_pauses([10, 10, 11], [True, False, False], pauses), [12, 12, 12])
         self.assertEqual(align.out_of_pauses([8, 10, 11], [True, False, True], pauses), [8, 10, 12])  # a rest stays
         self.assertEqual(align.out_of_pauses([12, 13], [True, True], pauses), [12, 13])  # the pause's end is outside
+        self.assertEqual(align.out_of_pauses([8.9, 8.7], [True, True], pauses), [12, 12])  # just before it is in it
+
+    def test_stops(self):
+        """A short dip that is mostly under QUIET_DB is a stop and ends where the sound comes back;
+        a soft passage that only touches QUIET_DB is not (Sydämeni laulu, J09 and K14 in #357)."""
+        f = int(align.FPS)
+        db = np.full(10 * f, -10.0)
+        P = np.zeros(10 * f)
+        P[2 * f:int(3.2 * f)] = 1  # a 1.2 s dip, 0.6 s of it silent
+        db[int(2.4 * f):3 * f] = align.QUIET_DB - 10
+        P[5 * f:9 * f] = 1  # a 4 s soft passage, 0.4 s of it silent
+        db[6 * f:int(6.4 * f)] = align.QUIET_DB - 10
+        got = align.stops(db, P, np.zeros(10 * f))
+        self.assertEqual(len(got), 1)
+        self.assertAlmostEqual(got[0][0], 2.0, delta=0.05)
+        self.assertAlmostEqual(got[0][1], 3.0, delta=0.05)
 
     def test_pool_keeps_the_silence_row(self):
         self.assertEqual(align.pool(np.ones((13, 10)), 3).shape, (13, 3))
