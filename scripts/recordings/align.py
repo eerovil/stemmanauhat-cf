@@ -368,14 +368,18 @@ def pause_frames(db: np.ndarray, applause: np.ndarray) -> np.ndarray:
 
 
 def out_of_pauses(times: list[float], sings: list[bool], pauses: list[tuple[float, ...]],
-                  closes: list[bool] | None = None) -> list[float]:
+                  closes: list[bool] | None = None, score: list[float] | None = None) -> list[float]:
     """Points' recording times with a sung one that falls inside a silent pause moved to the pause's
     end, where the singing resumes, and every point kept in time order: a resting point after it in
     the same pause would otherwise come before it (#181's review), and the player looks the points
     up in order. A pause is (from, end) or (from, end, where the singing stops). A point that closes
     a bar (closes[i]: the next point is the next bar's start, at the same score time) goes to where
     the singing stops when that start moves: the bar ends there and the player waits through the
-    stop, instead of creeping through it (Sydämeni laulu bars 10-11 and 12-13, Eero 2026-12-07)."""
+    stop, instead of creeping through it (Sydämeni laulu bars 10-11 and 12-13, Eero 2026-12-07).
+    With the points' score times (score), the points after a moved one up to its bar's end come no
+    sooner than spread evenly by score time from where the singing resumes: after a long stop the
+    line-up rushed the first beats of a bar of repeated notes, half a bar too fast (Sydämeni laulu
+    bars 13 and 23, Eero 2026-12-07). A point it put later stays: there the notes told it where."""
     def stop_of(t: float, at_end: bool = False) -> tuple[float, float] | None:
         return next(((p[1], p[2] if len(p) > 2 else p[0]) for p in pauses
                      if p[0] <= t < p[1] or (at_end and p[1] <= t <= p[1] + STOP_AFTER)), None)
@@ -390,6 +394,13 @@ def out_of_pauses(times: list[float], sings: list[bool], pauses: list[tuple[floa
         elif moved[i]:
             t = moved[i][0]
         out.append(max(t, out[-1]) if out else t)
+    if closes and score:
+        for i, m in enumerate(moved):
+            k = next((j for j in range(i + 1, len(out)) if closes[j]), None)
+            if m is None or k is None or out[i] != m[0] or score[k] <= score[i]:
+                continue
+            for j in range(i + 1, k):
+                out[j] = max(out[j], out[i] + (score[j] - score[i]) / (score[k] - score[i]) * (out[k] - out[i]))
     return out
 
 
@@ -605,7 +616,7 @@ def main() -> None:
     at_score = [(k, s) for k in range(a.verses) for s, m, b in timing["points"]]
     closes = [x == y for x, y in zip(at_score, at_score[1:])] + [False]
     points = [[round(max(0.0, t - a.lead), 3), m, b]
-              for t, (m, b) in zip(out_of_pauses(times, sings, pause_spans, closes), marks)]
+              for t, (m, b) in zip(out_of_pauses(times, sings, pause_spans, closes, [k * dur + s for k, s in at_score]), marks)]
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
     say("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))
