@@ -8,8 +8,11 @@ import json
 import os
 import subprocess
 import sys
+import contextlib
+import io
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import pretty_midi
@@ -65,8 +68,10 @@ def sung(bar: float, loud: float = 0.2, rest: float = 0.0, rest_bars: tuple = ()
 
 def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tuple = (0,),
         every: bool = False, bar: float = BAR, start: float = 0.0, end: float | None = None,
-        tail: float = 0.05) -> tuple[str, list]:
-    """align.py's printout and the bar starts it wrote (every point with every), for audio made of parts."""
+        tail: float = 0.05, extra: tuple = (), lengths: list[float] | None = None) -> tuple[str, list]:
+    """align.py's printout and the bar starts it wrote (every point with every), for audio made of parts.
+    With lengths, align.py runs in this process with those sung bar lengths given to its two-bar check,
+    and the second value is the check record's said lines instead."""
     with tempfile.TemporaryDirectory() as d:
         song = os.path.join(d, "song")
         os.mkdir(song)
@@ -74,13 +79,36 @@ def run(parts: list[np.ndarray], verses: int, rest: float = 0.0, rest_bars: tupl
         wav = os.path.join(d, "concert.wav")
         y = np.concatenate(parts)
         soundfile.write(wav, y, SR)
-        out = subprocess.run(
-            [sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", str(start),
-             "--end", str(len(y) / SR if end is None else end), "--verses", str(verses), "--song", song,
-             "--song-prefix", "songs/test/song/1/", "--out", os.path.join(d, "out")],
-            capture_output=True, text=True, check=True).stdout
-        points = json.load(open(os.path.join(d, "out", "timing.json")))["points"]
+        args = ["--concert", wav, "--start", str(start), "--end", str(len(y) / SR if end is None else end),
+                "--verses", str(verses), "--song", song, "--song-prefix", "songs/test/song/1/",
+                "--out", os.path.join(d, "out"), *extra]
+        if lengths is None:
+            out = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), *args],
+                                 capture_output=True, text=True, check=True).stdout
+        else:
+            out = in_process(args, lengths)
+        timing = json.load(open(os.path.join(d, "out", "timing.json")))
+        # Every line printed before the closing "wrote" line is kept in the check record, as printed:
+        # the publish gate and Eero read that record.
+        said = timing["check"]["said"]
+        assert out.splitlines()[:-1] == said, (out, said)
+        if lengths is not None:
+            return out, said
+        points = timing["points"]
         return out, [p[0] + 0.2 for p in points if every or p[2] == 0.0]  # without the 0.2 s lead
+
+
+def in_process(args: list[str], lengths: list[float]) -> str:
+    """align.py's main run here on args, its two-bar check fed the given sung bar lengths: the rest of the
+    run is real, so the test reaches the check through main and into the saved record."""
+    real_off, real_lines = align.off_pieces, align.speed_lines
+    with mock.patch.object(sys, "argv", ["align.py", *args]), \
+            mock.patch.object(align, "off_pieces", lambda _, printed, per=0: real_off(lengths, printed, per)), \
+            mock.patch.object(align, "speed_lines", lambda f, s, n, _, printed, bar, song:
+                              real_lines(f, s, n, lengths, printed, bar, song)), \
+            contextlib.redirect_stdout(io.StringIO()) as out:
+        align.main()
+    return out.getvalue()
 
 
 class EndToEnd(unittest.TestCase):
@@ -165,6 +193,22 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("no pause near verse 2", out)
         self.assertNear(bars, [1, 3, 5, 7, 9, 11, 13, 15])
 
+    def test_two_bar_check_saved(self):
+        """main runs the two-bar check and keeps what it says in the check record: an ASK over either
+        limit, listen lines under them, nothing for a steady song. Six verses of four bars: 12 pieces."""
+        audio = [silence(1), *[sung(2.0)] * 6, silence(1)]
+        def said(changes: dict) -> list[str]:
+            lengths = [2.0] * 24
+            for i, x in changes.items():
+                lengths[i] = x
+            return [x for x in run(audio, 6, lengths=lengths)[1] if x.startswith(("ASK:", "listen:"))]
+        self.assertEqual(said({}), [])
+        listen = said({4: 4.0, 5: 4.0})  # one slow piece of 12: under 15%
+        self.assertTrue(listen)
+        self.assertTrue(all(x.startswith("listen: ") for x in listen))
+        self.assertRegex(said({0: 1.0, 1: 1.0})[0], r"^ASK: 1 of 12 two-bar pieces \(8%\) ran over 1.5x faster")
+        self.assertRegex(said({4: 4.0, 5: 4.0, 8: 4.0, 9: 4.0})[0],
+                         r"^ASK: 2 of 12 two-bar pieces \(17%\) ran over 1.5x slower")
     def test_cut_inside_the_singing(self):
         """A cut that starts or ends on singing says so: its first or last notes are lost."""
         out, _ = run([sung(2.0)], 1)
@@ -196,6 +240,20 @@ class EndToEnd(unittest.TestCase):
         out, _ = run([silence(1), sung(2.0), silence(1.0), tone(CHORDS[0], 0.2, 0.5), silence(3)], 1, end=9.5)
         self.assertNotIn("ASK:", out)
 
+    def test_intro_the_score_lacks(self):
+        """An intro before the singing (Suomalainen rukous, #344): it asks, and --sung-from puts the
+        score's opening rest there."""
+        v = sung(2.0, rest=1.8, rest_bars=(0,))[int(1.8 * SR):]  # bar 1 is a rest but for its last 0.2 s
+        parts = [silence(1), tone([62, 66, 69], 6), v, silence(1)]
+        out, _ = run(parts, 1, rest=1.8)
+        self.assertRegex(out, r"ASK: bar 2 \(\d+ s\) took over three times their share")
+        out, bars = run(parts, 1, rest=1.8, extra=("--sung-from", "7.0"))
+        self.assertNotIn("ASK:", out)
+        self.assertNear(bars, [5.2, 7.2, 9.2, 11.2])
+        for wrong in ("-1", "99"):  # before the cut, or past the singing
+            with self.assertRaises(subprocess.CalledProcessError):
+                run(parts, 1, rest=1.8, extra=("--sung-from", wrong))
+
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""
         with tempfile.TemporaryDirectory() as d:
@@ -204,8 +262,25 @@ class EndToEnd(unittest.TestCase):
             out = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", "0",
                                   "--end", "10", "--verses", "1", "--song", song, "--song-prefix", "x",
                                   "--out", os.path.join(d, "out")], capture_output=True, text=True).stdout
-        self.assertIn("no singing found", out)
+            said = json.load(open(os.path.join(d, "out", "timing.json")))["check"]["said"]
+        self.assertIn("ASK: no singing found", out)
+        self.assertTrue(any(line.startswith("ASK: no singing found") for line in said))
         self.assertNotIn("while the choir sings", out)
+
+    def test_failed_rerun_leaves_no_old_timing(self):
+        """A rerun that fails after writing the new audio leaves no earlier timing.json beside it."""
+        with tempfile.TemporaryDirectory() as d:
+            song = os.path.join(d, "song"); os.mkdir(song); score(song)
+            wav = os.path.join(d, "c.wav"); soundfile.write(wav, np.concatenate([silence(1), sung(2.0), silence(1)]), SR)
+            out = os.path.join(d, "out"); os.mkdir(out)
+            with open(os.path.join(out, "timing.json"), "w") as f:
+                json.dump({"version": 1, "check": {"said": []}}, f)  # an earlier, clean run
+            r = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", "0",
+                                "--end", "10", "--song", song, "--song-prefix", "x", "--out", out,
+                                "--sung-from", "99"], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertTrue(os.path.exists(os.path.join(out, "audio.mp3")))
+            self.assertFalse(os.path.exists(os.path.join(out, "timing.json")))
 
     def test_verses_must_be_one_or_more(self):
         r = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", "x", "--start", "0",
@@ -222,6 +297,65 @@ class Parts(unittest.TestCase):
 
     def test_pool_keeps_the_silence_row(self):
         self.assertEqual(align.pool(np.ones((13, 10)), 3).shape, (13, 3))
+
+    def test_odd_bars(self):
+        """Bars far off the song's own speed; short bars may be sung through quickly."""
+        self.assertEqual(align.odd_bars([4, 0.2, 4, 4, 13, 0.1], [2, 2, 2, 2, 2, 0.4]), ([1], [4]))
+        self.assertEqual(align.odd_bars([4, 4, 4, 4, 0.2], [2, 2, 2, 2, 2]), ([], []))  # the cut clips the last
+        # two verses of three bars: the first verse's last bar holds the pause between them
+        self.assertEqual(align.odd_bars([4, 4, 30, 4, 4, 4], [2] * 6, 3), ([], []))
+        self.assertEqual(align.odd_bars([4, 30, 4, 4, 4, 4], [2] * 6, 3), ([], [1]))
+        # short verses whose ends hold long pauses: the pauses do not set the song's speed
+        self.assertEqual(align.odd_bars([2, 20, 2, 20], [2] * 4, 2), ([], []))
+
+    def test_off_pieces(self):
+        """Two bars at a time far off the song's own speed, fast and slow apart; a verse's last bar is left out."""
+        printed = [2.0] * 12
+        self.assertEqual(align.off_pieces([2.0] * 12, printed), ([], [], 10))
+        self.assertEqual(align.off_pieces([2, 2, 2, 4, 4, 2, 2, 2, 2, 2, 2, 2.0], printed), ([], [(3, 2.0)], 10))
+        self.assertEqual(align.off_pieces([2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2.0], printed), ([(3, 0.5)], [], 10))
+        self.assertEqual(align.off_pieces([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0.1], printed), ([], [], 10))  # clipped end
+        # two verses of six bars: the first verse's last bar holds the pause between them
+        self.assertEqual(align.off_pieces([2, 2, 2, 2, 2, 30, 2, 2, 2, 2, 2, 2.0], printed, 6), ([], [], 8))
+
+    def test_spans_of(self):
+        self.assertEqual(align.spans_of([(3, 2.0), (4, 2.0), (8, 0.5)]), [(3, 5), (8, 9)])
+
+    def test_questions(self):
+        """A long steady span asks about a speed, a short slow one about a pause, a short fast one about a slip."""
+        lengths = [2, 5, 2, 2, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 2, 2, 2, 2, 2.0]
+        printed = [2.0] * 20
+        fast, slow, _ = align.off_pieces(lengths, printed)
+        q = align.questions(fast, slow, lengths, printed, lambda i: f"bar {i + 1}", "varpunen")
+        self.assertEqual(q, ["Is there a pause the score lacks in bar 2? If not, the line-up slips there.",
+                             "Is varpunen sung slower from bar 11 to bar 15? If not, the score there sits on "
+                             "the wrong music.",
+                             "Does the line-up slip at bar 5 to bar 6? They went by faster than the song's "
+                             "own speed."])
+
+    def test_speed_lines(self):
+        """Each share asks on its own limit; under both, the spots are listen lines; a bar in a fast and a
+        slow piece counts once."""
+        bar, printed = (lambda i: f"bar {i + 1}"), [2.0] * 40
+        def lines(lengths):
+            fast, slow, n = align.off_pieces(lengths, printed)
+            return align.speed_lines(fast, slow, n, lengths, printed, bar, "s")
+        self.assertEqual(lines([2.0] * 40), [])
+        two_fast = [2.0] * 40; two_fast[5:7] = [1, 1]  # one fast piece of 38: under 6%
+        self.assertTrue(lines(two_fast))
+        self.assertTrue(all(x.startswith("listen: ") for x in lines(two_fast)))
+        fast = [2.0] * 40; fast[5:9] = [1, 1, 1, 1]  # three fast pieces of 38: 8%
+        self.assertRegex(lines(fast)[0], r"^ASK: 3 of 38 two-bar pieces \(8%\) ran over 1.5x faster.*, 4 bars in all")
+        slow = [2.0] * 40; slow[5:9] = [4, 4, 4, 4]  # three slow pieces: under 15%
+        self.assertTrue(lines(slow))
+        self.assertTrue(all(x.startswith("listen: ") for x in lines(slow)))
+        slow[5:13] = [4] * 8  # seven slow pieces of 38: 18%
+        self.assertRegex(lines(slow)[0], r"^ASK: 7 of 38 two-bar pieces \(18%\) ran over 1.5x slower")
+        mixed = [1, 1, 6, 6, 2, 2, 2, 2, 2, 2, 2, 2.0]
+        fast, slow_, n = align.off_pieces(mixed, [2.0] * 12)
+        self.assertEqual(align.spans_of(fast), [(0, 1)])
+        self.assertEqual(align.spans_of(slow_), [(1, 4)])
+        self.assertIn("5 bars in all", align.speed_lines(fast, slow_, n, mixed, [2.0] * 12, bar, "s")[0])
 
     def test_stretch(self):
         m = np.vstack([np.arange(5.0)] * 13)

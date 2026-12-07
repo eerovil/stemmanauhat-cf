@@ -55,6 +55,12 @@ describe("recordingPlan", () => {
     expect(() => plan({ timing: { ...TIMING, points: [] } })).toThrow(/points/);
     expect(() => plan({ timing: { ...TIMING, song_prefix: undefined } })).toThrow(/line it up again/);
   });
+  it("refuses a line-up that asked until Eero has listened", () => {
+    const timing = { ...TIMING, check: { said: ["cost per frame 0.27", "ASK: bar 3 (40 s) to bar 8 (60 s) ran over 1.5x faster"] } };
+    expect(() => plan({ timing })).toThrow(/Eero listens first[\s\S]*ASK: bar 3/);
+    expect(plan({ timing, asked: true }).prefix).toMatch(/^recordings\/jm\/kokeilu\//);
+    expect(plan({ timing: { ...TIMING, check: { said: ["cost per frame 0.27"] } } }).prefix).toBeTruthy();
+  });
   it("takes any slug the site takes", () => {
     expect(plan({ slug: "Laulu_2" }).prefix).toMatch(/^recordings\/jm\/Laulu_2\//);
   });
@@ -81,6 +87,16 @@ describe("publishRecording", () => {
     const second = await publishRecording(store, { ...base, dir: cut("second") });
     expect(store.db.prepare("SELECT COUNT(*) AS n, MAX(prefix) AS p FROM recordings").get()).toEqual({ n: 1, p: second.prefix });
     expect((await store.list(first.prefix)).length).toBe(2);
+  });
+  it("writes nothing for a cut whose saved check asked, until --asked", async () => {
+    const store = fakeStore();
+    const dir = cut();
+    writeFileSync(join(dir, "timing.json"), JSON.stringify({ ...TIMING, check: { said: ["ASK: no singing found in the cut"] } }));
+    await expect(publishRecording(store, { ...base, dir })).rejects.toThrow(/add --asked:\nASK: no singing found/);
+    expect(store.objects.size).toBe(0);
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM recordings").get()).toEqual({ n: 0 });
+    const p = await publishRecording(store, { ...base, dir, asked: true });
+    expect(store.db.prepare("SELECT prefix FROM recordings").get()).toEqual({ prefix: p.prefix });
   });
   it("refuses a cut lined up with a version republished since, and writes nothing", async () => {
     const store = fakeStore();
@@ -123,6 +139,13 @@ describe("publish-recording.sh", () => {
     expect(pair(rb.stdout)).toEqual(["audio B", 33]);
     expect(readdirSync(".wrangler").filter((f) => f.startsWith("publish-recording."))).toEqual([]);
   }, 20_000);
+  it("passes --asked on to the publisher", async () => {
+    const fake = join(cut(), "run");
+    writeFileSync(fake, '#!/usr/bin/env bash\necho "$@"\n', { mode: 0o755 });
+    const { stdout } = await promisify(execFile)("bash", ["scripts/recordings/publish-recording.sh", "--local", "jm", "kokeilu", "x", "X", "-", cut(), "--asked"],
+      { env: { ...process.env, PUBLISH_RECORDING_RUN: fake } });
+    expect(stdout.trim()).toMatch(/publish-recording\.mjs --local jm kokeilu x X - \S+ --asked$/);
+  });
 });
 
 describe("rowMismatch", () => {

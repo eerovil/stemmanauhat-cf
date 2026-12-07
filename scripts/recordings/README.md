@@ -16,7 +16,7 @@ python3 -m venv ~/.local/share/stemmanauhat/align-venv
   --song-prefix songs/<choir>/<slug>/<version>/ --out <folder>
 ```
 
-`--start` and `--end` are seconds into the concert: put them in the pauses around the song, not on its first and last notes (it warns when a cut starts or ends on singing). A line starting `ASK:` means the pause the cut starts or ends in is shorter than 1.5 s (from the last singing on one side to the first on the other): it may be a breath inside the song, with more of it past the cut, or the next song starts at once. Do not publish it: ask Eero which it is; `--verses` is how many times the printed
+`--start` and `--end` are seconds into the concert: put them in the pauses around the song, not on its first and last notes (it warns when a cut starts or ends on singing). An `ASK:` line about the cut's edge means the pause the cut starts or ends in is shorter than 1.5 s (from the last singing on one side to the first on the other): it may be a breath inside the song, with more of it past the cut, or the next song starts at once. Do not publish it: ask Eero which it is; `--verses` is how many times the printed
 music is sung. It also needs `ffmpeg`. Its tests use made-up audio only:
 `~/.local/share/stemmanauhat/align-venv/bin/python -m unittest scripts/recordings/test_align.py`. Quiet at either end is fine: the score starts where the
 singing starts. Applause at either end is left out too: it is told from singing by its
@@ -29,6 +29,37 @@ faster than its marking still lines up. It prints the key the choir sang in and 
 shorter than its neighbours is a pause or a bad match. Listen to `check.wav`: the clicks on the
 right channel should fall on the bar lines.
 
+It also asks (`ASK:`) when the line-up itself looks wrong, and then the cut is not published
+before Eero has listened to it:
+
+- no singing was found in the cut at all: `--start` and `--end` are off;
+- a bar got almost no time, or over three times its share, at the song's own speed: the score met
+  nothing there that fits. An intro the score lacks is the usual cause; give `--sung-from <seconds
+  into the cut>` where the singing starts. A verse's last bar is left out of this check: it may hold
+  the pause before the next verse, or the cut's end clips its held note.
+- Too many two-bar pieces ran over 1.5 times faster or slower than the song's own speed: 6% of
+  the pieces too fast, or 15% too slow. Two bars together, so one held note or breath does not
+  count. A score squeezed or stretched over the wrong music (a missing repeat, an interlude, a
+  wrong `--verses`, a start lined up badly) does this. On the cuts Eero listened to
+  (eerovil/eeron-omat-taskit#344), the right ones had 0-2% too fast and 0-6% too slow, the ones
+  with a problem 10-34% too fast or 26-40% too slow. A section sung faster than printed asks too
+  (Kyrie, 21-28%): Eero wants to hear those.
+
+Each off spot becomes a question for Eero, worded by its shape: 4 bars or more in a row steadily
+off ask whether that section is sung slower or faster ("Is varpunen-jouluaamuna sung slower from
+bar 17 to bar 27?"), a shorter slow spot whether a bar has a pause the score lacks, a shorter fast
+one whether the line-up slips there. Over a limit the questions are `ASK:` lines; under it they
+are `listen:` lines that do not stop the publish: on the cuts Eero listened to, 7 of the 8 spots
+named were a small slip in the line-up or a pause the score does not have. They name the verse, the site's bar number
+and the time in the cut.
+
+`publish-recording.sh` refuses a cut whose timing.json says `ASK:`. A run of align.py first removes
+the folder's earlier timing.json, so a run that fails leaves no old timing beside new audio. Once Eero has listened and says
+it is right, publish it with `--asked` at the end.
+
+What the run found (the cost, the key, where the singing is, every bar's length and the lines it
+printed) is kept in the cut's timing.json under `check`, so a later look needs no new run.
+
 `--song-prefix` is the R2 folder the score came from (`songs.prefix`); it goes into the cut's
 timing.json, and publishing refuses a cut lined up with another version than the one live then.
 Line it up with the version live now. Republishing the song hides its recordings until each is
@@ -37,7 +68,7 @@ lined up and published again, because its bars may have changed.
 ## 2. Publish
 
 ```sh
-./scripts/recordings/publish-recording.sh [--local] <choir> <slug> <id> "<name>" <YYYY-MM-DD|-> <folder>
+./scripts/recordings/publish-recording.sh [--local] <choir> <slug> <id> "<name>" <YYYY-MM-DD|-> <folder> [--asked]
 ```
 
 `<id>` names the concert (`kevatkonsertti-2026`); `<name>` is what the Ääni button says. The

@@ -49,6 +49,16 @@ QUIET_MIN = 0.4   # seconds of quiet that make a pause between verses
 PAUSE_MIN = 1.5
 LOOK = 8.0  # seconds read past each end of the cut to find that pause
 SILENCE_WEIGHT = 0.7  # 0.7 and 1.5 gave the same path on Ankarata
+# Two bars at a time sung over PIECE_FACTOR times faster or slower than the song's own speed. On
+# eeron-omat-taskit#344's cuts Eero listened to, the right ones had 0-2% of such pieces too fast and
+# 0-6% too slow (single pauses); the cuts with a problem had 10-34% too fast or 26-40% too slow
+# (a missing repeat, a wrong --verses, an interlude, a badly lined-up start). Two Kyries sung faster
+# in one section than printed had 21-28% too fast: Eero wants those asked too. Eero chose separate
+# limits for fast and slow; the values sit between the two groups.
+PIECE_FACTOR = 1.5
+FAST_SHARE, SLOW_SHARE = 0.06, 0.15
+SQUEEZE_MIN = 1.0  # seconds: a shorter bar may well be sung through quickly
+SHORT, LONG = 0.25, 3.0  # of a bar's length at the song's own speed
 MAX_FRAMES = 6000  # one DTW of more than this many frames a side is pooled down: its matrices
                    # grow with the square, and an 8-minute song needed about 4 GB at full rate
 
@@ -129,7 +139,7 @@ def sung_span(quiet: np.ndarray, dt: float) -> tuple[float, float]:
     return loud[0] * dt, (loud[-1] + 1) * dt
 
 
-def verse_spans(quiet: np.ndarray, dt: float, start: float, end: float, verses: int) -> list[tuple[float, float]]:
+def verse_spans(quiet: np.ndarray, dt: float, start: float, end: float, verses: int, say=print) -> list[tuple[float, float]]:
     """Each verse's start and end: split at the quiet run nearest where each verse should end, if
     every one has one within a fifth of a verse; else one span for all of them."""
     if verses == 1:
@@ -151,7 +161,7 @@ def verse_spans(quiet: np.ndarray, dt: float, start: float, end: float, verses: 
         want = start + k * length
         near = [r for r in runs if abs((r[0] + r[1]) / 2 - want) < length / 5]
         if not near:
-            print(f"no pause near verse {k + 1}'s start ({want:.1f} s): the verses are lined up together")
+            say(f"no pause near verse {k + 1}'s start ({want:.1f} s): the verses are lined up together")
             return [(start, end)] * 1
         cuts.append(min(near, key=lambda r: abs((r[0] + r[1]) / 2 - want)))
     edges = [start] + [c for r in cuts for c in r] + [end]
@@ -171,6 +181,109 @@ def with_silence(chroma: np.ndarray, silent: np.ndarray) -> np.ndarray:
     n = min(chroma.shape[1], len(silent))
     c = librosa.util.normalize(chroma[:, :n] + 1e-6, norm=2, axis=0)
     return np.vstack([c * (1 - silent[:n]), SILENCE_WEIGHT * silent[:n]])
+
+
+def score_chroma(midi: str, dur: float) -> tuple[np.ndarray, np.ndarray]:
+    """The score's chroma with the silence row, dur seconds long, and where the whole choir rests."""
+    pm = pretty_midi.PrettyMIDI(midi)
+    frames = int(round(dur * FPS))
+    M1 = pm.get_chroma(fs=FPS)[:, :frames]
+    M1 = np.pad(M1, ((0, 0), (0, max(0, frames - M1.shape[1]))))
+    roll = pm.get_piano_roll(fs=FPS)[:, :frames]
+    rests = np.pad((roll.sum(axis=0) == 0).astype(float), (0, max(0, frames - roll.shape[1])), constant_values=1)
+    return with_silence(M1, rests), rests
+
+
+def odd_bars(lengths: list[float], score_lengths: list[float], per_pass: int = 0) -> tuple[list[int], list[int]]:
+    """The bars (counted from 0) lined up to under SHORT or over LONG times their length at the
+    song's own speed (the median): the score there met nothing that fits it, as an intro the
+    score lacks (Suomalainen rukous, eeron-omat-taskit#344), a wrong --verses or a wrong cut.
+    A verse's last bar (every per_pass bars, and the song's last) is left out: the cut's end clips
+    its held note (Tonttumies, 0.2 s), or it holds the pause before the next verse (Finlandia-hymni,
+    #344)."""
+    sung, printed = np.array(lengths), np.array(score_lengths)
+    inside = [i for i in range(len(sung) - 1) if not per_pass or (i + 1) % per_pass]
+    ref = [i for i in inside if printed[i] > 0]  # verse ends' pauses would pull the median up
+    if not ref:
+        return [], []
+    speed = np.median(sung[ref] / printed[ref])
+    want = printed * speed
+    short = [i for i in inside if want[i] >= SQUEEZE_MIN and sung[i] < SHORT * want[i]]
+    long = [i for i in inside if sung[i] > LONG * max(want[i], SQUEEZE_MIN)]
+    return short, long
+
+
+def off_pieces(lengths: list[float], score_lengths: list[float], per_pass: int = 0) -> tuple[list[tuple[int, float]], list[tuple[int, float]], int]:
+    """Every two bars in a row (the first counted from 0) sung over PIECE_FACTOR times faster or
+    slower than the song's own speed (the median), with that factor: the too fast ones, the too slow
+    ones, and how many pieces there were. Two bars together, as one held note or breath in a bar
+    is not a wrong line-up. A verse's last bar is left out, as in odd_bars."""
+    sung, printed = np.array(lengths, dtype=float), np.array(score_lengths, dtype=float)
+    inside = np.zeros(len(sung), dtype=bool)
+    inside[:-1] = True
+    if per_pass:
+        inside[per_pass - 1::per_pass] = False
+    ok = inside & (printed > 0)
+    if not ok.any():
+        return [], [], 0
+    speed = np.median(sung[ok] / printed[ok])
+    pieces = {i: (sung[i] + sung[i + 1]) / ((printed[i] + printed[i + 1]) * speed)
+              for i in range(len(sung) - 1) if inside[i] and inside[i + 1] and printed[i] + printed[i + 1] > 0}
+    fast = [(i, f) for i, f in pieces.items() if f < 1 / PIECE_FACTOR]
+    slow = [(i, f) for i, f in pieces.items() if f > PIECE_FACTOR]
+    return fast, slow, len(pieces)
+
+
+def spans_of(pieces: list[tuple[int, float]]) -> list[tuple[int, int]]:
+    """Pieces in a row joined: (first bar, last bar), counted from 0."""
+    out: list[tuple[int, int]] = []
+    for i, _ in pieces:
+        if out and i <= out[-1][1]:
+            out[-1] = (out[-1][0], i + 1)
+        else:
+            out.append((i, i + 1))
+    return out
+
+
+STEADY_BARS = 4  # bars off in a row that read as a section sung at another speed, not one pause
+
+
+def questions(fast: list[tuple[int, float]], slow: list[tuple[int, float]], lengths: list[float],
+              score_lengths: list[float], bar, song: str) -> list[str]:
+    """One question for Eero per off span, worded by its shape (Eero, #344): a long steady span
+    asks whether that section is sung slower or faster, a short slow one whether a bar has a pause
+    the score lacks (the bar that took longest), a short fast one whether the line-up slips."""
+    out = []
+    for off, how in ((slow, "slower"), (fast, "faster")):
+        for x, y in spans_of(off):
+            if y - x + 1 >= STEADY_BARS:
+                out.append(f"Is {song} sung {how} from {bar(x)} to {bar(y)}? If not, the score there sits on "
+                           "the wrong music.")
+            elif how == "slower":
+                worst = max(range(x, y + 1), key=lambda i: lengths[i] / score_lengths[i] if score_lengths[i] else 0)
+                out.append(f"Is there a pause the score lacks in {bar(worst)}? If not, the line-up slips there.")
+            else:
+                out.append(f"Does the line-up slip at {bar(x)} to {bar(y)}? They went by faster than the song's "
+                           "own speed.")
+    return out
+
+
+def speed_lines(fast: list[tuple[int, float]], slow: list[tuple[int, float]], pieces: int, lengths: list[float],
+                score_lengths: list[float], bar, song: str) -> list[str]:
+    """What the two-bar check says: an ASK line when too fast or too slow pieces reach their own
+    share, then one question per off span, as ASK lines then and listen lines otherwise."""
+    over = [f"{len(off)} of {pieces} two-bar pieces ({len(off) / pieces:.0%}) ran over {PIECE_FACTOR}x {how} "
+            f"than the song's own speed (asks at {limit:.0%})"
+            for off, how, limit in ((fast, "faster", FAST_SHARE), (slow, "slower", SLOW_SHARE))
+            if off and len(off) / pieces >= limit]
+    # A bar in both a fast and a slow piece is one bad bar (review of #179).
+    bad = len({i for off in (fast, slow) for x, y in spans_of(off) for i in range(x, y + 1)})
+    out = []
+    if over:
+        out.append(f"ASK: {'; '.join(over)}, {bad} bars in all: the score may sit on the wrong music (a missing "
+                   "repeat, an interlude, a wrong --verses, a start lined up badly), or a section is sung at "
+                   "another speed. Ask Eero these before publishing:")
+    return out + [("ASK: " if over else "listen: ") + q for q in questions(fast, slow, lengths, score_lengths, bar, song)]
 
 
 def line_up(A: np.ndarray, M: np.ndarray, shift: int | None):
@@ -202,10 +315,25 @@ def main() -> None:
     ap.add_argument("--lead", type=float, default=0.2,
                     help="seconds to move every bar earlier: the match lands a little after the sound "
                          "(the smoothing and the sung onsets), and the score came 0.2 s late (Eero, 2026-12-06)")
+    ap.add_argument("--sung-from", type=float,
+                    help="seconds into the cut where the singing starts, when something before it sounds "
+                         "(an intro the score does not have, a speech): the score's opening rests go there")
     a = ap.parse_args()
+    said: list[str] = []
+
+    def say(*words) -> None:
+        """Print it, and keep it for the check record in timing.json."""
+        print(*words)
+        said.append(" ".join(map(str, words)))
     if a.verses < 1:
         ap.error("--verses must be 1 or more")
     os.makedirs(a.out, exist_ok=True)
+    # An earlier run's timing.json goes first: a run that fails after the new audio.mp3 is written
+    # must not leave the old timing (and its clean check) beside it for publishing (review of #179).
+    try:
+        os.remove(os.path.join(a.out, "timing.json"))
+    except FileNotFoundError:
+        pass
     length = a.end - a.start
     mp3 = os.path.join(a.out, "audio.mp3")
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(a.start), "-t", str(length), "-i", a.concert,
@@ -215,31 +343,35 @@ def main() -> None:
 
     quiet, applause, dt = quiet_runs(y)
     sung_from, sung_to = sung_span(quiet | applause, dt)
-    spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses)
-    print(f"singing {sung_from:.1f}-{sung_to:.1f} s; " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in spans))
+    if a.sung_from is not None:
+        if not 0 <= a.sung_from < sung_to:
+            ap.error(f"--sung-from must be at least 0 and before the singing ends ({sung_to:.1f} s)")
+        sung_from = a.sung_from
+    spans = verse_spans(quiet, dt, sung_from, sung_to, a.verses, say)
+    say(f"singing {sung_from:.1f}-{sung_to:.1f} s; " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in spans))
     # A cut that starts or ends while the choir sings has lost its first or last notes (Finlandia's
     # "Oi", Eero #344): the quiet and applause around a song are left out anyway, so cut wider.
     # Any sound in its first or last 0.3 s counts, even a short pickup; a cut with no singing at all
     # says that instead.
     calm, edge = quiet | applause, int(round(0.3 / dt))
     if calm.all():
-        print("no singing found in the cut")
+        say("ASK: no singing found in the cut: check --start and --end. Ask Eero before publishing.")
     else:
         if not calm[:edge].all():
-            print("the cut starts while the choir sings: start it earlier, in the pause before the song")
+            say("the cut starts while the choir sings: start it earlier, in the pause before the song")
         ends_calm = calm[-edge:].all()
         if not ends_calm:
-            print("the cut ends while the choir sings: end it later, in the pause after the song")
+            say("the cut ends while the choir sings: end it later, in the pause after the song")
         # Singing right outside a cut that starts and ends in a pause: the pause may be a breath
         # inside the song, with a verse or refrain more past it, and the score then goes wrong at
         # the end (Es ist ein Ros, Eero #344). Or the next song starts at once. Only a person who
         # knows the song can tell which.
         before, after = pauses_around(a.concert, a.start, a.end)
         if calm[:edge].all() and before is not None and before < PAUSE_MIN:
-            print(f"ASK: only a {before:.1f} s pause between singing before the cut and its first singing: the "
+            say(f"ASK: only a {before:.1f} s pause between singing before the cut and its first singing: the "
                   "song may start earlier, or the one before ends right there. Ask Eero before publishing.")
         if ends_calm and after is not None and after < PAUSE_MIN:
-            print(f"ASK: only a {after:.1f} s pause between the cut's last singing and singing after the cut: the "
+            say(f"ASK: only a {after:.1f} s pause between the cut's last singing and singing after the cut: the "
                   "song may go on (a verse or refrain more), or the next one starts at once. Ask Eero before publishing.")
 
     # + 1e-6 (in with_silence): a silent frame would otherwise give a NaN cost and hide the best key
@@ -250,15 +382,10 @@ def main() -> None:
     db = 20 * np.log10(rms / (ref + 1e-12) + 1e-12)
     quiet_a = np.clip((-20 - db) / 15, 0, 1)  # 0 at -20 dB under the loudest moment, 1 at -35
     A_all = with_silence(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP), quiet_a)
-    pm = pretty_midi.PrettyMIDI(os.path.join(a.song, "score.mid"))
     timing = json.load(open(os.path.join(a.song, "timing.json")))
     dur = timing["duration"]
     frames = int(round(dur * FPS))
-    M1 = pm.get_chroma(fs=FPS)[:, :frames]
-    M1 = np.pad(M1, ((0, 0), (0, max(0, frames - M1.shape[1]))))
-    roll = pm.get_piano_roll(fs=FPS)[:, :frames]
-    rests = np.pad((roll.sum(axis=0) == 0).astype(float), (0, max(0, frames - roll.shape[1])), constant_values=1)
-    M1 = with_silence(M1, rests)
+    M1, rests = score_chroma(os.path.join(a.song, "score.mid"), dur)
     # The score's own rests before its first and after its last note: the singing starts and ends
     # on notes, so those rests are left out of the line-up and put before and after it.
     sounding = np.flatnonzero(rests == 0)
@@ -313,15 +440,42 @@ def main() -> None:
         return float(np.interp(t, u, r))
 
     transpose = shift if shift <= 6 else shift - 12
-    print(f"cost per frame {cost_sum / cost_frames:.3f}; sung {transpose:+d} semitones from the printed key")
+    say(f"cost per frame {cost_sum / cost_frames:.3f}; sung {transpose:+d} semitones from the printed key")
 
     points = [[round(max(0.0, at(k, s) - a.lead), 3), m, b] for k in range(a.verses) for s, m, b in timing["points"]]
-    out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points,
-           "song_prefix": a.song_prefix}
-    json.dump(out, open(os.path.join(a.out, "timing.json"), "w"))
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end
-    print("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))
+    say("bar lengths (s):", " ".join(f"{x:.2f}" for x in lengths))
+    starts = [s for s, m, b in timing["points"] if b == 0.0]
+    score_lengths = (list(np.diff(starts)) + [dur - starts[-1]]) * a.verses
+    short, long = odd_bars(lengths, score_lengths, len(starts))
+    ids = [m for s, m, b in points if b == 0.0]
+    per_pass = len(starts)
+
+    def bar(i: int) -> str:
+        """Bar i (counted from 0 over every verse) as the site numbers it, with its verse and time."""
+        verse = f"verse {i // per_pass + 1} " if a.verses > 1 else ""
+        return f"{verse}bar {ids[i] + 1} ({bars[i]:.0f} s)"
+    for bad, what in ((short, "got almost no time"), (long, "took over three times their share (at least 3 s)")):
+        if bad:
+            say(f"ASK: {', '.join(bar(i) for i in bad)} {what}: the score there met nothing "
+                  "that fits (an intro the score lacks: --sung-from; a wrong --verses; a wrong cut). "
+                  "Ask Eero before publishing.")
+    fast, slow, pieces = off_pieces(lengths, score_lengths, len(starts))
+
+    song_parts = a.song_prefix.strip("/").split("/")  # songs/<choir>/<slug>/<version>/
+    for line in speed_lines(fast, slow, pieces, lengths, score_lengths, bar,
+                            song_parts[2] if len(song_parts) >= 3 else "the song"):
+        say(line)
+
+    # What this run found, kept with the cut so a later look needs no new run (Eero, #344).
+    out = {"version": 1, "measures": timing["measures"], "duration": round(duration, 3), "points": points,
+           "song_prefix": a.song_prefix,
+           "check": {"cost": round(cost_sum / cost_frames, 4), "transpose": transpose,
+                     "sung": [round(sung_from, 2), round(sung_to, 2)], "verses": a.verses,
+                     "bar_lengths": [round(float(x), 2) for x in lengths], "said": said}}
+    with open(os.path.join(a.out, "timing.json"), "w") as f:
+        json.dump(out, f)
 
     click = np.zeros_like(y)
     n = int(0.03 * SR)
@@ -330,7 +484,7 @@ def main() -> None:
         i = int(t * SR)
         click[i:i + n] += tick[: max(0, len(click) - i)]
     soundfile.write(os.path.join(a.out, "check.wav"), np.stack([y, y * 0.6 + click], 1), SR)
-    print(f"wrote {a.out}: audio.mp3 ({duration:.1f} s), timing.json, check.wav")
+    say(f"wrote {a.out}: audio.mp3 ({duration:.1f} s), timing.json, check.wav")
 
 
 if __name__ == "__main__":
