@@ -267,6 +267,32 @@ class EndToEnd(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 run(parts, 1, extra=("--sung-to", wrong))
 
+    def test_part_of_the_song_repeated(self):
+        """Bars 3-4 sung again (Psallite, #344): --form lines the score up in that order, each bar
+        keeping its own number; a wrong order or one with --verses is refused."""
+        again = np.concatenate([tone(c, 2.0) for c in CHORDS[2:]])
+        parts = [silence(1), sung(2.0), again, silence(1)]
+        out, bars = run(parts, 1, extra=("--form", "1-4,3-4"))
+        self.assertNotIn("ASK:", out)
+        self.assertNear(bars, [1, 3, 5, 7, 9, 11])
+        for wrong in ("1-5", "3-2", "1-4,x", "0-4"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                run(parts, 1, extra=("--form", wrong))
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(parts, 2, extra=("--form", "1-4,3-4"))
+
+    def test_in_form(self):
+        timing = {"duration": 8.0, "points": [[0.0, 0, 0.0], [2.0, 1, 0.0], [4.0, 2, 0.0], [6.0, 3, 0.0]]}
+        frames = round(8 * align.FPS)
+        M1, rests = np.tile(np.arange(frames, dtype=float), (13, 1)), np.zeros(frames)
+        t, M, r = align.in_form("1-4,3-4", timing, M1, rests, self.fail)
+        self.assertEqual(t["duration"], 12.0)
+        self.assertEqual([m for s, m, b in t["points"]], [0, 1, 2, 3, 2, 3])
+        self.assertEqual([s for s, m, b in t["points"]], [0.0, 2.0, 4.0, 6.0, 8.0, 10.0])
+        self.assertLessEqual(abs(M.shape[1] - 12 * align.FPS), 2)  # each of the 2 parts rounds to whole frames
+        self.assertEqual(M[0, round(8 * align.FPS)], round(4 * align.FPS))  # bar 3 again after bar 4
+        self.assertEqual(len(r), M.shape[1])
+
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""
         with tempfile.TemporaryDirectory() as d:
