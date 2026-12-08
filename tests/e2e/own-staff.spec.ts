@@ -41,8 +41,8 @@ async function open(page: Page, zoom: number) {
  * rows, and its span as the player counts it: from 3 staff spaces above its top line down
  * to the same place above the next staff (src/client/player/score.ts, vertical.ts).
  */
-function measure(page: Page) {
-  return page.evaluate(() => {
+function measure(page: Page, staff = 2) {
+  return page.evaluate((staff) => {
     const box = document.querySelector("[data-testid=score-scroll]")!.getBoundingClientRect();
     const svg = document.querySelector("[data-testid=score] svg:not(.highlights)")!;
     const onScreen = (r: DOMRect) => r.right > box.left && r.left < box.right;
@@ -57,17 +57,17 @@ function measure(page: Page) {
       if (!rows.length || r.top - rows[rows.length - 1]!.top > 5) rows.push(r);
     }
     const space = rows[0] ? rows[0].height / 4 : 0;
-    const spanTop = (rows[2]?.top ?? NaN) - 3 * space;
-    const spanBottom = (rows[3]?.top ?? NaN) - 3 * space;
+    const spanTop = (rows[staff]?.top ?? NaN) - 3 * space;
+    const spanBottom = (rows[staff + 1]?.top ?? NaN) - 3 * space;
     const inRow = (r: DOMRect, i: number) => (r.top + r.bottom) / 2 > (rows[i]?.top ?? Infinity) - 3 * space
       && (r.top + r.bottom) / 2 < (rows[i + 1]?.top ?? Infinity) - 3 * space;
     const mine = [...svg.querySelectorAll("g.vf-stavenote")].map((n) => n.getBoundingClientRect())
-      .filter((r) => onScreen(r) && inRow(r, 2));
+      .filter((r) => onScreen(r) && inRow(r, staff));
     const top = Math.min(...mine.map((r) => r.top));
     const bottom = Math.max(...mine.map((r) => r.bottom));
     // The lyrics sung under your staff: text below its notes, above the next staff's line.
     const lyrics = [...svg.querySelectorAll("text")].map((t) => t.getBoundingClientRect())
-      .filter((r) => onScreen(r) && r.top >= bottom - 2 && r.bottom <= (rows[3]?.top ?? Infinity));
+      .filter((r) => onScreen(r) && r.top >= bottom - 2 && r.bottom <= (rows[staff + 1]?.top ?? Infinity));
     const lyricRows: number[] = [];
     for (const t of lyrics.map((r) => r.top).sort((a, b) => a - b)) {
       if (!lyricRows.length || t - lyricRows[lyricRows.length - 1]! > 5) lyricRows.push(t);
@@ -77,7 +77,7 @@ function measure(page: Page) {
       staves: rows.length, spanTop, spanBottom, top, bottom, mine: mine.length,
       lyricRows: lyricRows.length, lyricsBottom: Math.max(...lyrics.map((r) => r.bottom)),
     };
-  });
+  }, staff);
 }
 
 /** Two fingers on the score as a phone sends them; the fingers stay down until `lift`. */
@@ -129,4 +129,37 @@ test("a staff with its lyrics taller than the screen has its top at the screen's
   expect(Math.abs(m.spanTop - m.boxTop)).toBeLessThanOrEqual(4);
   expect(m.top).toBeGreaterThanOrEqual(m.boxTop);
   expect(m.bottom).toBeLessThanOrEqual(m.boxBottom);
+});
+
+// The score shows before the piano is in (#187): it is placed for your staff then too, and follows a
+// part change and a pinch made while the piano still loads (review of #192).
+test("your staff is on screen while the piano still loads, also after a part change and a pinch", async ({ page }) => {
+  await page.route("**/sound/piano-1.sf3", () => new Promise(() => {})); // never answers
+  await open(page, 1);
+  await expect(page.getByRole("button", { name: "Soita" })).toBeDisabled();
+  let m = await measure(page);
+  expect(m.staves).toBe(4);
+  expect(m.line).toBeGreaterThan(m.boxHeight);
+  expect(m.mine).toBeGreaterThan(0);
+  expect(m.top).toBeGreaterThanOrEqual(m.boxTop);
+  expect(m.lyricsBottom).toBeLessThanOrEqual(m.boxBottom);
+
+  // Basso 2, the bottom staff.
+  await page.getByRole("button", { name: "Vaihda oma stemma" }).click();
+  await page.getByRole("dialog", { name: "Valitse oma stemma" }).getByRole("button", { name: "Basso 2", exact: true }).click();
+  await page.waitForTimeout(300);
+  m = await measure(page, 3);
+  expect(m.mine).toBeGreaterThan(0);
+  expect(m.top).toBeGreaterThanOrEqual(m.boxTop);
+  expect(m.bottom).toBeLessThanOrEqual(m.boxBottom);
+
+  const before = m.line;
+  const lift = await pinchStart(page, 100, 120);
+  await page.waitForTimeout(200);
+  m = await measure(page, 3);
+  expect(m.line).toBeGreaterThan(before * 1.1);
+  expect(m.top).toBeGreaterThanOrEqual(m.boxTop);
+  expect(m.bottom).toBeLessThanOrEqual(m.boxBottom);
+  await lift();
+  await expect(page.getByRole("button", { name: "Soita" })).toBeDisabled();
 });

@@ -46,6 +46,7 @@ const fi = {
   },
 
   homeOpenHint: "Tekijänoikeusvapaita kuorolauluja kaikille. Valitse laulu ja harjoittele omaa stemmaasi.",
+  homeLoadFailed: "Sivun lataus epäonnistui.",
   homeMembersHint: "Kuoron jäsen? Kirjaudu, niin näet oman kuorosi laulut.",
   signedInAs: (email: string) => `Kirjautuneena: ${email}`,
 
@@ -309,6 +310,7 @@ const en: Messages = {
   },
 
   homeOpenHint: "Choir songs free of copyright, for everyone. Choose a song and practice your part.",
+  homeLoadFailed: "The page didn't load.",
   homeMembersHint: "In a choir? Sign in to see your choir's songs.",
   signedInAs: (email: string) => `Signed in as ${email}`,
 
