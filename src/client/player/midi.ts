@@ -108,7 +108,8 @@ export class MidiPlayer {
   static async create(midiUrl: string, partNames: string[], log: (m: string) => void = () => {}): Promise<MidiPlayer> {
     allowSilentMode();
     const context = new AudioContext();
-    soundfont ??= fetch(SOUNDFONT_URL).then((r) => {
+    // Low priority: on a slow link the score's fonts and code go ahead of these 15 MB (#187).
+    soundfont ??= fetch(SOUNDFONT_URL, { priority: "low" }).then((r) => {
       if (!r.ok) throw new Error(`piano: HTTP ${r.status}`);
       return r.arrayBuffer();
     });
