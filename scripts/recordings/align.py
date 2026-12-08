@@ -230,20 +230,38 @@ def score_chroma(midi: str, dur: float) -> tuple[np.ndarray, np.ndarray]:
     return with_silence(M1, rests), rests
 
 
+def play_bars(points: list) -> list[int]:
+    """Each timing point's bar in play order (0, 1, …), counted the way the player counts its
+    practice-loop steps (src/client/player/timing.ts passesOf): a new bar when the bar number
+    changes or its beat goes back, and of two starts at the same moment (an empty bar) the later."""
+    out: list[int] = []
+    starts: list[float] = []
+    for i, (s, m, b) in enumerate(points):
+        if i == 0 or points[i - 1][1] != m or b < points[i - 1][2]:
+            if starts and starts[-1] >= s:
+                starts.pop()
+            starts.append(s)
+        out.append(len(starts) - 1)
+    return out
+
+
 def in_form(form: str, timing: dict, M1: np.ndarray, rests: np.ndarray, error) -> tuple[dict, np.ndarray, np.ndarray]:
     """The score in the order form gives ("1-24,9-24"): its timing points, chroma and rests laid
-    end to end, each bar keeping its own number. Bars count as the site numbers them; on a score
+    end to end, each bar keeping its own number. Bars count as the site numbers them. On a score
     with its own repeats (song-app writes them out in play order, so a bar number names two
-    places) they count in play order instead: Es ist ein Ros plays 20 bars, and "1-20,4-20,4-20"
-    sings bars 4-20 twice more (eeron-omat-taskit#358)."""
+    places) they count in play order instead, as the practice loop steps: Es ist ein Ros has 15
+    printed bars and plays 20, and "1-20,4-20,4-20" sings played bars 4-20 twice more
+    (eeron-omat-taskit#358, Joulukonsertti 2017)."""
     pts = timing["points"]
-    play, p = [], -1
-    for s, m, b in pts:
-        p += b == 0.0
-        play.append(max(p, 0))
+    bars = [m for s, m, b in pts if b == 0.0]
+    if len(set(bars)) < len(bars):
+        key = play_bars(pts)
+    else:
+        key = [m for s, m, b in pts]
     starts: dict[int, float] = {}
-    for (s, m, b), q in zip(pts, play):
-        starts.setdefault(q, s)
+    for (s, m, b), q in zip(pts, key):
+        if b == 0.0 or len(set(bars)) < len(bars):
+            starts.setdefault(q, s)
     points, cols, off = [], [], 0.0
     for part in form.split(","):
         try:
@@ -254,7 +272,7 @@ def in_form(form: str, timing: dict, M1: np.ndarray, rests: np.ndarray, error) -
             error(f"--form: {part!r} must run forward inside bars 1-{len(starts)}")
         s0 = starts[lo]
         s1 = starts.get(hi + 1, timing["duration"])
-        points += [[off + s - s0, m, b] for (s, m, b), q in zip(pts, play) if lo <= q <= hi]
+        points += [[off + s - s0, m, b] for (s, m, b), q in zip(pts, key) if lo <= q <= hi]
         cols.append(np.arange(int(round(s0 * FPS)), int(round(s1 * FPS))))
         off += s1 - s0
     idx = np.minimum(np.concatenate(cols), M1.shape[1] - 1)

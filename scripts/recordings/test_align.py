@@ -354,6 +354,19 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(t["duration"], 20.0)
         with self.assertRaises(SystemExit):
             align.in_form("1-7", played, M2, rests, lambda m: sys.exit(m))
+        # a score without repeats keeps the site's numbers even with one missing (bars 1, 2, 4)
+        gap = {"duration": 6.0, "points": [[0.0, 0, 0.0], [2.0, 1, 0.0], [4.0, 3, 0.0]]}
+        t, M, r = align.in_form("1-2,4-4", gap, M1, rests, self.fail)
+        self.assertEqual([m for s, m, b in t["points"]], [0, 1, 3])
+        with self.assertRaises(SystemExit):
+            align.in_form("1-3", gap, M1, rests, lambda m: sys.exit(m))
+
+    def test_play_bars_count_as_the_practice_loop_steps(self):
+        """The player's passes (timing.ts passesOf): a bar repeated straight after itself shows as
+        its beat going back, and of two starts at the same moment the later one counts."""
+        self.assertEqual(align.play_bars([[0, 0, 0.0], [1, 0, 2.0], [2, 0, 0.0], [3, 1, 0.0]]), [0, 0, 1, 2])
+        self.assertEqual(align.play_bars([[0, 0, 2.0], [1, 0, 4.0], [2, 1, 0.0], [4, 2, 0.0]]), [0, 0, 1, 2])
+        self.assertEqual(align.play_bars([[0, 0, 0.0], [2, 1, 0.0], [2, 2, 0.0], [4, 3, 0.0], [6, 2, 0.0]]), [0, 1, 1, 2, 3])
 
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""
