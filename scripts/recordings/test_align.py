@@ -345,9 +345,15 @@ class EndToEnd(unittest.TestCase):
         self.assertLessEqual(abs(M.shape[1] - 12 * align.FPS), 2)  # each of the 2 parts rounds to whole frames
         self.assertEqual(M[0, round(8 * align.FPS)], round(4 * align.FPS))  # bar 3 again after bar 4
         self.assertEqual(len(r), M.shape[1])
-        played_twice = dict(timing, points=timing["points"][:2] + timing["points"])  # a score with its own repeat
+        # a score with its own repeat (bars 1, 2, 1, 2, 3, 4): bars count in play order, so
+        # "1-6,3-6" sings the repeat and the end again (Es ist ein Ros, eeron-omat-taskit#358)
+        played = {"duration": 12.0, "points": [[2.0 * i, m, 0.0] for i, m in enumerate([0, 1, 0, 1, 2, 3])]}
+        M2 = np.tile(np.arange(round(12 * align.FPS), dtype=float), (13, 1))
+        t, M, r = align.in_form("1-6,3-6", played, M2, np.zeros(M2.shape[1]), self.fail)
+        self.assertEqual([m for s, m, b in t["points"]], [0, 1, 0, 1, 2, 3, 0, 1, 2, 3])
+        self.assertEqual(t["duration"], 20.0)
         with self.assertRaises(SystemExit):
-            align.in_form("1-2", played_twice, M1, rests, lambda m: sys.exit(m))
+            align.in_form("1-7", played, M2, rests, lambda m: sys.exit(m))
 
     def test_cut_with_no_singing(self):
         """Silence and applause only: it says so, not that the cut is inside the singing."""

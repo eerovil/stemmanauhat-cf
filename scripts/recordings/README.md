@@ -38,7 +38,10 @@ before Eero has listened to it:
   into the cut>` where the singing starts. An outro after the singing stretches the last bars over
   it: give `--sung-to <seconds into the cut>` where the singing ends (try a few, keep the cleanest check).
   Only part of the song repeated (a missing repeat): give the sung order as `--form 1-24,9-24`,
-  bars as the site numbers them, with `--verses 1`. Ask Eero the order when the score does not
+  bars as the site numbers them, with `--verses 1`. On a score with its own repeats the bars count in
+  play order: Es ist ein Ros plays 20 bars, and its Finnish part sung three times is `--form 1-20,4-20,4-20`.
+  The form is kept in the published cut's `timing.json` (`check.form`), so the next cut of the song can
+  try it again. Ask Eero the order when the score does not
   show it; try the ones he names and keep the cleanest check. A verse's last bar is left out of this check: it may hold
   the pause before the next verse, or the cut's end clips its held note.
 - Too many two-bar pieces ran over 1.5 times faster or slower than the song's own speed: 6% of

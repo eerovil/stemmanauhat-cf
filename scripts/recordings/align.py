@@ -231,13 +231,19 @@ def score_chroma(midi: str, dur: float) -> tuple[np.ndarray, np.ndarray]:
 
 
 def in_form(form: str, timing: dict, M1: np.ndarray, rests: np.ndarray, error) -> tuple[dict, np.ndarray, np.ndarray]:
-    """The score in the order form gives ("1-24,9-24", bars as the site numbers them): its timing
-    points, chroma and rests laid end to end, each bar keeping its own number."""
-    bars = [m for s, m, b in timing["points"] if b == 0.0]
-    if len(set(bars)) < len(bars):
-        # song-app writes a score's own repeats out in play order, so a bar number would name two places.
-        error("--form needs a score without its own repeats: this one plays some bars twice already")
-    starts = {m: s for s, m, b in timing["points"] if b == 0.0}
+    """The score in the order form gives ("1-24,9-24"): its timing points, chroma and rests laid
+    end to end, each bar keeping its own number. Bars count as the site numbers them; on a score
+    with its own repeats (song-app writes them out in play order, so a bar number names two
+    places) they count in play order instead: Es ist ein Ros plays 20 bars, and "1-20,4-20,4-20"
+    sings bars 4-20 twice more (eeron-omat-taskit#358)."""
+    pts = timing["points"]
+    play, p = [], -1
+    for s, m, b in pts:
+        p += b == 0.0
+        play.append(max(p, 0))
+    starts: dict[int, float] = {}
+    for (s, m, b), q in zip(pts, play):
+        starts.setdefault(q, s)
     points, cols, off = [], [], 0.0
     for part in form.split(","):
         try:
@@ -248,7 +254,7 @@ def in_form(form: str, timing: dict, M1: np.ndarray, rests: np.ndarray, error) -
             error(f"--form: {part!r} must run forward inside bars 1-{len(starts)}")
         s0 = starts[lo]
         s1 = starts.get(hi + 1, timing["duration"])
-        points += [[off + s - s0, m, b] for s, m, b in timing["points"] if lo <= m <= hi]
+        points += [[off + s - s0, m, b] for (s, m, b), q in zip(pts, play) if lo <= q <= hi]
         cols.append(np.arange(int(round(s0 * FPS)), int(round(s1 * FPS))))
         off += s1 - s0
     idx = np.minimum(np.concatenate(cols), M1.shape[1] - 1)
@@ -579,7 +585,8 @@ def main() -> None:
                     help="seconds into the cut where the singing ends, when something after it sounds "
                          "(an outro the score does not have): the score's closing rests go there")
     ap.add_argument("--form", help="the bars in the order sung, as the site numbers them, when only part of "
-                                   "the song is repeated: 1-24,9-24 (with --verses 1)")
+                                   "the song is repeated: 1-24,9-24 (with --verses 1); on a score with its own repeats, "
+                                   "bars count in play order")
     a = ap.parse_args()
     said: list[str] = []
 
