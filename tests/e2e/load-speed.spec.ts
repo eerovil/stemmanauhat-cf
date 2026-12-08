@@ -57,6 +57,31 @@ test("the score shows while the piano is still loading", async ({ page }) => {
   await playAndSeeCursorMove(page);
 });
 
+// A piano that fails after the score is up shows the error and its retry, and stops moving the score
+// (#192 review): no frames go on drawing a score the page no longer shows.
+test("a piano that fails after the score is up shows the error and stops the score's frames", async ({ page }) => {
+  await signInAs(page, "/c/jm", "laulaja@example.com");
+  await page.addInitScript(() => {
+    const w = window as unknown as { frames_: number };
+    w.frames_ = 0;
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => { w.frames_++; return raf(cb); };
+  });
+  let fail!: () => void;
+  const failed = new Promise<void>((resolve) => { fail = resolve; });
+  await page.route("**/sound/piano-1.sf3", async (route) => { await failed; await route.abort(); });
+  await page.goto("/c/jm/kokeilu");
+  await choosePartIfAsked(page, "Tenori");
+  await expect(shownScore(page)).toBeVisible();
+  fail();
+  await expect(page.getByRole("alert")).toContainText("Kappaleen lataus epäonnistui:");
+  await expect(page.getByRole("button", { name: "Yritä uudelleen" })).toBeVisible();
+  const frames = () => page.evaluate(() => (window as unknown as { frames_: number }).frames_);
+  const before = await frames();
+  await page.waitForTimeout(500);
+  expect(await frames()).toBe(before);
+});
+
 // The front page was left with only its title when /api/me failed (#187): now it says so and offers a retry.
 test("the front page says when it did not load, and loads on a retry", async ({ page }) => {
   let fail = true;

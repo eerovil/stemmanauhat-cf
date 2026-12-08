@@ -428,6 +428,9 @@ onMounted(async () => {
   } catch (error) {
     failure.value = String(error);
     loading.value = false;
+    // The piano may fail after the score is up (#192 review): the error page has no score to move.
+    cancelAnimationFrame(frame);
+    window.removeEventListener("resize", onResize);
   }
 });
 
@@ -436,7 +439,7 @@ async function showScore(xml: string, scoreCode: Promise<typeof import("../playe
   // The score box exists only once loading is false.
   await new Promise(requestAnimationFrame);
   const { Score } = await scoreCode;
-  if (gone) return;
+  if (gone || failure.value) return;
   score = new Score(scoreBox.value!);
   score.barLengths = barLengths(timing!);
   score.savedFactors = savedFactors;
@@ -446,6 +449,8 @@ async function showScore(xml: string, scoreCode: Promise<typeof import("../playe
   score.singleLine = singleLine.value;
   score.zoom = zoom.value;
   await score.load(xml, visibleParts());
+  // The piano failed while the score was drawn: the page shows the error, nothing to move.
+  if (gone || failure.value) return;
   laidOutWidth = window.innerWidth;
   windowHeight = window.innerHeight;
   window.addEventListener("resize", onResize);
