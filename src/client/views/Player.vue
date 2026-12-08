@@ -843,24 +843,28 @@ function onResize() {
  */
 function tick(frameTime: number) {
   frame = requestAnimationFrame(tick);
-  if (!mixer || !timing || !score) return;
-  const late = mixer.running ? ((performance.now() - frameTime) / 1000) * playRate.value : 0;
+  if (!timing || !score) return;
+  // No player yet: the piano is still loading (#187), or one sound hands over to another. The score is
+  // placed and marked all the same, standing at the start or where the handover goes on.
+  const running = mixer?.running ?? false;
+  const late = running ? ((performance.now() - frameTime) / 1000) * playRate.value : 0;
   checkLoop();
   if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
   scrollUnderHandle(frameTime);
-  const t = drag?.moved ? drag.t : smoothClock.read(mixer.time() - late, mixer.running, playRate.value, frameTime);
+  const t = drag?.moved ? drag.t
+    : mixer ? smoothClock.read(mixer.time() - late, running, playRate.value, frameTime) : handoff?.t ?? 0;
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
   if (shown !== now.value) now.value = shown;
-  playing.value = mixer.playing;
+  if (mixer) playing.value = mixer.playing;
   scrubPlays.value = drag?.moved ? drag.resume : null;
-  if (mixer.running && frame % 15 === 0) sounding.value = mixer.sounding();
+  if (mixer && running && frame % 15 === 0) sounding.value = mixer.sounding();
   // A seek or a drag on the page moves the lock screen's bar too.
   if (frame % 60 === 0) lockScreen?.showPosition();
   const position = positionAt(timing, t);
   bar.value = position.measure + 1;
-  const started = t > 0 || mixer.playing;
+  const started = t > 0 || (mixer?.playing ?? false);
   const lit = score.light(started ? position.measure : null, position.beat,
     focusOf(song.value!.parts, myPart.value));
   const spot = score.marker(position.measure, position.beat);
