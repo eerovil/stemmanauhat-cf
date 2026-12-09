@@ -573,7 +573,7 @@ def one_tempo(times: list[float], score: list[float], starts: list[int], pauses:
     def misfit(a: int, b: int, own: bool = False) -> float:
         """How badly the recording from point a to point b matches the score there, at one tempo or
         (own) at the points' own times."""
-        j = np.arange(int(t[a] * FPS), max(int(t[a] * FPS) + 1, int(t[b] * FPS)))
+        j = np.arange(int(t[a] * FPS), int(t[b] * FPS))  # none twice, so spans add up
         at = np.interp(j / FPS, t[a:b + 1], s[a:b + 1]) if own else np.interp(j / FPS, [t[a], t[b]], [s[a], s[b]])
         i = np.minimum((at % dur * FPS).astype(int), Mn.shape[1] - 1)
         return float((1 - (An[:, np.minimum(j, An.shape[1] - 1)] * Mn[:, i]).sum(axis=0)).sum() / FPS)
@@ -907,7 +907,8 @@ def main() -> None:
     # The checks below read the line-up's own bar lengths: an even spread must not hide a bar that
     # met nothing that fits (#183's helper checks).
     matched = [round(max(0.0, times[i] - a.lead), 3) for i in bar_at]
-    times, runs = steady(times, at_score, bar_at, clear, pause_spans)
+    kept = [*pause_spans, *waits]
+    times, runs = steady(times, at_score, bar_at, clear, kept)
     if runs:
         per_verse = max(1, len(bar_at) // a.verses)
 
@@ -915,7 +916,7 @@ def main() -> None:
             return (f"verse {k // per_verse + 1} " if a.verses > 1 else "") + f"bar {marks[bar_at[k]][0] + 1}"
         say("kept the tempo through unclear bars:", ", ".join(
             where(k) if k == j else f"{where(k)} to {where(j)}" for k, j in runs))
-    times = one_tempo(times, at_score, bar_at, [*pause_spans, *waits], smooth(A_all), smooth(score_m), dur)
+    times = one_tempo(times, at_score, bar_at, kept, smooth(A_all), smooth(score_m), dur)
     points = [[round(max(0.0, t - a.lead), 3), m, b] for t, (m, b) in zip(times, marks)]
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end

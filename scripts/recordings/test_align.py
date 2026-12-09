@@ -607,6 +607,20 @@ class Parts(unittest.TestCase):
         self.assertEqual(times[2:4], wobbly[2:4])
         np.testing.assert_allclose(times[1], wobbly[2] / 2)
 
+    def test_waits_reach_both_tempo_steps(self):
+        """A wait the line-up paid for keeps its bar in steady() as well as in one_tempo(): steady()
+        spreading it first would lose it."""
+        v, given = sung(2.0), []
+        real = align.steady
+
+        def spy(times, score, starts, clear, pauses):
+            given.extend(pauses)
+            return real(times, score, starts, clear, pauses)
+        with mock.patch.object(align, "steady", spy), mock.patch.object(align, "stops", lambda *_: []):
+            run([silence(1), v[:int(4 * SR)], tone([62, 66, 69], 3.0, loud=0.02), v[int(4 * SR):], silence(1)], 1,
+                span=(1.0, 12.0))
+        self.assertTrue(any(y - x >= align.WAIT_MIN and x < 8 and y > 5 for x, y in given), given)
+
     def test_one_tempo_inside_a_bar(self):
         """Beats rushed and then dragged inside a bar of the right length go even (Matkustaja bar 69);
         beats the recording really holds stay."""
