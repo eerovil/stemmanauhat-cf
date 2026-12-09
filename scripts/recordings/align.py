@@ -26,7 +26,8 @@ Inside a verse the score may also stand still through a pause or a soft interlud
 and a sung beat in a silent pause moves to where the singing resumes (eeron-omat-taskit#357).
 Bars whose notes tell little about where they are sung keep the tempo of the clear bars
 around them (eeron-omat-taskit#358), and the tempo changes at a bar line only where that makes
-the match clearly better (TEMPO_GAIN).
+the match clearly better (TEMPO_GAIN). A choir that sinks or rises a half step on the way is
+followed, so the rest of the song still matches (KEY_GAIN).
 
   python align.py table --concert concert.m4a --stretch 2036-2121 [--stretch ...] --song <dir> [--song ...] \
       --out table.json
@@ -93,6 +94,16 @@ DIP_DB, DIP_MIN = 12, 0.8
 # A soft dip's edges come from loudness smoothed over 0.3 s, so a beat this close before one is in it.
 STOP_EARLY = 0.2
 STOP_QUIET, STOP_SHARE, STOP_BACK = 0.3, 0.3, 0.2
+# A soft dip may start on a softly held chord, long before the choir is silent: the stop starts at most
+# STOP_DECAY s before the dip's first frame under QUIET_DB. Joulun kellot's bars 14 and 23 close on
+# such a chord; it counted as silence, and its notes were moved to the stop's end, up to 2 s late
+# (Eero's field test, eeron-omat-taskit#358).
+STOP_DECAY = 0.4
+# The score moves on through a pause of up to HELD_PAUSE s at no cost also where every note has been held
+# for HELD_AFTER s: the choir may stop on a long note early. Paying ADV_PAUSE there put the rest of that
+# chord after the pause, and the next bar came 0.3-0.8 s late (the same two bars). In a longer pause or
+# interlude the held chord waits as before.
+HELD_AFTER, HELD_PAUSE = 0.4, 2.5
 # A bar that starts this soon after a stop still waits through it: the bar before ends where the
 # singing stops. Sydämeni laulu's bars 5 and 29 started 0.3-0.5 s after the sound had come back over
 # QUIET_DB; their own starts stay where the notes put them.
@@ -119,6 +130,11 @@ UNCLEAR = -0.04
 # of 265 cuts, and no cut's ASK lines changed. At 0.03 (with short pauses kept in both steps) more
 # cuts improved (231 of 265), but the tempo changed half as much again (4.8%); at 0.5 the gain was gone.
 TEMPO_GAIN = 0.1
+# A choir may sink on the way: Hymne (Sibelius 2015) was sung a half step higher for its first 75 s than
+# after them, and lined up in the one key that fits most of the song, its bar 9 went by in half its time
+# (Eero's field test, eeron-omat-taskit#358). The key moves a half step where the match gets over
+# KEY_GAIN better, in TEMPO_GAIN's units, and at most KEY_FAR half steps from the song's main key.
+KEY_GAIN, KEY_FAR = 2.0, 2
 # A wait the line-up paid HOLD_COST for, this long in seconds, keeps its bar as a stop does: through
 # an interlude no tempo matches, so the rule above would see nothing to lose and run through it.
 WAIT_MIN = 1.0
@@ -261,6 +277,17 @@ def score_chroma(midi: str, dur: float) -> tuple[np.ndarray, np.ndarray]:
     return with_silence(M1, rests), rests
 
 
+def free_to_pass(midi: str, rests: np.ndarray) -> np.ndarray:
+    """1 where the score has nothing new to sing: the choir rests, or every note has been held for
+    over HELD_AFTER s since the last one started."""
+    starts = np.unique([n.start for i in pretty_midi.PrettyMIDI(midi).instruments for n in i.notes])
+    if not len(starts):
+        return rests
+    t = np.arange(len(rests)) / FPS
+    last = np.searchsorted(starts, t + 1e-6) - 1
+    return np.maximum(rests, (last >= 0) & (t - starts[np.maximum(last, 0)] > HELD_AFTER))
+
+
 def play_bars(points: list) -> list[int]:
     """Each timing point's bar in play order (0, 1, …), counted the way the player counts its
     practice-loop steps (src/client/player/timing.ts passesOf): a new bar when the bar number
@@ -278,7 +305,7 @@ def play_bars(points: list) -> list[int]:
 
 def in_form(form: str, timing: dict, M1: np.ndarray, rests: np.ndarray, error) -> tuple[dict, np.ndarray, np.ndarray]:
     """The score in the order form gives ("1-24,9-24"): its timing points, chroma and rests laid
-    end to end, each bar keeping its own number. Bars count as the site numbers them. On a score
+    end to end, each bar keeping its own number; rests may have more rows than one. Bars count as the site numbers them. On a score
     with its own repeats (song-app writes them out in play order, so a bar number names two
     places) they count in play order instead, as the practice loop steps: Es ist ein Ros has 15
     printed bars and plays 20, and "1-20,4-20,4-20" sings played bars 4-20 twice more
@@ -307,7 +334,7 @@ def in_form(form: str, timing: dict, M1: np.ndarray, rests: np.ndarray, error) -
         cols.append(np.arange(int(round(s0 * FPS)), int(round(s1 * FPS))))
         off += s1 - s0
     idx = np.minimum(np.concatenate(cols), M1.shape[1] - 1)
-    return dict(timing, points=points, duration=off), M1[:, idx], rests[idx]
+    return dict(timing, points=points, duration=off), M1[:, idx], rests[..., idx]
 
 
 def odd_bars(lengths: list[float], score_lengths: list[float], per_pass: int = 0) -> tuple[list[int], list[int]]:
@@ -408,7 +435,8 @@ def _dtw(C, hold, adv, sung, D, S):
     (1,1), (1,2), (2,1) and a hold (0,1): the recording goes on while the score stands, at hold[j].
     Every cell also pays its own cost: making a held frame free in a silent pause let the score
     hold anywhere, and moved Psalmi 23 bar 21 back before its pause (#181's helper checks).
-    A step that moves the score on costs adv[j] * sung[i] more. Returns the cost and the path.
+    A step that moves the score on costs adv[j] * sung[i] more, summed over the rows of adv and sung
+    (newly sung notes, held ones). Returns the cost and the path.
     D (float64) and S (int8), C's shape, are work space the caller reuses from key to key: a new
     pair per key was most of a run's system time (eeron-omat-taskit#409)."""
     n, m = C.shape
@@ -420,12 +448,13 @@ def _dtw(C, hold, adv, sung, D, S):
             if i == 0 and j == 0:
                 continue
             best, how = np.inf, -1
-            if i >= 1 and j >= 1 and D[i - 1, j - 1] + adv[j] * sung[i] < best:
-                best, how = D[i - 1, j - 1] + adv[j] * sung[i], 0
-            if i >= 1 and j >= 2 and D[i - 1, j - 2] + adv[j] * sung[i] < best:
-                best, how = D[i - 1, j - 2] + adv[j] * sung[i], 1
-            if i >= 2 and j >= 1 and D[i - 2, j - 1] + adv[j] * sung[i] < best:
-                best, how = D[i - 2, j - 1] + adv[j] * sung[i], 2
+            on = adv[0, j] * sung[0, i] + adv[1, j] * sung[1, i]
+            if i >= 1 and j >= 1 and D[i - 1, j - 1] + on < best:
+                best, how = D[i - 1, j - 1] + on, 0
+            if i >= 1 and j >= 2 and D[i - 1, j - 2] + on < best:
+                best, how = D[i - 1, j - 2] + on, 1
+            if i >= 2 and j >= 1 and D[i - 2, j - 1] + on < best:
+                best, how = D[i - 2, j - 1] + on, 2
             if j >= 1 and D[i, j - 1] + hold[j] < best:
                 best, how = D[i, j - 1] + hold[j], 3
             D[i, j] = best + C[i, j]
@@ -628,7 +657,8 @@ def stops(db: np.ndarray, P: np.ndarray, H: np.ndarray) -> list[tuple[float, flo
             continue
         q_on = np.concatenate([q, db[y:y + back] < QUIET_DB])
         end = next((i + 1 for i in quiet if not q_on[i + 1:i + 1 + back].any()), quiet[-1] + 1)
-        out.append((x / FPS - (0.0 if H[x] else STOP_EARLY), (x + end) / FPS, x / FPS))
+        since = max(x, x + int(quiet[0]) - int(STOP_DECAY * FPS))  # what comes before is held softly
+        out.append((since / FPS - (0.0 if H[x] else STOP_EARLY), (x + end) / FPS, since / FPS))
         # a later silent run in the same dip, after the singing came back, is a stop of its own
         later = np.flatnonzero(H[x + end:y])
         if len(later):
@@ -668,14 +698,16 @@ def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, a
     frames to recording frames; with shift None every transposition is tried, or only those in keys
     (shifts 0-11, in the same order, so the first lowest cost still wins). The score may also
     hold still while the recording goes on, at hold[j] per recording frame, and moving it on costs
-    adv[j] more where the score sings (sings[i] 1)."""
+    adv[j] more where the score sings (sings[i] 1). adv and sings may have two rows, for newly sung
+    notes and for held ones (span_inputs())."""
     best = None
     # One set of tables for every key, filled again in place: the same numbers in the same order.
     X = M.copy()
     At = A.T
     C = np.empty((M.shape[1], A.shape[1]))
     D, S = np.empty_like(C), np.empty(C.shape, np.int8)
-    hold, adv, sings = (np.ascontiguousarray(v, dtype=np.float64) for v in (hold, adv, sings))
+    hold = np.ascontiguousarray(hold, dtype=np.float64)
+    adv, sings = (np.ascontiguousarray(v if np.ndim(v) == 2 else [v, np.zeros(len(v))], dtype=np.float64) for v in (adv, sings))
     for sh in range(12) if shift is None else [shift]:
         if shift is None and keys is not None and sh not in keys:
             continue
@@ -686,6 +718,64 @@ def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, a
         if best is None or cost < best[0]:
             best = (cost, sh, np.array(path[::-1]))
     return best
+
+
+def sung_keys(A: np.ndarray, M: np.ndarray, shift: int, hold: np.ndarray, adv: np.ndarray, sings: np.ndarray,
+              fps: float) -> np.ndarray:
+    """How many half steps over the song's main key (shift) the choir sings, per recording frame of A.
+    Each key near it is lined up on its own; the key then moves from one to the next only where the
+    match gets over KEY_GAIN better. A key two steps off is tried only when the one between was sung."""
+    cost: dict[int, np.ndarray] = {}
+
+    def unit(X: np.ndarray) -> np.ndarray:
+        return X / (np.linalg.norm(X, axis=0, keepdims=True) + 1e-12)
+
+    def own(d: int) -> np.ndarray:
+        """What each recording frame costs when all of it is lined up d half steps from the main key."""
+        path = line_up(A, M, (shift + d) % 12, hold, adv, sings)[2]
+        i, j = path[:, 0], path[:, 1]
+        X = M.copy()
+        X[:12] = np.roll(M[:12], shift + d, axis=0)
+        c = 1 - (unit(X)[:, i] * unit(A)[:, j]).sum(axis=0)
+        # Standing still and moving on through a pause cost what they cost in line_up: a key that fits
+        # only by stretching the score must not look cheap.
+        price, sung = (np.atleast_2d(v) for v in (adv, sings))
+        c[1:] += np.where(np.diff(i) == 0, hold[j[1:]], (price[:, j[1:]] * sung[:, i[1:]]).sum(axis=0))
+        at, n = np.unique(j, return_counts=True)
+        # a frame the path stepped over costs what the ones around it do, not nothing
+        return np.interp(np.arange(A.shape[1]), at, np.bincount(j, c, A.shape[1])[at] / n)
+
+    for far in range(1, KEY_FAR + 1):
+        for d in range(-far, far + 1):
+            if d not in cost:
+                cost[d] = own(d)
+        tried = np.array(sorted(cost))
+        C = np.array([cost[d] for d in tried])
+        move = KEY_GAIN * fps * np.abs(tried[:, None] - tried[None, :])
+        total, back = C[:, 0], np.zeros(C.shape, int)
+        for j in range(1, C.shape[1]):
+            via = total[None, :] + move
+            back[:, j] = via.argmin(axis=1)
+            total = via.min(axis=1) + C[:, j]
+        at = np.empty(C.shape[1], int)
+        at[-1] = total.argmin()
+        for j in range(C.shape[1] - 1, 0, -1):
+            at[j - 1] = back[at[j], j]
+        keys = tried[at]
+        if np.abs(keys).max() < far:
+            break
+    return keys
+
+
+def in_one_key(A_all: np.ndarray, lo: int, hi: int, keys: np.ndarray, k: int) -> np.ndarray:
+    """A_all with frames lo to hi moved back by the half steps in keys (one per k frames), so that
+    the whole song is in one key; the silence row stays."""
+    out = A_all.copy()
+    at = np.arange(lo, min(hi, A_all.shape[1]))
+    moved = keys[np.minimum((at - lo) // k, len(keys) - 1)]
+    for d in np.unique(moved[moved != 0]):
+        out[:12, at[moved == d]] = np.roll(A_all[:12, at[moved == d]], -d, axis=0)
+    return out
 
 
 def read_cut(concert: str, start: float, length: float, mp3: str) -> np.ndarray:
@@ -723,9 +813,9 @@ def score_edges(rests: np.ndarray) -> tuple[int, int]:
 
 
 def span_inputs(A_all, P_all, H_all, s0: float, e0: float, M1: np.ndarray, rests: np.ndarray, per: int,
-                head: int, tail: int, max_frames: int | None = None):
+                head: int, tail: int, free: np.ndarray, max_frames: int | None = None):
     """One verse span's line_up inputs: (A, M, hold, adv, score_sings, k, f, lead, end, paused), with
-    A and M pooled by k when the span has over max_frames (MAX_FRAMES) frames."""
+    A and M pooled by k when the span has over max_frames (MAX_FRAMES) frames. free is free_to_pass()."""
     A = A_all[:, int(s0 * FPS):int(e0 * FPS)]
     P = P_all[int(s0 * FPS):int(e0 * FPS)][:A.shape[1]]
     H = H_all[int(s0 * FPS):int(e0 * FPS)][:A.shape[1]]
@@ -747,8 +837,12 @@ def span_inputs(A_all, P_all, H_all, s0: float, e0: float, M1: np.ndarray, rests
     A, M = smooth(pool(A, k), max(3, 9 // k)), smooth(pool(M, k), max(3, 9 // k))
     in_pause = (pool(P[None, :], k)[0][:A.shape[1]] > 0.5) | (pool(H[None, :], k)[0][:A.shape[1]] > 0.5)
     hold = np.where(in_pause, HOLD_PAUSE, HOLD_COST)
-    adv = np.where(in_pause, ADV_PAUSE, 0.0)
-    score_sings = 1.0 - pool(stretch(R[None, :], sung_frames), k)[0][:M.shape[1]]
+    long_pause = np.zeros(len(in_pause), bool)
+    for x, y in spans_of([(i, 0) for i in np.flatnonzero(in_pause)]):
+        long_pause[x:y] = (y - x) * k > HELD_PAUSE * FPS
+    adv = np.where([in_pause, long_pause], ADV_PAUSE, 0.0)
+    sung, new = (1.0 - pool(stretch(np.tile(x, per)[None, lead:end], sung_frames), k)[0][:M.shape[1]] for x in (rests, free))
+    score_sings = np.stack([new, sung - new])
     return A, M, hold, adv, score_sings, k, f, lead, end, paused
 
 
@@ -865,10 +959,11 @@ def main() -> None:
     dur = timing["duration"]
     frames = int(round(dur * FPS))
     M1, rests = score_chroma(os.path.join(a.song, "score.mid"), dur)
+    free = free_to_pass(os.path.join(a.song, "score.mid"), rests)
     if a.form is not None:
         # A repeat of part of the song (Psallite, Jouluriemua, Ylioppilaslaulu; Eero #344): the score
         # is laid out in the sung order, and the rest runs as for one pass of it.
-        timing, M1, rests = in_form(a.form, timing, M1, rests, lambda m: ap.error(m))
+        timing, M1, (rests, free) = in_form(a.form, timing, M1, np.stack([rests, free]), lambda m: ap.error(m))
         dur, frames = timing["duration"], M1.shape[1]
     # The score's own rests before its first and after its last note: the singing starts and ends
     # on notes, so those rests are left out of the line-up and put before and after it.
@@ -879,12 +974,22 @@ def main() -> None:
     maps, waits, shift, cost_sum, cost_frames = [], [], None, 0.0, 0
     for n, (s0, e0) in enumerate(spans):
         A, M, hold, adv, score_sings, k, f, lead, end, paused = span_inputs(
-            A_all, P_all, H_all, s0, e0, M1, rests, per, head, tail)
+            A_all, P_all, H_all, s0, e0, M1, rests, per, head, tail, free)
         if paused.any():
             say(f"pauses in {s0:.1f}-{e0:.1f} s:", " ".join(
                 f"{s0 + x / FPS:.1f}-{s0 + y / FPS:.1f}" for x, y in spans_of([(i, 0) for i in np.flatnonzero(paused)])))
         cost, shift, wp = line_up(A, M, shift, hold, adv, score_sings, a.keys)
+        # The cost stays the one of a single key: the finder's and the publisher's limits were set on it.
         cost_sum, cost_frames = cost_sum + cost, cost_frames + M.shape[1]
+        keys = sung_keys(A, M, shift, hold, adv, score_sings, FPS / k)
+        if keys.any():
+            runs = [0, *(np.flatnonzero(np.diff(keys)) + 1), len(keys)]
+            say("the key moves: " + ", ".join(
+                f"{s0 + x * k / FPS:.0f}-{s0 + y * k / FPS:.0f} s {keys[x]:+d}" for x, y in zip(runs, runs[1:])))
+            # From here on the recording is moved into the song's main key, so every later step sees one key.
+            A_all = in_one_key(A_all, int(s0 * FPS), int(e0 * FPS), keys, k)
+            A = span_inputs(A_all, P_all, H_all, s0, e0, M1, rests, per, head, tail, free)[0]
+            _, _, wp = line_up(A, M, shift, hold, adv, score_sings)
         # The score's time to the recording's, one value per score time, never back.
         score_t, rec_t = (lead + wp[:, 0] * k / f) / FPS, s0 + wp[:, 1] * k / FPS
         u, idx = np.unique(score_t, return_inverse=True)
@@ -926,7 +1031,11 @@ def main() -> None:
 
     pause_spans = stops(db, P_all, H_all)
     times = [at(k, s) for k in range(a.verses) for s, m, b in timing["points"]]
-    sings = [rests[min(int(s * FPS), len(rests) - 1)] < 0.5 for k in range(a.verses) for s, m, b in timing["points"]]
+    # A held note's beats need not wait for the singing in a stop up to HELD_PAUSE s.
+    short = [p for p in pause_spans if p[1] - p[0] <= HELD_PAUSE]
+    quiet_at = [(free if any(p[0] <= t < p[1] for p in short) else rests) for t in times]
+    sings = [q[min(int(s * FPS), len(q) - 1)] < 0.5
+             for q, s in zip(quiet_at, [s for k in range(a.verses) for s, m, b in timing["points"]])]
     marks = [(m, b) for k in range(a.verses) for s, m, b in timing["points"]]
     # score time through all verses: a verse's end and the next verse's start are the same moment
     at_score = [k * dur + s for k in range(a.verses) for s, m, b in timing["points"]]
@@ -1017,7 +1126,7 @@ def table_cost(cut: dict, song: dict, verses: int, max_frames: int) -> tuple[flo
     per, shift, cost_sum, cost_frames = verses // len(spans), None, 0.0, 0
     for s0, e0 in spans:
         A, M, hold, adv, score_sings, *_ = span_inputs(cut["A"], cut["P"], cut["H"], s0, e0, song["M1"], song["rests"],
-                                                       per, *song["edges"], max_frames)
+                                                       per, *song["edges"], song["free"], max_frames)
         cost, shift, _ = line_up(A, M, shift, hold, adv, score_sings)
         cost_sum, cost_frames = cost_sum + cost, cost_frames + M.shape[1]
     return round(cost_sum / cost_frames, 4), (shift if shift <= 6 else shift - 12)
@@ -1083,6 +1192,7 @@ def table_main(argv: list[str]) -> None:
         M1, rests = score_chroma(os.path.join(d, "score.mid"), timing["duration"])
         p = timing["points"]
         songs[os.path.basename(os.path.normpath(d))] = {"M1": M1, "rests": rests, "edges": score_edges(rests),
+                                                         "free": free_to_pass(os.path.join(d, "score.mid"), rests),
                                                          "one": max(1.0, p[-1][0] - p[0][0])}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     _TABLE.update(concert=a.concert, stretches=stretches, songs=songs, max_frames=a.max_frames)
