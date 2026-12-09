@@ -568,9 +568,10 @@ def stops(db: np.ndarray, P: np.ndarray, H: np.ndarray) -> list[tuple[float, flo
 
 
 def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, adv: np.ndarray,
-            sings: np.ndarray):
+            sings: np.ndarray, keys: set[int] | None = None):
     """The cheapest path between the score's chroma M and the recording's A, as a map from score
-    frames to recording frames; with shift None every transposition is tried. The score may also
+    frames to recording frames; with shift None every transposition is tried, or only those in keys
+    (shifts 0-11, in the same order, so the first lowest cost still wins). The score may also
     hold still while the recording goes on, at hold[j] per recording frame, and moving it on costs
     adv[j] more where the score sings (sings[i] 1)."""
     best = None
@@ -581,6 +582,8 @@ def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, a
     D, S = np.empty_like(C), np.empty(C.shape, np.int8)
     hold, adv, sings = (np.ascontiguousarray(v, dtype=np.float64) for v in (hold, adv, sings))
     for sh in range(12) if shift is None else [shift]:
+        if shift is None and keys is not None and sh not in keys:
+            continue
         X[:12] = np.roll(M[:12], sh, axis=0)  # the pitch classes only, not the silence row
         cdist(X.T, At, metric="cosine", out=C)
         np.nan_to_num(C, copy=False, nan=1.0)
@@ -588,6 +591,17 @@ def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, a
         if best is None or cost < best[0]:
             best = (cost, sh, np.array(path[::-1]))
     return best
+
+
+def keys_of(text: str) -> set[int]:
+    """--keys: signed semitones (-11..11) to line_up's shifts 0-11; -6 and +6 are the same shift."""
+    try:
+        ks = [int(k) for k in text.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a comma list of whole semitones: {text}")
+    if not ks or any(abs(k) > 11 for k in ks):
+        raise argparse.ArgumentTypeError(f"keys are -11 to 11 semitones: {text}")
+    return {k % 12 for k in ks}
 
 
 def main() -> None:
@@ -612,6 +626,9 @@ def main() -> None:
     ap.add_argument("--form", help="the bars in the order sung, as the site numbers them, when only part of "
                                    "the song is repeated: 1-24,9-24 (with --verses 1); on a score with its own repeats, "
                                    "bars count in play order")
+    ap.add_argument("--keys", type=keys_of, metavar="K,K,...",
+                    help="only try these keys, in semitones from the printed one, as the check's transpose: "
+                         "--keys=-3,-2,-1,0,1,2,3 (with =, since the list starts with a minus); default all 12")
     a = ap.parse_args()
     said: list[str] = []
 
@@ -734,7 +751,7 @@ def main() -> None:
         if paused.any():
             say(f"pauses in {s0:.1f}-{e0:.1f} s:", " ".join(
                 f"{s0 + x / FPS:.1f}-{s0 + y / FPS:.1f}" for x, y in spans_of([(i, 0) for i in np.flatnonzero(paused)])))
-        cost, shift, wp = line_up(A, M, shift, hold, adv, score_sings)
+        cost, shift, wp = line_up(A, M, shift, hold, adv, score_sings, a.keys)
         cost_sum, cost_frames = cost_sum + cost, cost_frames + M.shape[1]
         # The score's time to the recording's, one value per score time, never back.
         score_t, rec_t = (lead + wp[:, 0] * k / f) / FPS, s0 + wp[:, 1] * k / FPS
