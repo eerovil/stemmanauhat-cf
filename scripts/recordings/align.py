@@ -31,8 +31,8 @@ around them (eeron-omat-taskit#358).
       --out table.json
 
 is the cheap pass (eeron-omat-taskit#414): each song on each stretch at its verse count by length,
-pooled to TABLE_FRAMES frames a side, for the cost per frame and key alone. One process for a whole
-concert; it writes the table only when every cell has a cost.
+pooled to TABLE_FRAMES frames a side, for the cost per frame and key alone. One command for a whole
+concert (its workers are forked processes); it writes the table only when every cell has a cost.
 """
 import argparse
 import contextlib
@@ -910,8 +910,8 @@ def main() -> None:
 
 # The cheap pass (eeron-omat-taskit#414): every song on every stretch of a concert, pooled to
 # TABLE_FRAMES a side, at the song's verse count by length and in every key, for its cost only.
-# On Joulu 2015-2018 the right song was among a stretch's 5 cheapest there wherever the stretch
-# held one song, in about a minute a concert against an hour for the full line-ups.
+# 1500 is the coarsest pooling measured to keep the right song among a stretch's 5 cheapest on
+# every one-song stretch of four concerts (eeron-omat-taskit#414, E1-E3; the numbers are there).
 TABLE_FRAMES = 1500
 _TABLE: dict = {}  # what the table's workers read, filled before they fork
 
@@ -945,7 +945,8 @@ def _table_cell(job: tuple[int, str]) -> dict:
 
 
 def _results(pool, fn, jobs: list, timeout: float) -> list:
-    """fn over jobs in the pool, in order; any job that raises or takes over timeout s stops it all."""
+    """fn over jobs in the pool, in order; a job that raises, or a wait of over timeout s for the next
+    result, stops it all (a queued job's clock starts when the wait for it does)."""
     it = pool.imap(fn, jobs)
     return [it.next(timeout) for _ in jobs]
 
@@ -961,8 +962,11 @@ def table_main(argv: list[str]) -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--max-frames", type=int, default=TABLE_FRAMES)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
-    ap.add_argument("--timeout", type=float, default=600, help="seconds one stretch or one line-up may take")
+    ap.add_argument("--timeout", type=float, default=600, help="seconds the run waits for the next result "
+                    "(one stretch read, or one song on one stretch at all its verses)")
     a = ap.parse_args(argv)
+    if a.max_frames < 1:
+        ap.error("--max-frames must be 1 or more")
     stretches = []
     for x in a.stretch:
         s, _, e = x.partition("-")
@@ -981,6 +985,10 @@ def table_main(argv: list[str]) -> None:
                                                          "one": max(1.0, p[-1][0] - p[0][0])}
     if len(songs) != len(a.song):
         ap.error("two --song folders have the same name")
+    # a failed run must not leave an earlier table behind to be read as this one's
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(a.out)
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     _TABLE.update(concert=a.concert, stretches=stretches, songs=songs, max_frames=a.max_frames)
     # Nothing is written unless every cell has a cost: a missing one must not rank a song out.
     ctx = multiprocessing.get_context("fork")

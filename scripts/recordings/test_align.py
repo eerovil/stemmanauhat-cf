@@ -707,10 +707,6 @@ class NoAudio(unittest.TestCase):
         self.assertEqual(str(stop.exception), "parsed")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Table(unittest.TestCase):
     """align.py table, the cheap pass (eeron-omat-taskit#414)."""
 
@@ -746,6 +742,8 @@ class Table(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             song, wav = self.concert(d)
             out = os.path.join(d, "t.json")
+            with open(out, "w") as f:
+                f.write("an earlier table")  # not left behind to be read as this run's
             real = align.table_cost
 
             def fails_on_the_second(cut, s, verses, max_frames):
@@ -763,3 +761,13 @@ class Table(unittest.TestCase):
                             "--stretch", "5-2", "--song", "x", "--out", "x"], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("the end must come after the start", r.stderr)
+
+    def test_max_frames_under_one_is_refused(self):
+        r = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "table", "--concert", "x",
+                            "--stretch", "0-2", "--song", "x", "--out", "x", "--max-frames", "0"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--max-frames must be 1 or more", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
