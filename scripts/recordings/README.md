@@ -46,7 +46,8 @@ before Eero has listened to it:
   the pause before the next verse, or the cut's end clips its held note.
 - `--keys=-3,-2,-1,0,1,2,3` tries only those keys (semitones from the printed key, as the check's
   `transpose`) instead of all 12, which makes a run faster. A song sung in a key off the list gets a
-  worse fit, so a cut by hand leaves it out.
+  worse fit, so a cut by hand leaves it out. The list is for the key of the whole song: a choir that
+  starts at -3 and sinks is still followed to -4 (Sylvian joululaulu 2014).
 - `--no-audio` writes `timing.json` only, for a try nobody listens to: `audio.mp3` is made in a
   temporary folder and removed, and `check.wav` is not made. `timing.json` is the same byte for
   byte as without it.

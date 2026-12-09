@@ -95,7 +95,8 @@ DIP_DB, DIP_MIN = 12, 0.8
 STOP_EARLY = 0.2
 STOP_QUIET, STOP_SHARE, STOP_BACK = 0.3, 0.3, 0.2
 # A soft dip may start on a softly held chord, long before the choir is silent: the stop starts at most
-# STOP_DECAY s before the dip's first frame under QUIET_DB. Joulun kellot's bars 14 and 23 close on
+# STOP_DECAY s before the dip's first frame under QUIET_DB (and STOP_EARLY more, as for every soft dip).
+# Joulun kellot's bars 14 and 23 close on
 # such a chord; it counted as silence, and its notes were moved to the stop's end, up to 2 s late
 # (Eero's field test, eeron-omat-taskit#358).
 STOP_DECAY = 0.4
@@ -724,7 +725,8 @@ def sung_keys(A: np.ndarray, M: np.ndarray, shift: int, hold: np.ndarray, adv: n
               fps: float) -> np.ndarray:
     """How many half steps over the song's main key (shift) the choir sings, per recording frame of A.
     Each key near it is lined up on its own; the key then moves from one to the next only where the
-    match gets over KEY_GAIN better. A key two steps off is tried only when the one between was sung."""
+    match gets over KEY_GAIN better. A key two steps off is tried only when the one between was sung.
+    --keys does not limit these: a choir that starts at its lowest key may still sink under it."""
     cost: dict[int, np.ndarray] = {}
 
     def unit(X: np.ndarray) -> np.ndarray:
@@ -881,7 +883,8 @@ def main() -> None:
                                    "bars count in play order")
     ap.add_argument("--keys", type=keys_of, metavar="K,K,...",
                     help="only try these keys, in semitones from the printed one, as the check's transpose: "
-                         "--keys=-3,-2,-1,0,1,2,3 (with =, since the list starts with a minus); default all 12")
+                         "--keys=-3,-2,-1,0,1,2,3 (with =, since the list starts with a minus); default all 12. It limits "
+                         "the song's main key only: a choir that drifts is still followed off the list")
     ap.add_argument("--no-audio", action="store_true",
                     help="write timing.json only: audio.mp3 goes to a temporary folder that is removed, and "
                          "check.wav is not made (a try whose cut nobody listens to)")
