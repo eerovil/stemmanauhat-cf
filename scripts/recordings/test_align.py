@@ -484,6 +484,31 @@ class Parts(unittest.TestCase):
         P[:] = 0
         self.assertAlmostEqual(align.stops(db, P, H)[0][0], 2.4, delta=0.05)  # a silent run's own start
 
+    def test_a_softly_held_chord_is_not_a_stop(self):
+        """A bar's last chord held softly for 2 s before 1 s of silence: the stop starts just before the
+        silence, not where the chord went soft (Joulun kellot bars 14 and 23, #358)."""
+        f = int(align.FPS)
+        db, P = np.full(10 * f, -10.0), np.zeros(10 * f)
+        P[2 * f:5 * f] = 1
+        db[2 * f:4 * f] = align.QUIET_DB + 5
+        db[4 * f:5 * f] = align.QUIET_DB - 10
+        (a, b, since), = align.stops(db, P, np.zeros(10 * f))
+        self.assertAlmostEqual(since, 4.0 - align.STOP_DECAY, delta=0.05)
+        self.assertAlmostEqual(b, 5.0, delta=0.05)
+        # the chord, sung at 3 s, stays where the notes put it
+        self.assertEqual(align.out_of_pauses([1, 3, 5], [True] * 3, [(a, b, since)]), [1, 3, 5])
+
+    def test_free_to_pass(self):
+        """Free where the choir rests, and where every note has been held for HELD_AFTER s."""
+        with tempfile.TemporaryDirectory() as d:
+            score(d, rest=0.5)  # 2 s bars of one chord; bar 1 starts with a rest
+            midi = os.path.join(d, "score.mid")
+            _, rests = align.score_chroma(midi, 8.0)
+            free = align.free_to_pass(midi, rests)
+        at = lambda s: free[int(s * align.FPS)]
+        self.assertEqual([at(0.2), at(0.6), at(1.5), at(2.2), at(2.6), at(3.5)], [1, 0, 1, 0, 1, 1])
+        self.assertEqual([at(2.0), at(4.0), at(6.0)], [0, 0, 0])  # the frame main() reads for a note's own start
+
     def test_pool_keeps_the_silence_row(self):
         self.assertEqual(align.pool(np.ones((13, 10)), 3).shape, (13, 3))
 
@@ -607,6 +632,13 @@ class Parts(unittest.TestCase):
         self.assertEqual(times[2:4], wobbly[2:4])
         np.testing.assert_allclose(times[1], wobbly[2] / 2)
 
+    def test_a_held_chord_may_stop_early(self):
+        """Every bar's chord is let go 0.8 s before the bar ends: the next bar starts where the choir
+        does, and the silence belongs to the held chord (Joulun kellot, #358)."""
+        y = np.concatenate([np.concatenate([tone(c, 2.2), silence(0.9)]) for c in CHORDS])
+        _, bars = run([silence(1), y, silence(1)], 1)
+        np.testing.assert_allclose(bars, [1, 4.1, 7.2, 10.3], atol=0.25)
+
     def test_waits_reach_both_tempo_steps(self):
         """A wait the line-up paid for keeps its bar in steady() as well as in one_tempo(): steady()
         spreading it first would lose it."""
@@ -681,6 +713,51 @@ class Parts(unittest.TestCase):
         asks = lambda c: [x for x in c["said"] if x.startswith(("ASK:", "listen:"))]
         self.assertTrue(any("bar 2 " in x for x in asks(kept)), kept["said"])
         self.assertEqual(asks(spread), asks(kept))
+
+
+class SungKeys(unittest.TestCase):
+    """A choir that sinks or rises on the way (Hymne 2015, eeron-omat-taskit#358)."""
+
+    # Twelve bars, each its own chord, so that a wrong key fits nowhere
+    BARS = [[60, 64, 67], [65, 69, 72], [67, 71, 74], [57, 60, 64], [62, 65, 69], [64, 67, 71]] * 2
+
+    def heard(self, steps: list[int]) -> tuple[np.ndarray, tuple]:
+        """sung_keys() on a recording that sings bar i steps[i] half steps over the printed key."""
+        n = 120  # frames a bar: a key must be sung long enough to pay for the move
+        M = np.zeros((13, n * len(self.BARS)))
+        A = M.copy()
+        for i, chord in enumerate(self.BARS):
+            for p in chord:
+                M[p % 12, i * n:(i + 1) * n] = 1
+                A[(p + steps[i]) % 12, i * n:(i + 1) * n] = 1
+        args = (np.full(A.shape[1], align.HOLD_COST), np.zeros(A.shape[1]), np.ones(M.shape[1]))
+        return align.sung_keys(A, M, 0, *args, align.FPS)[n // 2::n], (A, M)
+
+    def test_steady_key(self):
+        self.assertEqual(self.heard([0] * 12)[0].tolist(), [0] * 12)
+
+    def test_key_sinks(self):
+        steps = [1] * 5 + [0] * 7
+        self.assertEqual(self.heard(steps)[0].tolist(), steps)
+
+    def test_key_sinks_twice(self):
+        """Two half steps off is tried once one half step off was sung."""
+        steps = [0] * 4 + [-1] * 4 + [-2] * 4
+        self.assertEqual(self.heard(steps)[0].tolist(), steps)
+
+    def test_in_one_key(self):
+        _, (A, M) = self.heard([1] * 5 + [0] * 7)
+        keys = np.repeat([1, 0], [5 * 60, 7 * 60])  # one per two frames
+        np.testing.assert_array_equal(align.in_one_key(A, 0, A.shape[1], keys, 2), M)
+
+    def test_through_main(self):
+        """Verse 2 starts a half step lower: the bars land where they are sung, and the key is told. The
+        cost stays the one of a single key."""
+        low = [[p - 1 for p in c] for c in CHORDS]
+        v2 = np.concatenate([tone(c, 3.0) for c in low])
+        out, bars = run([silence(1), sung(3.0), silence(1.5), v2, silence(1)], 2)
+        self.assertIn("the key moves", out)
+        np.testing.assert_allclose(bars, [1, 4, 7, 10, 14.5, 17.5, 20.5, 23.5], atol=0.25)
 
 
 class Keys(unittest.TestCase):
