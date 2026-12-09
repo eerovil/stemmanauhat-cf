@@ -71,6 +71,9 @@ alone is not a test. Use the AgentDeck job queue for test runs as the poller bri
   (`test-results/shots` included). Check that each file is non-empty before uploading.
 - Set a free `PLAYWRIGHT_PORT` (default 8787) when another checkout holds the default port, and
   still run the test locally. Never leave a new browser test to CI as its first run.
+- In an end-to-end test, wait on the effect you can see (storage cleared, URL settled, a held
+  reply used), never on a request starting. Run a new test several times locally before you
+  trust a green CI.
 - When `wrangler d1 execute` in the container times out, query D1 through the Cloudflare HTTP API
   instead, as `scripts/publish-songs.mjs` does: `POST https://api.cloudflare.com/client/v4/accounts/
   $CLOUDFLARE_ACCOUNT_ID/d1/database/<database_id from wrangler.jsonc>/query` with
@@ -86,6 +89,9 @@ alone is not a test. Use the AgentDeck job queue for test runs as the poller bri
   PDF prints none, ask.
 - A test page for Eero's phone names the browser it is for and refuses to run in any other,
   gives each link as a plain URL on its own line, and keeps each test button independent.
+- For a credential or session change (`src/client/api.ts`, `src/worker/session.ts`), list every
+  race between sign-out, restore and a second tab before the first push, and name one rule
+  every write path checks.
 
 ## Checking the live site as a singer
 
