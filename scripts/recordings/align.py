@@ -965,6 +965,10 @@ def table_main(argv: list[str]) -> None:
     ap.add_argument("--timeout", type=float, default=600, help="seconds the run waits for the next result "
                     "(one stretch read, or one song on one stretch at all its verses)")
     a = ap.parse_args(argv)
+    # Any failure from here on, a bad argument or an unreadable score too, must not leave an
+    # earlier table behind to be read as this run's.
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(a.out)
     if a.max_frames < 1:
         ap.error("--max-frames must be 1 or more")
     stretches = []
@@ -976,6 +980,8 @@ def table_main(argv: list[str]) -> None:
             ap.error(f"--stretch {x}: not S-E")
         if not 0 <= stretches[-1][0] < stretches[-1][1]:
             ap.error(f"--stretch {x}: the end must come after the start")
+    if len({os.path.basename(os.path.normpath(d)) for d in a.song}) != len(a.song):
+        ap.error("two --song folders have the same name")
     songs = {}
     for d in a.song:
         timing = json.load(open(os.path.join(d, "timing.json")))
@@ -983,11 +989,6 @@ def table_main(argv: list[str]) -> None:
         p = timing["points"]
         songs[os.path.basename(os.path.normpath(d))] = {"M1": M1, "rests": rests, "edges": score_edges(rests),
                                                          "one": max(1.0, p[-1][0] - p[0][0])}
-    if len(songs) != len(a.song):
-        ap.error("two --song folders have the same name")
-    # a failed run must not leave an earlier table behind to be read as this one's
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(a.out)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     _TABLE.update(concert=a.concert, stretches=stretches, songs=songs, max_frames=a.max_frames)
     # Nothing is written unless every cell has a cost: a missing one must not rank a song out.

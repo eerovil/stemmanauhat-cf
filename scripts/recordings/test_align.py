@@ -756,6 +756,23 @@ class Table(unittest.TestCase):
                                   "--out", out, "--workers", "2"])
             self.assertEqual(sorted(os.listdir(d)), ["c.wav", "song"])
 
+    def test_an_unreadable_score_or_a_bad_argument_leaves_no_old_table(self):
+        """Every way the run can fail before the line-ups also removes an earlier table at --out."""
+        with tempfile.TemporaryDirectory() as d:
+            song, wav = self.concert(d)
+            broken = os.path.join(d, "broken"); os.mkdir(broken)
+            with open(os.path.join(broken, "timing.json"), "w") as f:
+                f.write("not json")
+            out = os.path.join(d, "t.json")
+            for args, error in ((["--stretch", "0-18", "--song", broken], ValueError),
+                                (["--stretch", "18-0", "--song", song], SystemExit),
+                                (["--stretch", "0-18", "--song", song, "--song", song + "/"], SystemExit)):
+                with open(out, "w") as f:
+                    f.write("an earlier table")
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(error):
+                    align.table_main(["--concert", wav, "--out", out, *args])
+                self.assertFalse(os.path.exists(out), args)
+
     def test_a_stretch_that_ends_before_it_starts_is_refused(self):
         r = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "table", "--concert", "x",
                             "--stretch", "5-2", "--song", "x", "--out", "x"], capture_output=True, text=True)
