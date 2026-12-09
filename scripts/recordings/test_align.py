@@ -709,3 +709,57 @@ class NoAudio(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Table(unittest.TestCase):
+    """align.py table, the cheap pass (eeron-omat-taskit#414)."""
+
+    def concert(self, d: str) -> tuple[str, str]:
+        song = os.path.join(d, "song"); os.mkdir(song); score(song)
+        wav = os.path.join(d, "c.wav")
+        soundfile.write(wav, np.concatenate([silence(1), sung(2.0), sung(2.0), silence(1), applause(2), silence(1),
+                                             sung(2.5), silence(1)]), SR)
+        return song, wav
+
+    def test_a_cell_costs_what_the_full_run_costs_at_the_same_pooling(self):
+        """The table's cost is main()'s check cost: the same cut, verse count by length and keys."""
+        with tempfile.TemporaryDirectory() as d:
+            song, wav = self.concert(d)
+            out = os.path.join(d, "t.json")
+            subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "table", "--concert", wav,
+                            "--stretch", "0-18", "--stretch", "21-32", "--song", song, "--out", out,
+                            "--max-frames", str(align.MAX_FRAMES), "--workers", "2"],
+                           capture_output=True, text=True, check=True)
+            cells = json.load(open(out))["cells"]
+            self.assertEqual([(c["start"], c["end"], c["verses"]) for c in cells], [(0, 18, 2), (21, 32, 1)])
+            for c in cells:
+                o = os.path.join(d, f"run{c['start']:g}")
+                subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "--concert", wav,
+                                "--start", f"{c['start']:g}", "--end", f"{c['end']:g}", "--verses", str(c["verses"]),
+                                "--song", song, "--song-prefix", "x", "--out", o, "--no-audio"],
+                               capture_output=True, text=True, check=True)
+                check = json.load(open(os.path.join(o, "timing.json")))["check"]
+                self.assertEqual((c["cost"], c["transpose"]), (check["cost"], check["transpose"]))
+
+    def test_a_failed_cell_writes_no_table(self):
+        """One line-up that fails stops the whole table: no file, so no song is ranked out by it."""
+        with tempfile.TemporaryDirectory() as d:
+            song, wav = self.concert(d)
+            out = os.path.join(d, "t.json")
+            real = align.table_cost
+
+            def fails_on_the_second(cut, s, verses, max_frames):
+                if verses == 1:
+                    raise RuntimeError("a line-up failed")
+                return real(cut, s, verses, max_frames)
+            with mock.patch.object(align, "table_cost", fails_on_the_second), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(RuntimeError):
+                align.table_main(["--concert", wav, "--stretch", "0-18", "--stretch", "21-32", "--song", song,
+                                  "--out", out, "--workers", "2"])
+            self.assertEqual(sorted(os.listdir(d)), ["c.wav", "song"])
+
+    def test_a_stretch_that_ends_before_it_starts_is_refused(self):
+        r = subprocess.run([sys.executable, os.path.join(HERE, "align.py"), "table", "--concert", "x",
+                            "--stretch", "5-2", "--song", "x", "--out", "x"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the end must come after the start", r.stderr)

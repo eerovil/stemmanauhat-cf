@@ -26,6 +26,13 @@ Inside a verse the score may also stand still through a pause or a soft interlud
 and a sung beat in a silent pause moves to where the singing resumes (eeron-omat-taskit#357).
 Bars whose notes tell little about where they are sung keep the tempo of the clear bars
 around them (eeron-omat-taskit#358).
+
+  python align.py table --concert concert.m4a --stretch 2036-2121 [--stretch ...] --song <dir> [--song ...] \
+      --out table.json
+
+is the cheap pass (eeron-omat-taskit#414): each song on each stretch at its verse count by length,
+pooled to TABLE_FRAMES frames a side, for the cost per frame and key alone. One process for a whole
+concert; it writes the table only when every cell has a cost.
 """
 import argparse
 import contextlib
@@ -595,6 +602,70 @@ def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, a
     return best
 
 
+def read_cut(concert: str, start: float, length: float, mp3: str) -> np.ndarray:
+    """The cut as mono samples at SR, read back from the 160 kbit/s MP3 written to mp3: a straight
+    decode of the concert gives other samples, so another line-up (eeron-omat-taskit#409)."""
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(start), "-t", str(length), "-i", concert,
+                    "-ac", "2", "-b:a", "160k", mp3], check=True)
+    return librosa.load(mp3, sr=SR)[0]
+
+
+def cut_features(y: np.ndarray) -> dict:
+    """What the line-up needs from the cut, before the score comes in: its quiet and applause
+    runs (dt s each), where the singing is, its loudness and chroma, and its pauses."""
+    quiet, applause, dt = quiet_runs(y)
+    # + 1e-6 (in with_silence): a silent frame would otherwise give a NaN cost and hide the best key
+    rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
+    # Measured against the loudest singing, as in quiet_runs: loud applause would make quiet singing look like a rest.
+    clapping = applause[np.minimum((np.arange(len(rms)) * HOP / SR / dt).astype(int), len(applause) - 1)]
+    ref = rms[~clapping].max() if (~clapping).any() else rms.max()
+    db = 20 * np.log10(rms / (ref + 1e-12) + 1e-12)
+    quiet_a = np.clip((-20 - db) / 15, 0, 1)  # 0 at -20 dB under the loudest moment, 1 at -35
+    # The pauses (#357): soft dips under the singing around them, and silent runs. A soft held chord
+    # dips too, so stops() keeps only the dips that go quiet enough to be the choir stopping.
+    return {"quiet": quiet, "applause": applause, "dt": dt, "sung": sung_span(quiet | applause, dt),
+            "db": db, "quiet_a": quiet_a,
+            "A": with_silence(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP), quiet_a),
+            "P": pause_frames(db, clapping), "H": runs_of(db < QUIET_DB, DIP_MIN * FPS).astype(float)}
+
+
+def score_edges(rests: np.ndarray) -> tuple[int, int]:
+    """The score's own rest frames before its first and after its last note: the singing starts and
+    ends on notes, so those rests are left out of the line-up and put before and after it."""
+    sounding = np.flatnonzero(rests == 0)
+    return (int(sounding[0]), len(rests) - 1 - int(sounding[-1])) if len(sounding) else (0, 0)
+
+
+def span_inputs(A_all, P_all, H_all, s0: float, e0: float, M1: np.ndarray, rests: np.ndarray, per: int,
+                head: int, tail: int, max_frames: int | None = None):
+    """One verse span's line_up inputs: (A, M, hold, adv, score_sings, k, f, lead, end, paused), with
+    A and M pooled by k when the span has over max_frames (MAX_FRAMES) frames."""
+    A = A_all[:, int(s0 * FPS):int(e0 * FPS)]
+    P = P_all[int(s0 * FPS):int(e0 * FPS)][:A.shape[1]]
+    H = H_all[int(s0 * FPS):int(e0 * FPS)][:A.shape[1]]
+    # Every span starts and ends on sung notes, so each leaves out the score's rests at its ends.
+    lead, end = head, per * M1.shape[1] - tail
+    M = np.tile(M1, per)[:, lead:end]
+    R = np.tile(rests, per)[lead:end]
+    # The score stretched to the sung length first: the path's steps allow only half or double
+    # speed around that, and a choir may sing a song much slower or faster than its marking
+    # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06). The pauses the score
+    # lacks are left out of that length: the score holds through them instead (#357).
+    # The score's own rests are heard as quiet too: only the quiet past them is pause it lacks.
+    paused = (P > 0) | (H > 0)
+    rest_frames = R.sum() * A.shape[1] / max(1, len(R))
+    sung_frames = max(A.shape[1] // 2, A.shape[1] - int(max(0.0, paused.sum() - rest_frames)))
+    f = sung_frames / M.shape[1]
+    M = stretch(M, sung_frames)
+    k = max(1, -(-A.shape[1] // (max_frames or MAX_FRAMES)))
+    A, M = smooth(pool(A, k), max(3, 9 // k)), smooth(pool(M, k), max(3, 9 // k))
+    in_pause = (pool(P[None, :], k)[0][:A.shape[1]] > 0.5) | (pool(H[None, :], k)[0][:A.shape[1]] > 0.5)
+    hold = np.where(in_pause, HOLD_PAUSE, HOLD_COST)
+    adv = np.where(in_pause, ADV_PAUSE, 0.0)
+    score_sings = 1.0 - pool(stretch(R[None, :], sung_frames), k)[0][:M.shape[1]]
+    return A, M, hold, adv, score_sings, k, f, lead, end, paused
+
+
 def keys_of(text: str) -> set[int]:
     """--keys: signed semitones (-11..11) to line_up's shifts 0-11; -6 and +6 are the same shift."""
     try:
@@ -658,14 +729,13 @@ def main() -> None:
     # The samples are read back from the MP3, also with --no-audio: a straight decode of the concert
     # gives other samples, so another line-up (eeron-omat-taskit#409).
     with tempfile.TemporaryDirectory(prefix="align-audio.") if a.no_audio else contextlib.nullcontext(a.out) as folder:
-        mp3 = os.path.join(folder, "audio.mp3")
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(a.start), "-t", str(length), "-i", a.concert,
-                        "-ac", "2", "-b:a", "160k", mp3], check=True)
-        y, _ = librosa.load(mp3, sr=SR)
+        y = read_cut(a.concert, a.start, length, os.path.join(folder, "audio.mp3"))
     duration = len(y) / SR
 
-    quiet, applause, dt = quiet_runs(y)
-    sung_from, sung_to = sung_span(quiet | applause, dt)
+    cut = cut_features(y)
+    quiet, applause, dt, db, quiet_a = cut["quiet"], cut["applause"], cut["dt"], cut["db"], cut["quiet_a"]
+    A_all, P_all, H_all = cut["A"], cut["P"], cut["H"]
+    sung_from, sung_to = cut["sung"]
     if a.sung_from is not None:
         # Against the end the run will use: a given --sung-to may lie past a detected end that a loud
         # intro made too early; the end itself is checked against this start below.
@@ -705,18 +775,6 @@ def main() -> None:
             say(f"ASK: only a {after:.1f} s pause between the cut's last singing and singing after the cut: the "
                   "song may go on (a verse or refrain more), or the next one starts at once. Ask Eero before publishing.")
 
-    # + 1e-6 (in with_silence): a silent frame would otherwise give a NaN cost and hide the best key
-    rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
-    # Measured against the loudest singing, as in quiet_runs: loud applause would make quiet singing look like a rest.
-    clapping = applause[np.minimum((np.arange(len(rms)) * HOP / SR / dt).astype(int), len(applause) - 1)]
-    ref = rms[~clapping].max() if (~clapping).any() else rms.max()
-    db = 20 * np.log10(rms / (ref + 1e-12) + 1e-12)
-    quiet_a = np.clip((-20 - db) / 15, 0, 1)  # 0 at -20 dB under the loudest moment, 1 at -35
-    A_all = with_silence(librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP), quiet_a)
-    # The pauses (#357): soft dips under the singing around them, and silent runs. A soft held chord
-    # dips too, so stops() keeps only the dips that go quiet enough to be the choir stopping.
-    P_all = pause_frames(db, clapping)
-    H_all = runs_of(db < QUIET_DB, DIP_MIN * FPS).astype(float)
     timing = json.load(open(os.path.join(a.song, "timing.json")))
     dur = timing["duration"]
     frames = int(round(dur * FPS))
@@ -728,36 +786,14 @@ def main() -> None:
         dur, frames = timing["duration"], M1.shape[1]
     # The score's own rests before its first and after its last note: the singing starts and ends
     # on notes, so those rests are left out of the line-up and put before and after it.
-    sounding = np.flatnonzero(rests == 0)
-    head, tail = (int(sounding[0]), frames - 1 - int(sounding[-1])) if len(sounding) else (0, 0)
+    head, tail = score_edges(rests)
 
     # Each span holds one verse, or all of them; the first span picks the key for the rest.
     per = a.verses // len(spans)
     maps, shift, cost_sum, cost_frames = [], None, 0.0, 0
     for n, (s0, e0) in enumerate(spans):
-        A = A_all[:, int(s0 * FPS):int(e0 * FPS)]
-        P = P_all[int(s0 * FPS):int(e0 * FPS)][:A.shape[1]]
-        H = H_all[int(s0 * FPS):int(e0 * FPS)][:A.shape[1]]
-        # Every span starts and ends on sung notes, so each leaves out the score's rests at its ends.
-        lead, end = head, per * frames - tail
-        M = np.tile(M1, per)[:, lead:end]
-        R = np.tile(rests, per)[lead:end]
-        # The score stretched to the sung length first: the path's steps allow only half or double
-        # speed around that, and a choir may sing a song much slower or faster than its marking
-        # (Jouluyö, juhlayö took 2.6 times the score's time, Eero 2026-12-06). The pauses the score
-        # lacks are left out of that length: the score holds through them instead (#357).
-        # The score's own rests are heard as quiet too: only the quiet past them is pause it lacks.
-        paused = (P > 0) | (H > 0)
-        rest_frames = R.sum() * A.shape[1] / max(1, len(R))
-        sung_frames = max(A.shape[1] // 2, A.shape[1] - int(max(0.0, paused.sum() - rest_frames)))
-        f = sung_frames / M.shape[1]
-        M = stretch(M, sung_frames)
-        k = max(1, -(-A.shape[1] // MAX_FRAMES))
-        A, M = smooth(pool(A, k), max(3, 9 // k)), smooth(pool(M, k), max(3, 9 // k))
-        in_pause = (pool(P[None, :], k)[0][:A.shape[1]] > 0.5) | (pool(H[None, :], k)[0][:A.shape[1]] > 0.5)
-        hold = np.where(in_pause, HOLD_PAUSE, HOLD_COST)
-        adv = np.where(in_pause, ADV_PAUSE, 0.0)
-        score_sings = 1.0 - pool(stretch(R[None, :], sung_frames), k)[0][:M.shape[1]]
+        A, M, hold, adv, score_sings, k, f, lead, end, paused = span_inputs(
+            A_all, P_all, H_all, s0, e0, M1, rests, per, head, tail)
         if paused.any():
             say(f"pauses in {s0:.1f}-{e0:.1f} s:", " ".join(
                 f"{s0 + x / FPS:.1f}-{s0 + y / FPS:.1f}" for x, y in spans_of([(i, 0) for i in np.flatnonzero(paused)])))
@@ -872,5 +908,96 @@ def main() -> None:
     say(f"wrote {a.out}: audio.mp3 ({duration:.1f} s), timing.json, check.wav")
 
 
+# The cheap pass (eeron-omat-taskit#414): every song on every stretch of a concert, pooled to
+# TABLE_FRAMES a side, at the song's verse count by length and in every key, for its cost only.
+# On Joulu 2015-2018 the right song was among a stretch's 5 cheapest there wherever the stretch
+# held one song, in about a minute a concert against an hour for the full line-ups.
+TABLE_FRAMES = 1500
+_TABLE: dict = {}  # what the table's workers read, filled before they fork
+
+
+def table_cost(cut: dict, song: dict, verses: int, max_frames: int) -> tuple[float, int]:
+    """main()'s line-up cost per frame and key for this cut, song and verse count, nothing else."""
+    spans = verse_spans(cut["quiet"], cut["dt"], *cut["sung"], verses, lambda *w: None)
+    per, shift, cost_sum, cost_frames = verses // len(spans), None, 0.0, 0
+    for s0, e0 in spans:
+        A, M, hold, adv, score_sings, *_ = span_inputs(cut["A"], cut["P"], cut["H"], s0, e0, song["M1"], song["rests"],
+                                                       per, *song["edges"], max_frames)
+        cost, shift, _ = line_up(A, M, shift, hold, adv, score_sings)
+        cost_sum, cost_frames = cost_sum + cost, cost_frames + M.shape[1]
+    return round(cost_sum / cost_frames, 4), (shift if shift <= 6 else shift - 12)
+
+
+def _table_cut(i: int) -> dict:
+    s, e = _TABLE["stretches"][i]
+    with tempfile.TemporaryDirectory(prefix="align-table.") as folder:
+        return cut_features(read_cut(_TABLE["concert"], s, e - s, os.path.join(folder, "audio.mp3")))
+
+
+def _table_cell(job: tuple[int, str]) -> dict:
+    i, slug = job
+    (s, e), song = _TABLE["stretches"][i], _TABLE["songs"][slug]
+    verses = max(1, round((e - s) / song["one"]))
+    cost, transpose = table_cost(_TABLE["cuts"][i], song, verses, _TABLE["max_frames"])
+    if not np.isfinite(cost):
+        raise ValueError(f"{slug} on {s:g}-{e:g}: no cost")
+    return {"start": s, "end": e, "song": slug, "verses": verses, "cost": cost, "transpose": transpose}
+
+
+def _results(pool, fn, jobs: list, timeout: float) -> list:
+    """fn over jobs in the pool, in order; any job that raises or takes over timeout s stops it all."""
+    it = pool.imap(fn, jobs)
+    return [it.next(timeout) for _ in jobs]
+
+
+def table_main(argv: list[str]) -> None:
+    """align.py table --concert C --stretch S-E ... --song DIR ... --out OUT.json: the cheap pass."""
+    import multiprocessing
+    ap = argparse.ArgumentParser(prog="align.py table", description=table_main.__doc__)
+    ap.add_argument("--concert", required=True)
+    ap.add_argument("--stretch", action="append", required=True, metavar="S-E", help="seconds into the concert")
+    ap.add_argument("--song", action="append", required=True, help="a folder with score.mid and timing.json; "
+                                                                    "its name is the song's name in the table")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--max-frames", type=int, default=TABLE_FRAMES)
+    ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+    ap.add_argument("--timeout", type=float, default=600, help="seconds one stretch or one line-up may take")
+    a = ap.parse_args(argv)
+    stretches = []
+    for x in a.stretch:
+        s, _, e = x.partition("-")
+        try:
+            stretches.append((float(s), float(e)))
+        except ValueError:
+            ap.error(f"--stretch {x}: not S-E")
+        if not 0 <= stretches[-1][0] < stretches[-1][1]:
+            ap.error(f"--stretch {x}: the end must come after the start")
+    songs = {}
+    for d in a.song:
+        timing = json.load(open(os.path.join(d, "timing.json")))
+        M1, rests = score_chroma(os.path.join(d, "score.mid"), timing["duration"])
+        p = timing["points"]
+        songs[os.path.basename(os.path.normpath(d))] = {"M1": M1, "rests": rests, "edges": score_edges(rests),
+                                                         "one": max(1.0, p[-1][0] - p[0][0])}
+    if len(songs) != len(a.song):
+        ap.error("two --song folders have the same name")
+    _TABLE.update(concert=a.concert, stretches=stretches, songs=songs, max_frames=a.max_frames)
+    # Nothing is written unless every cell has a cost: a missing one must not rank a song out.
+    ctx = multiprocessing.get_context("fork")
+    with ctx.Pool(a.workers) as pool:
+        _TABLE["cuts"] = _results(pool, _table_cut, list(range(len(stretches))), a.timeout)
+    with ctx.Pool(a.workers) as pool:  # forked again, so every worker has every cut
+        cells = _results(pool, _table_cell, [(i, s) for i in range(len(stretches)) for s in songs], a.timeout)
+    part = f"{a.out}.{os.getpid()}.part"
+    with open(part, "w") as f:
+        json.dump({"version": 1, "max_frames": a.max_frames, "cells": cells}, f)
+    os.replace(part, a.out)
+    print(f"wrote {a.out}: {len(stretches)} stretches x {len(songs)} songs")
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:2] == ["table"]:
+        table_main(sys.argv[2:])
+    else:
+        main()
