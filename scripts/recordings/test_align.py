@@ -611,5 +611,52 @@ class Parts(unittest.TestCase):
         self.assertTrue(any("bar 2 " in x for x in asks(kept)), kept["said"])
         self.assertEqual(asks(spread), asks(kept))
 
+
+class Keys(unittest.TestCase):
+    """--keys: line_up tries only the keys asked, in the usual order (eeron-omat-taskit#409)."""
+
+    def setUp(self):
+        rng = np.random.default_rng(1)
+        self.M = rng.random((13, 40))
+        self.A = self.M.copy()
+        self.A[:12] = np.roll(self.M[:12], 5, axis=0)  # sung 5 semitones up from the printed key
+        n = self.A.shape[1]
+        self.args = (np.full(n, 0.1), np.zeros(n), np.ones(self.M.shape[1]))
+
+    def test_parse(self):
+        self.assertEqual(align.keys_of("-3,-2,-1,0,1,2,3"), {9, 10, 11, 0, 1, 2, 3})
+        self.assertEqual(align.keys_of("-6"), align.keys_of("6"))
+        for bad in ("", "1,,2", "x", "12", "-12"):
+            with self.assertRaises(Exception, msg=bad):
+                align.keys_of(bad)
+
+    def test_best_key_on_the_list_gives_the_same_line_up(self):
+        full = align.line_up(self.A, self.M, None, *self.args)
+        self.assertEqual(full[1], 5)
+        some = align.line_up(self.A, self.M, None, *self.args, keys=align.keys_of("3,4,5,6"))
+        self.assertEqual((full[0], full[1]), (some[0], some[1]))
+        self.assertTrue(np.array_equal(full[2], some[2]))
+
+    def test_best_key_off_the_list_is_not_tried(self):
+        full = align.line_up(self.A, self.M, None, *self.args)
+        some = align.line_up(self.A, self.M, None, *self.args, keys=align.keys_of("-3,-2,-1,0,1,2,3"))
+        self.assertIn(some[1], {9, 10, 11, 0, 1, 2, 3})
+        self.assertGreater(some[0], full[0])
+
+    def test_a_given_shift_ignores_the_list(self):
+        """Later spans reuse the first span's key: keys only narrows the first span's search."""
+        got = align.line_up(self.A, self.M, 5, *self.args, keys=align.keys_of("0"))
+        self.assertEqual(got[1], 5)
+
+    def test_command_line(self):
+        with mock.patch.object(sys, "argv", ["align.py", "--concert", "c", "--start", "0", "--end", "1",
+                                             "--song", "s", "--song-prefix", "p", "--out", "o",
+                                             "--keys=-3,-2,-1,0,1,2,3"]), \
+                mock.patch.object(os, "makedirs", side_effect=SystemExit("parsed")):
+            with self.assertRaises(SystemExit) as stop:
+                align.main()
+        self.assertEqual(str(stop.exception), "parsed")
+
+
 if __name__ == "__main__":
     unittest.main()

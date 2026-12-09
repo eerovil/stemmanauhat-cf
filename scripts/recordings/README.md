@@ -44,6 +44,9 @@ before Eero has listened to it:
   try it again. Ask Eero the order when the score does not
   show it; try the ones he names and keep the cleanest check. A verse's last bar is left out of this check: it may hold
   the pause before the next verse, or the cut's end clips its held note.
+- `--keys=-3,-2,-1,0,1,2,3` tries only those keys (semitones from the printed key, as the check's
+  `transpose`) instead of all 12, which makes a run faster. A song sung in a key off the list gets a
+  worse fit, so a cut by hand leaves it out. The concert finder in the private repository passes it.
 - Too many two-bar pieces ran over 1.5 times faster or slower than the song's own speed: 6% of
   the pieces too fast, or 15% too slow. Two bars together, so one held note or breath does not
   count. A score squeezed or stretched over the wrong music (a missing repeat, an interlude, a
