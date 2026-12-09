@@ -5,6 +5,8 @@ Run with the align venv (README section 1), from the repository root:
 """
 
 import json
+import atexit
+import shutil
 import os
 import subprocess
 import sys
@@ -23,7 +25,9 @@ sys.path.insert(0, HERE)
 # numba's compiled _dtw goes to a folder of the tests' own: one cached here, by the module name
 # "align", made every later `python -I align.py` run fail on "No module named 'align'" when it
 # loaded it from __pycache__ (eeron-omat-taskit#409: a whole concert run failed that way).
-os.environ.setdefault("NUMBA_CACHE_DIR", tempfile.mkdtemp(prefix="align-test-numba."))
+if "NUMBA_CACHE_DIR" not in os.environ:
+    os.environ["NUMBA_CACHE_DIR"] = tempfile.mkdtemp(prefix="align-test-numba.")
+    atexit.register(shutil.rmtree, os.environ["NUMBA_CACHE_DIR"], ignore_errors=True)
 import align  # noqa: E402
 
 SR = 22050

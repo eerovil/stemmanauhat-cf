@@ -626,7 +626,7 @@ def main() -> None:
     ap.add_argument("--form", help="the bars in the order sung, as the site numbers them, when only part of "
                                    "the song is repeated: 1-24,9-24 (with --verses 1); on a score with its own repeats, "
                                    "bars count in play order")
-    ap.add_argument("--keys", type=keys_of, metavar="=K,K,...",
+    ap.add_argument("--keys", type=keys_of, metavar="K,K,...",
                     help="only try these keys, in semitones from the printed one, as the check's transpose: "
                          "--keys=-3,-2,-1,0,1,2,3 (with =, since the list starts with a minus); default all 12")
     a = ap.parse_args()
