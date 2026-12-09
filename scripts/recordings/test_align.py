@@ -507,6 +507,7 @@ class Parts(unittest.TestCase):
             free = align.free_to_pass(midi, rests)
         at = lambda s: free[int(s * align.FPS)]
         self.assertEqual([at(0.2), at(0.6), at(1.5), at(2.2), at(2.6), at(3.5)], [1, 0, 1, 0, 1, 1])
+        self.assertEqual([at(2.0), at(4.0), at(6.0)], [0, 0, 0])  # the frame main() reads for a note's own start
 
     def test_pool_keeps_the_silence_row(self):
         self.assertEqual(align.pool(np.ones((13, 10)), 3).shape, (13, 3))

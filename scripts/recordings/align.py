@@ -284,9 +284,11 @@ def free_to_pass(midi: str, rests: np.ndarray) -> np.ndarray:
     starts = np.unique([n.start for i in pretty_midi.PrettyMIDI(midi).instruments for n in i.notes])
     if not len(starts):
         return rests
-    t = np.arange(len(rests)) / FPS
-    last = np.searchsorted(starts, t + 1e-6) - 1
-    return np.maximum(rests, (last >= 0) & (t - starts[np.maximum(last, 0)] > HELD_AFTER))
+    # The frame main() reads for a beat at that moment; a MIDI tick can put the note up to 2.5 ms after its beat.
+    starts = np.unique((np.maximum(0, starts - 0.003) * FPS).astype(int))
+    t = np.arange(len(rests))
+    last = np.searchsorted(starts, t, side="right") - 1
+    return np.maximum(rests, (last >= 0) & (t - starts[np.maximum(last, 0)] > HELD_AFTER * FPS))
 
 
 def play_bars(points: list) -> list[int]:
