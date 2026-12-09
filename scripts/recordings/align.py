@@ -28,6 +28,7 @@ Bars whose notes tell little about where they are sung keep the tempo of the cle
 around them (eeron-omat-taskit#358).
 """
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -656,8 +657,8 @@ def main() -> None:
     length = a.end - a.start
     # The samples are read back from the MP3, also with --no-audio: a straight decode of the concert
     # gives other samples, so another line-up (eeron-omat-taskit#409).
-    with tempfile.TemporaryDirectory(prefix="align-audio.") as tmp:
-        mp3 = os.path.join(tmp if a.no_audio else a.out, "audio.mp3")
+    with tempfile.TemporaryDirectory(prefix="align-audio.") if a.no_audio else contextlib.nullcontext(a.out) as folder:
+        mp3 = os.path.join(folder, "audio.mp3")
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(a.start), "-t", str(length), "-i", a.concert,
                         "-ac", "2", "-b:a", "160k", mp3], check=True)
         y, _ = librosa.load(mp3, sr=SR)
