@@ -114,8 +114,8 @@ UNCLEAR = -0.04
 # length. A bar line is now a place where the tempo may change only when the music before and after
 # it, sung at one tempo instead, would match worse by over TEMPO_GAIN (cosine distance times seconds
 # of recording). On 286 published cuts, with it and without: the mean of each cut's median step of
-# tempo from bar to bar went from 12.5% to 1.8%, the score notes that moved over 0.15 s landed nearer to
-# where the recording's notes start (onset strength, which the line-up does not use) in 217 of 268
+# tempo from bar to bar went from 12.5% to 1.9%, the score notes that moved over 0.15 s landed nearer to
+# where the recording's notes start (onset strength, which the line-up does not use) in 216 of 268
 # cuts, and no cut's ASK lines changed. 0.02-0.1 did about as well; at 0.5 the gain was gone.
 TEMPO_GAIN = 0.1
 # A wait the line-up paid HOLD_COST for, this long in seconds, keeps its bar as a stop does: through
