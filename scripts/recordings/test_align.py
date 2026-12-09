@@ -621,6 +621,12 @@ class Parts(unittest.TestCase):
                 span=(1.0, 12.0))
         self.assertTrue(any(y - x >= align.WAIT_MIN and x < 8 and y > 5 for x, y in given), given)
 
+    def test_short_breath_between_verses_stays(self):
+        """A breath too short for stops() (0.6 s) is still a pause for the tempo steps: verse 2 starts
+        where the choir does, not halfway into the breath (the review of #199)."""
+        _, bars = run([silence(1.5), sung(2.0), silence(0.6), sung(2.0), silence(1)], 2)
+        self.assertLess(abs(bars[4] - 10.1), 0.1, bars)
+
     def test_one_tempo_inside_a_bar(self):
         """Beats rushed and then dragged inside a bar of the right length go even (Matkustaja bar 69);
         beats the recording really holds stay."""

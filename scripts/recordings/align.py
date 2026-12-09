@@ -907,7 +907,9 @@ def main() -> None:
     # The checks below read the line-up's own bar lengths: an even spread must not hide a bar that
     # met nothing that fits (#183's helper checks).
     matched = [round(max(0.0, times[i] - a.lead), 3) for i in bar_at]
-    kept = [*pause_spans, *waits]
+    # A breath between verses may be too short for stops(); verse_spans() found it all the same.
+    breaths = [(e, s) for (_, e), (s, _) in zip(spans, spans[1:])]
+    kept = [*pause_spans, *waits, *breaths]
     times, runs = steady(times, at_score, bar_at, clear, kept)
     if runs:
         per_verse = max(1, len(bar_at) // a.verses)
