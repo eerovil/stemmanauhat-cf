@@ -372,15 +372,17 @@ def speed_lines(fast: list[tuple[int, float]], slow: list[tuple[int, float]], pi
 
 
 @numba.njit(cache=True)
-def _dtw(C, hold, adv, sung):
+def _dtw(C, hold, adv, sung, D, S):
     """Dynamic time warping over the cost matrix C (score frames x recording frames) with the steps
     (1,1), (1,2), (2,1) and a hold (0,1): the recording goes on while the score stands, at hold[j].
     Every cell also pays its own cost: making a held frame free in a silent pause let the score
     hold anywhere, and moved Psalmi 23 bar 21 back before its pause (#181's helper checks).
-    A step that moves the score on costs adv[j] * sung[i] more. Returns the cost and the path."""
+    A step that moves the score on costs adv[j] * sung[i] more. Returns the cost and the path.
+    D (float64) and S (int8), C's shape, are work space the caller reuses from key to key: a new
+    pair per key was most of a run's system time (eeron-omat-taskit#409)."""
     n, m = C.shape
-    D = np.full((n, m), np.inf)
-    S = np.zeros((n, m), np.int8)
+    D[:] = np.inf
+    S[:] = 0
     D[0, 0] = C[0, 0]
     for i in range(n):
         for j in range(m):
@@ -572,12 +574,17 @@ def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, a
     hold still while the recording goes on, at hold[j] per recording frame, and moving it on costs
     adv[j] more where the score sings (sings[i] 1)."""
     best = None
+    # One set of tables for every key, filled again in place: the same numbers in the same order.
+    X = M.copy()
+    At = A.T
+    C = np.empty((M.shape[1], A.shape[1]))
+    D, S = np.empty_like(C), np.empty(C.shape, np.int8)
+    hold, adv, sings = (np.ascontiguousarray(v, dtype=np.float64) for v in (hold, adv, sings))
     for sh in range(12) if shift is None else [shift]:
-        X = M.copy()
         X[:12] = np.roll(M[:12], sh, axis=0)  # the pitch classes only, not the silence row
-        C = np.nan_to_num(cdist(X.T, A.T, metric="cosine"), nan=1.0)
-        cost, path = _dtw(np.ascontiguousarray(C), np.ascontiguousarray(hold, dtype=np.float64),
-                          np.ascontiguousarray(adv, dtype=np.float64), np.ascontiguousarray(sings, dtype=np.float64))
+        cdist(X.T, At, metric="cosine", out=C)
+        np.nan_to_num(C, copy=False, nan=1.0)
+        cost, path = _dtw(C, hold, adv, sings, D, S)
         if best is None or cost < best[0]:
             best = (cost, sh, np.array(path[::-1]))
     return best
