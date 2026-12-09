@@ -114,13 +114,20 @@ UNCLEAR = -0.04
 # length. A bar line is now a place where the tempo may change only when the music before and after
 # it, sung at one tempo instead, would match worse by over TEMPO_GAIN (cosine distance times seconds
 # of recording). On 286 published cuts, with it and without: the mean of each cut's median step of
-# tempo from bar to bar went from 12.5% to 1.9%, the score notes that moved over 0.15 s landed nearer to
-# where the recording's notes start (onset strength, which the line-up does not use) in 216 of 268
-# cuts, and no cut's ASK lines changed. 0.02-0.1 did about as well; at 0.5 the gain was gone.
+# tempo from bar to bar went from 12.5% to 3.1%, the score notes that moved over 0.15 s landed
+# nearer to where the recording's notes start (onset strength, which the line-up does not use) in 214
+# of 265 cuts, and no cut's ASK lines changed. At 0.03 (with short pauses kept in both steps) more
+# cuts improved (231 of 265), but the tempo changed half as much again (4.8%); at 0.5 the gain was gone.
 TEMPO_GAIN = 0.1
 # A wait the line-up paid HOLD_COST for, this long in seconds, keeps its bar as a stop does: through
 # an interlude no tempo matches, so the rule above would see nothing to lose and run through it.
 WAIT_MIN = 1.0
+# A stop too short for stops() that the score lacks, mid-song, earns under 0.1 points (median 0.05), so
+# the rule alone would even it out; Eero wants them kept (2026-12-09). See short_pauses(): dB under the
+# singing around it, the least length in seconds, and how near the line-up's point must be. On the
+# same 286 cuts (about 1,330 such stops of 0.25-0.8 s) the singing resumed over 0.15 s further from the
+# score's note than without the rule at 67 stops, and at 14 with this; a limit of 0.4 s left 43.
+SHORT_DIP, SHORT_PAUSE, SHORT_NEAR = 12, 0.25, 0.15
 
 
 def smooth(chroma: np.ndarray, width: int = 9) -> np.ndarray:
@@ -629,6 +636,32 @@ def stops(db: np.ndarray, P: np.ndarray, H: np.ndarray) -> list[tuple[float, flo
     return out
 
 
+def short_pauses(db: np.ndarray, times: list[float], score: list[float], rests: np.ndarray,
+                 dur: float) -> list[tuple[float, float]]:
+    """The pauses too short for stops() that the score lacks, in seconds (from, end): a dip SHORT_DIP
+    dB under the singing just around it for SHORT_PAUSE s, where the score sings on, and after which
+    the line-up has a point where the singing resumes. The tempo steps keep their bars as they are."""
+    d = np.convolve(db, np.ones(3) / 3, "same")
+    near, half = int(1.5 * FPS), int(0.6 * FPS)
+    t, s = np.array(times), np.array(score)
+    out, i = [], int(t[0] * FPS) + 1
+    last = min(len(d), int(t[-1] * FPS))
+    while i < last:
+        loud = np.percentile(d[max(0, i - near):i + near], 80)
+        if d[i] >= loud - SHORT_DIP:
+            i += 1
+            continue
+        j = i
+        while j < last and d[j] < loud - SHORT_DIP + 2:
+            j += 1
+        at = int(float(np.interp((i + j) / 2 / FPS, t, s)) % dur * FPS)
+        if (j - i >= SHORT_PAUSE * FPS and np.abs(t - j / FPS).min() <= SHORT_NEAR
+                and rests[max(0, at - half):at + half].mean() < 0.1):
+            out.append((i / FPS, j / FPS))
+        i = j + 1
+    return out
+
+
 def line_up(A: np.ndarray, M: np.ndarray, shift: int | None, hold: np.ndarray, adv: np.ndarray,
             sings: np.ndarray, keys: set[int] | None = None):
     """The cheapest path between the score's chroma M and the recording's A, as a map from score
@@ -918,6 +951,8 @@ def main() -> None:
             return (f"verse {k // per_verse + 1} " if a.verses > 1 else "") + f"bar {marks[bar_at[k]][0] + 1}"
         say("kept the tempo through unclear bars:", ", ".join(
             where(k) if k == j else f"{where(k)} to {where(j)}" for k, j in runs))
+    # Only after steady(): in an unclear bar the line-up is no witness to where a short pause belongs.
+    kept += short_pauses(db, times, at_score, rests, dur)
     times = one_tempo(times, at_score, bar_at, kept, smooth(A_all), smooth(score_m), dur)
     points = [[round(max(0.0, t - a.lead), 3), m, b] for t, (m, b) in zip(times, marks)]
     bars = [p[0] for p in points if p[2] == 0.0]

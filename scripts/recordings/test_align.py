@@ -627,6 +627,20 @@ class Parts(unittest.TestCase):
         _, bars = run([silence(1.5), sung(2.0), silence(0.6), sung(2.0), silence(1)], 2)
         self.assertLess(abs(bars[4] - 10.1), 0.1, bars)
 
+    def test_short_pauses(self):
+        """A short stop mid-song counts where the score sings on and the line-up has a point where the
+        singing resumes; not where the score rests there, and not with every point elsewhere."""
+        db = np.zeros(int(10 * align.FPS))
+        db[int(3.0 * align.FPS):int(3.4 * align.FPS)] = -40
+        score = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        sings, rest = np.zeros(int(6 * align.FPS)), np.ones(int(6 * align.FPS))
+        held = [0.0, 1.0, 2.0, 3.4, 4.4, 5.4, 6.4]
+        (a, b), = align.short_pauses(db, held, score, sings, 6.0)
+        self.assertAlmostEqual(a, 3.0, delta=0.1)
+        self.assertAlmostEqual(b, 3.4, delta=0.1)
+        self.assertEqual(align.short_pauses(db, held, score, rest, 6.0), [])
+        self.assertEqual(align.short_pauses(db, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], score, sings, 6.0), [])
+
     def test_one_tempo_inside_a_bar(self):
         """Beats rushed and then dragged inside a bar of the right length go even (Matkustaja bar 69);
         beats the recording really holds stay."""
