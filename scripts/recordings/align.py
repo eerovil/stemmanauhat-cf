@@ -25,7 +25,8 @@ When no such pause shows near where a verse should end, the verses are lined up 
 Inside a verse the score may also stand still through a pause or a soft interlude it lacks,
 and a sung beat in a silent pause moves to where the singing resumes (eeron-omat-taskit#357).
 Bars whose notes tell little about where they are sung keep the tempo of the clear bars
-around them (eeron-omat-taskit#358).
+around them (eeron-omat-taskit#358), and the tempo changes at a bar line only where that makes
+the match clearly better (TEMPO_GAIN).
 
   python align.py table --concert concert.m4a --stretch 2036-2121 [--stretch ...] --song <dir> [--song ...] \
       --out table.json
@@ -36,6 +37,7 @@ concert (its workers are forked processes); it writes the table only when every 
 """
 import argparse
 import contextlib
+import functools
 import json
 import os
 import subprocess
@@ -106,6 +108,19 @@ STOP_AFTER = 0.5
 # got 2.54 s each, and the most any other cut's point moved was 0.98 s; at -0.03 more bars moved
 # (Ilmestys up to 2.6 s) with nothing that needed it.
 UNCLEAR = -0.04
+# A change of tempo must pay for itself (Eero, 2026-12-09). The path's steps make any speed from half to
+# double free, so the line-up followed every small gain: Matkustaja's bar 69 (Kevätkonsertti 2022)
+# went through two beats at 1.7 times its speed and the next three at 0.6, in a bar of the right
+# length. A bar line is now a place where the tempo may change only when the music before and after
+# it, sung at one tempo instead, would match worse by over TEMPO_GAIN (cosine distance times seconds
+# of recording). On 286 published cuts, with it and without: the mean of each cut's median step of
+# tempo from bar to bar went from 12.5% to 1.8%, the score notes that moved over 0.15 s landed nearer to
+# where the recording's notes start (onset strength, which the line-up does not use) in 217 of 268
+# cuts, and no cut's ASK lines changed. 0.02-0.1 did about as well; at 0.5 the gain was gone.
+TEMPO_GAIN = 0.1
+# A wait the line-up paid HOLD_COST for, this long in seconds, keeps its bar as a stop does: through
+# an interlude no tempo matches, so the rule above would see nothing to lose and run through it.
+WAIT_MIN = 1.0
 
 
 def smooth(chroma: np.ndarray, width: int = 9) -> np.ndarray:
@@ -543,6 +558,44 @@ def steady(times: list[float], score: list[float], starts: list[int], clear: np.
     return out, runs
 
 
+def one_tempo(times: list[float], score: list[float], starts: list[int], pauses: list[tuple[float, ...]],
+              A: np.ndarray, M: np.ndarray, dur: float) -> list[float]:
+    """The points' recording times with the tempo changing only where that pays (TEMPO_GAIN): the bar
+    lines are dropped as places of change one by one, the cheapest first, and the points between two
+    that stay go evenly by score time. A bar left on its own keeps its beats only when they pay too.
+    A bar with a stop or a wait in it (pauses) stays as it is. times, score, starts, A, M and dur are as in clarity()."""
+    An = A / (np.linalg.norm(A, axis=0, keepdims=True) + 1e-12)
+    Mn = M / (np.linalg.norm(M, axis=0, keepdims=True) + 1e-12)
+    t, s = np.array(times), np.array(score)
+    # bar lines in score order; the cut's last point closes the last bar
+    lines = [i for n, i in enumerate([*starts, len(t) - 1]) if n == 0 or s[i] > s[starts[n - 1]]]
+
+    def misfit(a: int, b: int, own: bool = False) -> float:
+        """How badly the recording from point a to point b matches the score there, at one tempo or
+        (own) at the points' own times."""
+        j = np.arange(int(t[a] * FPS), max(int(t[a] * FPS) + 1, int(t[b] * FPS)))
+        at = np.interp(j / FPS, t[a:b + 1], s[a:b + 1]) if own else np.interp(j / FPS, [t[a], t[b]], [s[a], s[b]])
+        i = np.minimum((at % dur * FPS).astype(int), Mn.shape[1] - 1)
+        return float((1 - (An[:, np.minimum(j, An.shape[1] - 1)] * Mn[:, i]).sum(axis=0)).sum() / FPS)
+
+    stopped = {(a, b) for a, b in zip(lines, lines[1:]) if any(p[0] < t[b] and p[1] > t[a] for p in pauses)}
+    fixed = {lines[0], lines[-1]} | {i for bar in stopped for i in bar}
+    bars = set(zip(lines, lines[1:]))
+    fit = functools.lru_cache(maxsize=None)(misfit)
+    keep = list(lines)
+    while True:
+        gains = [(fit(a, b) - fit(a, i) - fit(i, b), i) for a, i, b in zip(keep, keep[1:], keep[2:]) if i not in fixed]
+        if not gains or min(gains)[0] > TEMPO_GAIN:
+            break
+        keep.remove(min(gains)[1])
+    out = t.copy()
+    for a, b in zip(keep, keep[1:]):
+        if (a, b) in stopped or ((a, b) in bars and fit(a, b) - misfit(a, b, own=True) > TEMPO_GAIN):
+            continue
+        out[a:b] = np.interp(s[a:b], [s[a], s[b]], [t[a], t[b]])
+    return [float(x) for x in out]
+
+
 def stops(db: np.ndarray, P: np.ndarray, H: np.ndarray) -> list[tuple[float, float, float]]:
     """The pauses where the choir stops, in seconds (from, end, where the singing stops): the silent runs, and the soft dips that are
     under QUIET_DB for STOP_QUIET s and STOP_SHARE of their length. Sydämeni laulu stops for about a
@@ -790,7 +843,7 @@ def main() -> None:
 
     # Each span holds one verse, or all of them; the first span picks the key for the rest.
     per = a.verses // len(spans)
-    maps, shift, cost_sum, cost_frames = [], None, 0.0, 0
+    maps, waits, shift, cost_sum, cost_frames = [], [], None, 0.0, 0
     for n, (s0, e0) in enumerate(spans):
         A, M, hold, adv, score_sings, k, f, lead, end, paused = span_inputs(
             A_all, P_all, H_all, s0, e0, M1, rests, per, head, tail)
@@ -806,6 +859,9 @@ def main() -> None:
         np.minimum.at(first, idx, rec_t)  # where the score holds, it moves on when the recording does
         r = np.maximum.accumulate(first)
         r[0] = s0  # the first note where the singing starts
+        left = np.zeros(len(u))
+        np.maximum.at(left, idx, rec_t)
+        waits += [(x, y) for x, y in zip(first, left) if y - x >= WAIT_MIN]
         # The rests left out go into the quiet before and after, at the span's own speed, but never
         # past the span before or after it (or the cut's ends): a short pause squeezes them.
         floor = spans[n - 1][1] if n else 0.0
@@ -859,6 +915,7 @@ def main() -> None:
             return (f"verse {k // per_verse + 1} " if a.verses > 1 else "") + f"bar {marks[bar_at[k]][0] + 1}"
         say("kept the tempo through unclear bars:", ", ".join(
             where(k) if k == j else f"{where(k)} to {where(j)}" for k, j in runs))
+    times = one_tempo(times, at_score, bar_at, [*pause_spans, *waits], smooth(A_all), smooth(score_m), dur)
     points = [[round(max(0.0, t - a.lead), 3), m, b] for t, (m, b) in zip(times, marks)]
     bars = [p[0] for p in points if p[2] == 0.0]
     lengths = list(np.diff(bars)) + [at(a.verses - 1, dur) - a.lead - bars[-1]]  # the last bar runs to the song's end

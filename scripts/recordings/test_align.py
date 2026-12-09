@@ -592,6 +592,35 @@ class Parts(unittest.TestCase):
                                 np.array([1, -1, 1, 1.0]), [])
         np.testing.assert_allclose(times, [0.0, 1.0, 1.5, 2.0, 3.0])
 
+    def test_one_tempo(self):
+        m, score, starts = self.steady_song()
+        # small wobbles at the bar lines pay nothing: one tempo from end to end
+        wobbly = [0.0, 1.08, 1.94, 3.07, 3.95, 5.04, 6.0]
+        np.testing.assert_allclose(align.one_tempo(wobbly, score, starts, [], m, m, 6.0), score, atol=1e-9)
+        # the same song sung at half speed from bar 4 on: the change there pays, and stays
+        slow = np.concatenate([m[:, :int(3 * align.FPS)], np.repeat(m[:, int(3 * align.FPS):], 2, axis=1)], axis=1)
+        heard = [0.0, 1.0, 2.0, 3.0, 5.0, 7.0, 9.0]
+        late = [0.0, 1.06, 1.95, 3.0, 5.08, 6.93, 9.0]
+        np.testing.assert_allclose(align.one_tempo(late, score, starts, [], slow, m, 6.0), heard, atol=1e-9)
+        # a bar with a stop in it stays, and so do its two bar lines
+        times = align.one_tempo(wobbly, score, starts, [(2.2, 2.6, 2.2)], m, m, 6.0)
+        self.assertEqual(times[2:4], wobbly[2:4])
+        np.testing.assert_allclose(times[1], wobbly[2] / 2)
+
+    def test_one_tempo_inside_a_bar(self):
+        """Beats rushed and then dragged inside a bar of the right length go even (Matkustaja bar 69);
+        beats the recording really holds stay."""
+        m, _, _ = self.steady_song()
+        score = [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0, 5.0, 6.0]
+        starts = [0, 1, 5, 6, 7, 8]
+        rushed = [0.0, 1.0, 1.2, 1.44, 1.72, 2.0, 3.0, 4.0, 5.0, 6.0]
+        np.testing.assert_allclose(align.one_tempo(rushed, score, starts, [], m, m, 6.0), score, atol=1e-9)
+        # bar 2's last beat is held 2 s more
+        at = lambda x: int(x * align.FPS)
+        held = np.concatenate([m[:, :at(1.75)], np.repeat(m[:, at(1.8):at(1.8) + 1], at(2.25), axis=1), m[:, at(2):]], axis=1)
+        times = [0.0, 1.0, 1.25, 1.5, 1.75, 4.0, 5.0, 6.0, 7.0, 8.0]
+        np.testing.assert_allclose(align.one_tempo(times, score, starts, [], held, m, 6.0), times, atol=1e-9)
+
     def test_checks_read_the_line_up_not_the_spread(self):
         """Through main: bar 2 is held 7 s where the score gives it 2 s, and the checks ask about it.
         Marked unclear, bars 2-3 are spread evenly: the saved bar lengths change, but what the checks
