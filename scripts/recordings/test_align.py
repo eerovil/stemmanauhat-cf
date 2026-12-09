@@ -20,6 +20,10 @@ import soundfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+# numba's compiled _dtw goes to a folder of the tests' own: one cached here, by the module name
+# "align", made every later `python -I align.py` run fail on "No module named 'align'" when it
+# loaded it from __pycache__ (eeron-omat-taskit#409: a whole concert run failed that way).
+os.environ.setdefault("NUMBA_CACHE_DIR", tempfile.mkdtemp(prefix="align-test-numba."))
 import align  # noqa: E402
 
 SR = 22050
