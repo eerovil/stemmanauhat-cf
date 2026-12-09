@@ -78,6 +78,16 @@ timing.json, and publishing refuses a cut lined up with another version than the
 Line it up with the version live now. Republishing the song hides its recordings until each is
 lined up and published again, because its bars may have changed.
 
+### Which song is on which stretch: the cheap pass
+
+`align.py table --concert <file> --stretch S-E ... --song <dir> ... --out table.json` lines every
+song up on every stretch in one process, at the song's verse count by length and pooled to 1500
+frames a side, and writes only the cost per frame and the key of each pair. A song finder uses it to choose which few songs get a full run on a stretch
+(eerovil/eeron-omat-taskit#414). Its costs are on another scale than a full run's, so compare them
+only with each other. The file is written only when every pair has a cost (an earlier `--out` is
+removed first); a pair that fails, or a wait of over `--timeout` seconds for the next result, stops
+the run with no file.
+
 ## 2. Publish
 
 ```sh
