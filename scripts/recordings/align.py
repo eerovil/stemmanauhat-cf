@@ -28,9 +28,11 @@ Bars whose notes tell little about where they are sung keep the tempo of the cle
 around them (eeron-omat-taskit#358).
 """
 import argparse
+import contextlib
 import json
 import os
 import subprocess
+import tempfile
 import warnings
 
 import librosa
@@ -629,6 +631,9 @@ def main() -> None:
     ap.add_argument("--keys", type=keys_of, metavar="K,K,...",
                     help="only try these keys, in semitones from the printed one, as the check's transpose: "
                          "--keys=-3,-2,-1,0,1,2,3 (with =, since the list starts with a minus); default all 12")
+    ap.add_argument("--no-audio", action="store_true",
+                    help="write timing.json only: audio.mp3 goes to a temporary folder that is removed, and "
+                         "check.wav is not made (a try whose cut nobody listens to)")
     a = ap.parse_args()
     said: list[str] = []
 
@@ -643,15 +648,20 @@ def main() -> None:
     os.makedirs(a.out, exist_ok=True)
     # An earlier run's timing.json goes first: a run that fails after the new audio.mp3 is written
     # must not leave the old timing (and its clean check) beside it for publishing (review of #179).
-    try:
-        os.remove(os.path.join(a.out, "timing.json"))
-    except FileNotFoundError:
-        pass
+    # With --no-audio an earlier run's audio goes too: it would not be the cut this timing.json is for.
+    for name in ["timing.json"] + (["audio.mp3", "check.wav"] if a.no_audio else []):
+        try:
+            os.remove(os.path.join(a.out, name))
+        except FileNotFoundError:
+            pass
     length = a.end - a.start
-    mp3 = os.path.join(a.out, "audio.mp3")
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(a.start), "-t", str(length), "-i", a.concert,
-                    "-ac", "2", "-b:a", "160k", mp3], check=True)
-    y, _ = librosa.load(mp3, sr=SR)
+    # The samples are read back from the MP3, also with --no-audio: a straight decode of the concert
+    # gives other samples, so another line-up (eeron-omat-taskit#409).
+    with tempfile.TemporaryDirectory(prefix="align-audio.") if a.no_audio else contextlib.nullcontext(a.out) as folder:
+        mp3 = os.path.join(folder, "audio.mp3")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(a.start), "-t", str(length), "-i", a.concert,
+                        "-ac", "2", "-b:a", "160k", mp3], check=True)
+        y, _ = librosa.load(mp3, sr=SR)
     duration = len(y) / SR
 
     quiet, applause, dt = quiet_runs(y)
@@ -848,6 +858,9 @@ def main() -> None:
                      "bar_lengths": [round(float(x), 2) for x in lengths], "said": said}}
     with open(os.path.join(a.out, "timing.json"), "w") as f:
         json.dump(out, f)
+    if a.no_audio:
+        say(f"wrote {a.out}: timing.json ({duration:.1f} s)")
+        return
 
     click = np.zeros_like(y)
     n = int(0.03 * SR)

@@ -47,6 +47,9 @@ before Eero has listened to it:
 - `--keys=-3,-2,-1,0,1,2,3` tries only those keys (semitones from the printed key, as the check's
   `transpose`) instead of all 12, which makes a run faster. A song sung in a key off the list gets a
   worse fit, so a cut by hand leaves it out.
+- `--no-audio` writes `timing.json` only, for a try nobody listens to: `audio.mp3` is made in a
+  temporary folder and removed, and `check.wav` is not made. `timing.json` is the same byte for
+  byte as without it.
 - Too many two-bar pieces ran over 1.5 times faster or slower than the song's own speed: 6% of
   the pieces too fast, or 15% too slow. Two bars together, so one held note or breath does not
   count. A score squeezed or stretched over the wrong music (a missing repeat, an interlude, a
