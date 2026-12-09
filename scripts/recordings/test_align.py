@@ -666,5 +666,46 @@ class Keys(unittest.TestCase):
         self.assertEqual(str(stop.exception), "parsed")
 
 
+class NoAudio(unittest.TestCase):
+    def test_same_timing_and_no_audio_left(self):
+        """--no-audio writes the same timing.json byte for byte, removes an earlier run's audio, and
+        leaves no temporary folder behind (eeron-omat-taskit#409)."""
+        with tempfile.TemporaryDirectory() as d:
+            song = os.path.join(d, "song")
+            os.mkdir(song)
+            score(song, 0.0, (0,), BAR, 0.05)
+            wav = os.path.join(d, "concert.wav")
+            y = np.concatenate([silence(1), sung(2.0), silence(1)])
+            soundfile.write(wav, y, SR)
+            tmp = os.path.join(d, "tmp")
+            os.mkdir(tmp)
+            files = {}
+            for name, extra in (("with", []), ("without", ["--no-audio"])):
+                out = os.path.join(d, name)
+                os.mkdir(out)
+                for stale in ("audio.mp3", "check.wav"):  # an earlier run's audio in the same folder
+                    open(os.path.join(out, stale), "w").close()
+                printed = subprocess.run(
+                    [sys.executable, os.path.join(HERE, "align.py"), "--concert", wav, "--start", "0",
+                     "--end", str(len(y) / SR), "--song", song, "--song-prefix", "songs/test/song/1/",
+                     "--out", out, *extra], capture_output=True, text=True, check=True,
+                    env={**os.environ, "TMPDIR": tmp}).stdout
+                files[name] = sorted(os.listdir(out))
+                said = json.load(open(os.path.join(out, "timing.json")))["check"]["said"]
+                self.assertEqual(printed.splitlines()[:-1], said)
+            self.assertEqual(files, {"with": ["audio.mp3", "check.wav", "timing.json"], "without": ["timing.json"]})
+            self.assertEqual(open(os.path.join(d, "with", "timing.json"), "rb").read(),
+                             open(os.path.join(d, "without", "timing.json"), "rb").read())
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_command_line(self):
+        with mock.patch.object(sys, "argv", ["align.py", "--concert", "c", "--start", "0", "--end", "1",
+                                             "--song", "s", "--song-prefix", "p", "--out", "o", "--no-audio"]), \
+                mock.patch.object(os, "makedirs", side_effect=SystemExit("parsed")):
+            with self.assertRaises(SystemExit) as stop:
+                align.main()
+        self.assertEqual(str(stop.exception), "parsed")
+
+
 if __name__ == "__main__":
     unittest.main()
