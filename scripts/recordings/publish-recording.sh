@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publish one song's cut of a concert recording (eerovil/eeron-omat-taskit#344) to the live site
-# (or the local one with --local). <dir> is what align.py wrote. See README.md here.
+# (or the local one with --local). <dir> is what song-app's align.py wrote. See README.md here.
 #
 #   ./scripts/recordings/publish-recording.sh [--local] <choir> <slug> <id> "<name>" <YYYY-MM-DD|-> <dir> [--asked]
 #

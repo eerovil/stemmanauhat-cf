@@ -1,6 +1,0 @@
-numpy
-librosa
-pretty_midi
-soundfile
-numba
-scipy

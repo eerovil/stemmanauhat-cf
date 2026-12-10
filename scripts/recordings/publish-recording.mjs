@@ -7,7 +7,7 @@
 // A cut whose line-up asked (an `ASK:` line in timing.json's check) is refused until Eero has
 // listened to it and said it is right: then add --asked.
 //
-// <dir> holds what align.py wrote: audio.mp3 and timing.json (recording seconds).
+// <dir> holds what song-app's align.py wrote: audio.mp3 and timing.json (recording seconds).
 // The files go to recordings/<choir>/<slug>/<id>/<content>/, a folder named by their hash, so a
 // fixed cut gets a new address. Then one D1 row points the song at it, tied to the song version
 // live now (songs.prefix): republishing the song hides the recording until it is lined up again.
