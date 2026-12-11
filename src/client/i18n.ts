@@ -122,6 +122,7 @@ const fi = {
   noSongs: "Ei vielä kappaleita.",
   setlistEmpty: "Setlistassa ei ole vielä kappaleita.",
   setlistCount: (n: number, total: number) => `Setlistassa ${n} kappaletta, kaikkiaan ${total}.`,
+  songCount: (n: number) => (n === 1 ? "1 kappale" : `${n} kappaletta`),
   requested: (n: number) => `Pyydetyt (${n})`,
   requestsCount: (n: number) => `Pyyntöjä: ${n}`,
 
@@ -392,6 +393,7 @@ const en: Messages = {
   noSongs: "No songs yet.",
   setlistEmpty: "This setlist has no songs yet.",
   setlistCount: (n: number, total: number) => `${n} songs in this setlist, ${total} in all.`,
+  songCount: (n: number) => (n === 1 ? "1 song" : `${n} songs`),
   requested: (n: number) => `Requested (${n})`,
   requestsCount: (n: number) => `Requests: ${n}`,
 

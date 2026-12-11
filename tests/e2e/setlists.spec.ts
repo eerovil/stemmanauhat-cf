@@ -137,6 +137,10 @@ test("many setlists are listed by year, searched, and the ones opened last come 
     await expect(headings).toHaveText(["Ilman vuotta", "2026", "2025", "2024"]);
     await expect(rows).toHaveText(["Kaikki kappaleet", ...byYear]);
     await expect(singer.getByLabel("Hae setlistaa")).toHaveCount(0);
+    // Each row shows its number of songs, and a screen reader hears what the number is.
+    await expect(panel.locator("li .count")).toHaveText(["3", ...byYear.map(() => "1")]);
+    await expect(panel.getByRole("button", { name: "Kaikki kappaleet, 3 kappaletta", exact: true })).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Joulukonsertti 2026, 1 kappale", exact: true })).toBeVisible();
     await expect(panel.getByRole("button", { name: "Uusi setlista" })).toHaveCount(0);
     // Closed by the cross, by Esc and by a tap beside it, nothing is picked.
     await panel.getByRole("button", { name: "Sulje" }).click();
@@ -148,6 +152,7 @@ test("many setlists are listed by year, searched, and the ones opened last come 
     await singer.mouse.click(100, 10);
     await expect(panel).toBeHidden();
     await expect(setlistButton(singer)).toHaveText(/^Kaikki kappaleet/);
+    await expect(setlistButton(singer)).toHaveAccessibleName("Setlista: Kaikki kappaleet, 3 kappaletta");
 
     // The ninth brings the search, and the ones opened last.
     await make("Joulukonsertti 2023");
@@ -155,6 +160,7 @@ test("many setlists are listed by year, searched, and the ones opened last come 
     await pickSetlist(singer, "Kevätkonsertti 2024");
     await pickSetlist(singer, "Joulukonsertti 2023");
     await expect(setlistButton(singer)).toHaveText(/^Joulukonsertti 2023/);
+    await expect(setlistButton(singer)).toHaveAccessibleName("Setlista: Joulukonsertti 2023, 1 kappale");
     await singer.reload();
     await setlistButton(singer).click();
     await expect(headings).toHaveText(["Viimeksi avatut", "Ilman vuotta", "2026", "2025", "2024", "2023"]);

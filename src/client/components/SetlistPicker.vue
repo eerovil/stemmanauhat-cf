@@ -18,6 +18,9 @@ const query = ref("");
 const searching = computed(() => many.value && query.value.trim() !== "");
 const recentIds = ref<number[]>([]);
 
+/** A setlist as a screen reader says it: the bare number beside the name does not say what it counts. */
+const spoken = (name: string, songs: number) => `${name}, ${t.value.songCount(songs)}`;
+
 /** What the panel shows, top to bottom. */
 const sections = computed((): { key: string; heading: string; lists: Setlist[] }[] => {
   const found = searching.value ? findSetlists(props.setlists, query.value) : props.setlists;
@@ -52,7 +55,7 @@ function create() {
 
 <template>
   <button type="button" class="setlist-button" :class="{ picked }" aria-haspopup="dialog"
-    :aria-label="`${t.setlist}: ${picked?.name ?? t.allSongs}`" @click="open">
+    :aria-label="`${t.setlist}: ${spoken(picked?.name ?? t.allSongs, picked?.songs.length ?? songCount)}`" @click="open">
     <span class="name">{{ picked?.name ?? t.allSongs }}</span>
     <span class="count">{{ picked?.songs.length ?? songCount }}</span><span aria-hidden="true">▾</span>
   </button>
@@ -67,14 +70,14 @@ function create() {
       <input v-if="many" v-model="query" class="search" type="search" :placeholder="t.searchSetlists" :aria-label="t.searchSetlists" />
       <div class="lists">
         <ul v-if="!searching">
-          <li><button type="button" :class="{ on: !picked }" :aria-current="!picked" @click="choose(null)">
+          <li><button type="button" :class="{ on: !picked }" :aria-current="!picked" :aria-label="spoken(t.allSongs, songCount)" @click="choose(null)">
             <span class="name">{{ t.allSongs }}</span><span class="count">{{ songCount }}</span></button></li>
         </ul>
         <section v-for="s in sections" :key="s.key">
           <h3 v-if="s.heading">{{ s.heading }}</h3>
           <ul>
             <li v-for="l in s.lists" :key="l.id"><button type="button" :class="{ on: l.id === picked?.id }" :aria-current="l.id === picked?.id"
-              @click="choose(l.id)"><span class="name">{{ l.name }}</span><span class="count">{{ l.songs.length }}</span></button></li>
+              :aria-label="spoken(l.name, l.songs.length)" @click="choose(l.id)"><span class="name">{{ l.name }}</span><span class="count">{{ l.songs.length }}</span></button></li>
           </ul>
         </section>
         <p v-if="!sections.length" class="hint">{{ t.noSetlistFound }}</p>
