@@ -2,7 +2,7 @@ import type { Setlist } from "./api";
 import { sortLocale } from "./i18n";
 
 /** The year in a setlist's name ("Joulukonsertti 2025"; the last of several), or "" for none. */
-export const setlistYear = (name: string) => name.match(/\b20\d\d\b/g)?.at(-1) ?? "";
+export const setlistYear = (name: string) => (name.match(/\d+/g) ?? []).filter((n) => /^20\d\d$/.test(n)).at(-1) ?? "";
 
 /**
  * Setlists in groups by the year in their names, newest first, and by name inside a year:

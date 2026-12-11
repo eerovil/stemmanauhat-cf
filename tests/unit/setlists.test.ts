@@ -8,6 +8,8 @@ describe("setlists by year", () => {
     expect(setlistYear("Joulukonsertti 2025")).toBe("2025");
     expect(setlistYear("105-vuotisjuhlakonsertti 2016")).toBe("2016");
     expect(setlistYear("Kausi 2025–2026")).toBe("2026");
+    expect(setlistYear("Joulukonsertti2025")).toBe("2025");
+    expect(setlistYear("Kausi_2025")).toBe("2025");
     expect(setlistYear("Laulut 1–20255")).toBe("");
     expect(setlistYear("Perusohjelmisto")).toBe("");
   });
