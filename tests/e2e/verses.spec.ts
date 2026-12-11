@@ -238,3 +238,37 @@ test.describe("Firefox on Android (the score slides as picture pieces)", () => {
     expect(await oldPiece!.evaluate((e) => e.isConnected)).toBe(false);
   });
 });
+
+test.describe("the page view, a line too many for the screen", () => {
+  test.use({ viewport: { width: 412, height: 560 } });
+  test("back to an earlier line the page jumps at once, its words already the verse sung next", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Säädöt" }).click();
+    await page.getByRole("group", { name: "Viivastot" }).getByRole("button", { name: "Oma" }).click();
+    for (let i = 0; i < 4; i++) await page.getByRole("button", { name: "Suurenna nuottia" }).click();
+    await page.getByRole("button", { name: "Säädöt" }).click();
+    await seek(page, 3.2);
+    // Each frame: how far the page is scrolled, and the verse of bar 1's words.
+    await page.evaluate(() => {
+      const w = window as unknown as { frames: [number, string][] };
+      w.frames = [];
+      const look = () => {
+        const g = document.querySelector<SVGGElement>("svg.words g[data-bar='0']");
+        w.frames.push([Math.round(window.scrollY), g?.dataset.verse ?? ""]);
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    // Bar 3 is on a line further down: the page scrolls to it, then the music goes back to bar 1.
+    await page.getByRole("button", { name: "Soita" }).click();
+    await expect.poll(() => words(page), { timeout: 10_000 }).toContain("b1v3");
+    await page.waitForTimeout(500);
+    const frames = await page.evaluate(() => (window as unknown as { frames: [number, string][] }).frames);
+    const lowest = Math.max(...frames.map(([y]) => y));
+    expect(lowest).toBeGreaterThan(100);
+    const up = frames.flatMap(([y, verse], i) => (i > 0 && y < frames[i - 1]![0] ? [{ from: frames[i - 1]![0], to: y, verse }] : []));
+    // One step, all the way back, in the frame the new verse shows: no slow scroll past changing words.
+    expect(up).toEqual([{ from: lowest, to: frames.at(-1)![0], verse: "3" }]);
+    expect(frames.findIndex(([, verse]) => verse === "3")).toBe(frames.findIndex(([y], i) => i > 0 && y < frames[i - 1]![0]));
+  });
+});
