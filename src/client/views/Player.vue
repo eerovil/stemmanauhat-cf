@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from "vue";
 import {
   carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered,
   rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Recording, type Song, type CarriedSettings, type SongMemory } from "../api";
@@ -22,6 +22,7 @@ import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type Scroll
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
+import { roundsAt, type VerseChange } from "../player/verses";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import { typesText } from "../no-zoom";
 import { ZOOMS, nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
@@ -868,6 +869,7 @@ function tick(frameTime: number) {
   // A seek or a drag on the page moves the lock screen's bar too.
   if (frame % 60 === 0) lockScreen?.showPosition();
   const position = positionAt(timing, t);
+  showVerses(t);
   bar.value = position.measure + 1;
   const started = t > 0 || (mixer?.playing ?? false);
   const lit = score.light(started ? position.measure : null, position.beat,
@@ -885,6 +887,23 @@ function tick(frameTime: number) {
   else if (spot.top !== lastTop) keepInView(spot.top, spot.bottom);
   lastTop = spot.top;
   lastBottom = spot.bottom;
+}
+
+/** PROTOTYPE (#206): `?sanat=ennakko` changes a bar's words as it ends, `?sanat=hyppy` at the jump back. */
+const verseChange: VerseChange = new URLSearchParams(location.search).get("sanat") === "hyppy" ? "jump" : "ahead";
+
+/** What the words were last chosen for: worked out again only when the bar, the timing or the loop changes. */
+let versesFor = { passes: [] as Pass[], index: -1, from: -1, to: -1 };
+
+/** Shows each bar's words for the time round it is being sung, or will next be (player/verses.ts). */
+function showVerses(t: number) {
+  const all = toRaw(passes.value);
+  const index = loopFrom(all, t).from;
+  const l = loopOn.value ? loop.value : null;
+  const was = versesFor;
+  if (was.passes === all && was.index === index && was.from === (l?.from ?? -1) && was.to === (l?.to ?? -1)) return;
+  versesFor = { passes: all, index, from: l?.from ?? -1, to: l?.to ?? -1 };
+  score!.showRounds(roundsAt(all, index, verseChange, l));
 }
 
 function setStyle(el: HTMLElement, name: "transform" | "width" | "height", value: string) {
@@ -934,7 +953,7 @@ function scrollTo(t: number) {
   const h = handles.value;
   score.pin(offset, vertical, shift, h ? [h.from.x - offset, h.to.x - offset, h.mid.x - offset] : []);
   if (wantsFilePlayback() && mixer) {
-    pieces ??= new SlidingPieces(box);
+    pieces ??= new SlidingPieces(box, (tiles) => score?.wordsInto(tiles));
     pieces.build(score.version, scoreBox.value?.querySelector("svg:not(.highlights)") ?? null, wrap);
     // Until the pieces are drawn the line moves itself, below.
     if (pieces.ready(score.version)) {

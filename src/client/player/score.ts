@@ -9,6 +9,7 @@ import { biggestStep, cappedTargets, MAX_RATIO, needsWidening, nextFactors } fro
 import { PinnedSignature } from "./pinned";
 import { BarMap, splitLongBars } from "./split";
 import { withLyrics } from "./vertical";
+import { Words, type WordTile } from "./words";
 import type { BarBox } from "./loop-handles";
 
 /** OSMD lays out in units of 10 px at zoom 1. */
@@ -90,6 +91,9 @@ export class Score {
   /** The clef, key and time signature pinned at the one-line view's left edge (signature.ts). */
   private pinned: PinnedSignature | null = null;
 
+  /** The words, of the verse being sung in each bar (words.ts). */
+  private readonly words: Words;
+
   /** Where the pinned signature is drawn: an element over the sliding line, set by the player. */
   set signatureHost(host: HTMLElement | null) {
     this.pinned = host ? new PinnedSignature(host) : null;
@@ -120,6 +124,7 @@ export class Score {
     // real song came out 224 px per beat against about 100 (#127). Half the room drew it at 120
     // with no syllables overlapping. Less is no better: OSMD then stretches the whole bar instead.
     this.osmd.EngravingRules.LyricsXPaddingFactorForLongLyrics = 0.5;
+    this.words = new Words(this.osmd, container, (piece) => this.pieces.fromPiece(piece, 0).measure);
   }
 
   async load(musicXml: string, visible?: boolean[]): Promise<void> {
@@ -128,6 +133,7 @@ export class Score {
     this.container.dataset.pieces = String(this.pieces.pieces);
     // OSMD measures the lyrics as it lays out: the font has to be there by then.
     await Promise.all([this.osmd.load(xml), loadScoreFont()]);
+    this.words.load();
     if (visible) this.applyVisible(visible);
     this.render();
   }
@@ -335,7 +341,9 @@ export class Score {
   }
 
   private layout(): void {
+    this.words.clear();
     this.osmd.render();
+    this.words.collect();
     // OSMD may reuse the SVG element: drop any stretch a zoom left on it.
     const svg = this.drawing();
     if (svg) { svg.style.width = ""; svg.style.height = ""; }
@@ -443,6 +451,16 @@ export class Score {
     this.loose = target;
   }
 
+  /** Shows each song bar's words for the time round `rounds` gives it (verses.ts). */
+  showRounds(rounds: Map<number, number>): void {
+    this.words.show(rounds);
+  }
+
+  /** Puts the words over these moving pieces of the score, or back on their own layer (none). */
+  wordsInto(tiles: WordTile[]): void {
+    this.words.into(tiles);
+  }
+
   /** A small SVG holding just this note, placed over it in container pixels. */
   private looseDrawing(note: SVGGElement, copy: SVGGElement): SVGSVGElement {
     const bb = note.getBBox();
@@ -523,6 +541,7 @@ export class Score {
     layer.style.transform = `translate(${dx}px, ${dy}px)`;
     const [vbX = 0, vbY = 0, vbW = svgBox.width || 1] = (layer.getAttribute("viewBox") ?? "").split(/\s+/).map(Number);
     this.units = { vbX, vbY, k: svgBox.width / (vbW || 1), dx, dy };
+    this.words.place(layer.getAttribute("viewBox")!, svgBox.width, svgBox.height, dx, dy);
     this.pinned?.fit(this.units.k, svgBox.height);
     this.spans = new Map();
     const instruments = this.osmd.Sheet.Instruments;
