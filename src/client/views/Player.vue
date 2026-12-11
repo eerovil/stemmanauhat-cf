@@ -917,13 +917,19 @@ function showVerses(t: number) {
 
 /**
  * The bars on the screen at `t`, for the words (#206); null for all of them: in the page view, where
- * the singer scrolls as they like, and before the line can slide. Not where a drag peeks the line to.
+ * the singer scrolls as they like, and before the line can slide. A held loop handle's peek counts:
+ * the bars it shows are on the screen.
  */
 function barsOnScreen(t: number): Set<number> | null {
   const box = scrollBox.value;
   if (!singleLine.value || !box || !curve || curveVersion !== score!.version) return null;
-  const left = Math.max(0, curveAt(curve, t) - playheadX(box.clientWidth));
+  const left = lineLeft(curve, t, box.clientWidth);
   return new Set(score!.barBoxes().filter((b) => b.x1 > left && b.x0 < left + box.clientWidth).map((b) => b.measure));
+}
+
+/** One-line view: how far the line is slid left at `t`, peek included: where the screen's left edge is on it. */
+function lineLeft(c: ScrollCurve, t: number, width: number): number {
+  return Math.max(0, curveAt(c, t) - playheadX(width)) + peek;
 }
 
 function setStyle(el: HTMLElement, name: "transform" | "width" | "height", value: string) {
@@ -970,7 +976,7 @@ function scrollTo(t: number) {
   const shift = playheadX(box.clientWidth);
   const vertical = verticalOffset(box.clientHeight);
   // A drag past a repeat sign peeks the line sideways (#157): the pinned signs follow it too.
-  const offset = Math.max(0, curveAt(curve, t) - shift) + peek;
+  const offset = lineLeft(curve, t, box.clientWidth);
   // The practice loop's handles must stay seen and held: the pinned signs give way to them.
   const h = handles.value;
   score.pin(offset, vertical, shift, h ? [h.from.x - offset, h.to.x - offset, h.mid.x - offset] : []);

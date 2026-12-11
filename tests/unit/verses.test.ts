@@ -92,6 +92,12 @@ describe("wordLines", () => {
     const line = wordLines([alone, upper, lower]);
     expect([line(upper, 1), line(lower, 2), line(alone, 2)]).toEqual([0, 1, 1]);
   });
+  it("never puts two voices sung at once on one line, whatever their other bars share", () => {
+    // Bar 0: voice 1 from 1, voice 2 from 2. Bar 1: voice 2 from 2, voice 1 from 3.
+    const [a1, a2, b2, b3] = [words(0, 1, [1], 1), words(0, 2, [2], 1), words(1, 2, [2], 1), words(1, 1, [3], 1)];
+    const line = wordLines([a1, a2, b2, b3]);
+    expect([line(a1, 1), line(a2, 2), line(b2, 2), line(b3, 3)]).toEqual([0, 1, 1, 2]);
+  });
   it("puts lines no time round reaches under the others, a line each", () => {
     const w = words(0, 1, [1, 2, 3], 1);
     const line = wordLines([w]);

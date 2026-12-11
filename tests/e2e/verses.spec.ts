@@ -157,6 +157,43 @@ test("the page view and a new size keep the verse", async ({ page }) => {
   await expect.poll(() => words(page)).toEqual(withAlways("b1v2", "b2v2", "b3v2"));
 });
 
+test.describe("a phone's width, a loop handle held at the edge", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: false, hasTouch: false });
+  test("bars the held handle peeks back to keep their words, as they are on the screen", async ({ page }) => {
+    await open(page);
+    const bar1 = () => page.locator("svg.words g[data-bar='0'] text").evaluateAll((els) =>
+      els.map((e) => e.textContent!.trim()).filter((t) => /^b1/.test(t)));
+    const line = (await page.getByTestId("score-scroll").boundingBox())!;
+    const bar1Shown = async () => {
+      const b = await page.locator("svg.words g[data-bar='0'] text").first().boundingBox();
+      return !!b && b.x + b.width > line.x && b.x < line.x + line.width;
+    };
+    await seek(page, 4.5);
+    await page.getByRole("button", { name: "Säädöt" }).click();
+    await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Päällä" }).click();
+    await page.getByRole("button", { name: "Sulje säädöt" }).click();
+    // Bar 3 the second time: bar 1 has slid off the screen, so it shows its next verse already.
+    await seek(page, 5.5);
+    await expect.poll(bar1).toEqual(["b1v3"]);
+    expect(await bar1Shown()).toBe(false);
+    // Back to bar 2: bar 1 is on the screen, with the words it was just sung with.
+    await seek(page, 4.5);
+    await expect.poll(bar1).toEqual(["b1v2"]);
+    // The loop's start handle held at the left edge slides the line back to bar 1 ...
+    const handle = (await page.getByTestId("loop-handle-from").boundingBox())!;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(line.x + 5, handle.y + handle.height / 2, { steps: 6 });
+    await page.waitForTimeout(2_000);
+    // ... and as the music goes on to bar 3, bar 1, on the screen, keeps its words.
+    await seek(page, 5.5);
+    await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "2");
+    expect(await bar1Shown()).toBe(true);
+    expect(await bar1()).toEqual(["b1v2"]);
+    await page.mouse.up();
+  });
+});
+
 test.describe("on a computer", () => {
   test.use({ viewport: { width: 1300, height: 800 }, isMobile: false, hasTouch: false });
   test("one verse at a time", async ({ page }) => {

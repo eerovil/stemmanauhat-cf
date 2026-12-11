@@ -58,7 +58,8 @@ export function roundsAt(passes: Pass[], index: number, loop: { from: number; to
     }
   };
   add(now, now);
-  for (let i = now - 1; i >= runStart(passes, now); i--) {
+  const start = runStart(passes, now);
+  for (let i = now - 1; i >= start; i--) {
     if (!hidden(passes[i]!.measure)) add(i, i);
   }
   if (loop && loop.from <= now && now <= loop.to) {
@@ -104,10 +105,17 @@ export function wordLines(words: VoiceWords[]): (w: VoiceWords, verse: number) =
     if (list) list.push(w);
     else bars.set(bar(w), [w]);
   }
+  // A line goes under every line that starts from a lower number in a bar it shares, so two
+  // voices sung at once never get the same line, whatever the other bars give them (lower numbers first).
   const lines = new Map<string, number>();
+  const shared = new Map<string, VoiceWords[][]>();
   for (const list of bars.values()) {
-    const starts = [...new Set(list.map(lowest))].sort((a, b) => a - b);
-    for (const w of list) lines.set(key(w), Math.max(lines.get(key(w)) ?? 0, starts.indexOf(lowest(w))));
+    for (const w of list) shared.set(key(w), [...(shared.get(key(w)) ?? []), list]);
+  }
+  const order = [...new Map(words.map((w) => [key(w), w])).values()].sort((a, b) => lowest(a) - lowest(b));
+  for (const w of order) {
+    const above = shared.get(key(w))!.flat().filter((o) => lowest(o) < lowest(w)).map((o) => lines.get(key(o))! + 1);
+    lines.set(key(w), Math.max(0, ...above));
   }
   return (w, verse) => {
     if (!unreached(w.verses, w.rounds).includes(verse)) return lines.get(key(w)) ?? 0;
