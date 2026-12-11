@@ -3,7 +3,8 @@
 
 Tenori (voice 1) and Basso (voice 2) share a staff. 2/4 at 120 bpm, so a bar is one second.
 Played 1 2 3, 1 2 3, 1 2 4 5 6:
-  bars 1-2  repeated, three lines of words for Tenori
+  bars 1-2  repeated, three lines of words for Tenori; bar 2's are one word over its two notes,
+            with a dash between, each line's at its own place
   bar 3     first and second ending, two lines
   bar 4     third ending: one line, numbered 3
   bar 5     the chorus, both parts sing: Tenori's one line is numbered 1 and Basso's 2
@@ -26,10 +27,10 @@ PITCH = {"Tenori": ("A", 3, 57), "Basso": ("D", 3, 50)}
 TENOR_LINES = {1: [1, 2, 3], 2: [1, 2, 3], 3: [1, 2], 4: [3], 5: [1], 6: [1, 2]}
 
 
-def note(name, lyrics):
+def note(name, lyrics, syllabic="single"):
     step, octave, _ = PITCH[name]
     voice, stem = (1, "up") if name == "Tenori" else (2, "down")
-    words = "".join(f'<lyric number="{n}"><syllabic>single</syllabic><text>{t}</text></lyric>' for n, t in lyrics)
+    words = "".join(f'<lyric number="{n}"><syllabic>{syllabic}</syllabic><text>{t}</text></lyric>' for n, t in lyrics)
     return (f"<note><pitch><step>{step}</step><octave>{octave}</octave></pitch><duration>1</duration>"
             f"<voice>{voice}</voice><type>quarter</type><stem>{stem}</stem>{words}</note>")
 
@@ -57,7 +58,10 @@ for bar in range(1, 7):
                   '<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit>'
                   '<per-minute>120</per-minute></metronome></direction-type><sound tempo="120"/></direction>'
                   ) if bar == 1 else ""
-    upper = "".join(note("Tenori", [(n, f"b{bar}v{n}") for n in TENOR_LINES[bar]]) for _ in range(BEATS))
+    # Bar 2: one word over both notes, its second syllable as long as the line's number, so each
+    # line's dash is at its own place.
+    upper = "".join(note("Tenori", [(n, f"b{bar}v{n}" if beat == 0 else "w" * n) for n in TENOR_LINES[bar]],
+                         ("begin", "end")[beat] if bar == 2 else "single") for beat in range(BEATS))
     lower = "".join(note("Basso", [(2, f"basso{bar}")] if bar == 5 else []) for _ in range(BEATS))
     bars.append(f'<measure number="{bar}">' + LEFT.get(bar, "") + attributes + upper
                 + f"<backup><duration>{BEATS}</duration></backup>" + lower + RIGHT.get(bar, "") + "</measure>")

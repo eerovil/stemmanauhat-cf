@@ -39,7 +39,8 @@ export function timesPlayed(passes: Pass[]): Map<number, number> {
 /**
  * Which time round each bar is shown as while play-through `index` sounds: the one it will next
  * be sung. But a bar sung since the music last jumped back keeps its words while it is on the
- * screen, and changes as the music jumps: words must not change before the singer's eyes. `hidden`
+ * screen, and changes as the music jumps: words must not change before the singer's eyes (Eero's
+ * pick, 2026-12-11; changing each bar as it ended was tried and dropped for that). `hidden`
  * tells which bars are off the screen; those change early, so the place the music jumps back to
  * has its words ready. While a practice loop runs (`loop`, play-throughs), what comes next is what
  * comes next in the loop.

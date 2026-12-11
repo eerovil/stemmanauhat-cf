@@ -39,18 +39,23 @@ describe("timesPlayed", () => {
 });
 
 describe("roundsAt", () => {
-  const at = (index: number, loop?: { from: number; to: number }) => {
-    const rounds = roundsAt(passes, index, loop);
+  const at = (index: number, loop: { from: number; to: number } | null = null, hidden?: (bar: number) => boolean) => {
+    const rounds = roundsAt(passes, index, loop, hidden);
     return [0, 1, 2, 3, 4, 5].map((bar) => rounds.get(bar));
   };
   it("shows every bar as it is first sung at the start", () => {
     expect(at(0)).toEqual([1, 1, 1, 1, 1, 1]);
     expect(at(-1)).toEqual(at(0));
   });
-  it("changes a bar to its next verse as the bar ends", () => {
-    expect(at(1)).toEqual([2, 1, 1, 1, 1, 1]);
-    expect(at(2)).toEqual([2, 2, 1, 1, 1, 1]);
+  it("keeps the words of a bar on the screen until the music jumps back", () => {
+    expect(at(1)).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(at(2)).toEqual([1, 1, 1, 1, 1, 1]);
     expect(at(3)).toEqual([2, 2, 2, 1, 1, 1]);
+  });
+  it("changes a bar off the screen to its next verse as it ends", () => {
+    expect(at(1, null, () => true)).toEqual([2, 1, 1, 1, 1, 1]);
+    expect(at(2, null, (bar) => bar === 0)).toEqual([2, 1, 1, 1, 1, 1]);
+    expect(at(2, null, () => true)).toEqual([2, 2, 1, 1, 1, 1]);
   });
   it("keeps the last words of a bar that is not sung again", () => {
     expect(at(6)).toEqual([3, 3, 2, 1, 1, 1]);
@@ -58,9 +63,10 @@ describe("roundsAt", () => {
   });
   it("keeps to the loop's own verses while one runs, and not outside it", () => {
     const loop = { from: 3, to: 5 };
-    expect(at(4)).toEqual([3, 2, 2, 1, 1, 1]);
-    expect(at(4, loop)).toEqual([2, 2, 2, 1, 1, 1]);
-    expect(at(1, loop)).toEqual(at(1));
+    const off = () => true;
+    expect(at(4, null, off)).toEqual([3, 2, 2, 1, 1, 1]);
+    expect(at(4, loop, off)).toEqual([2, 2, 2, 1, 1, 1]);
+    expect(at(1, loop, off)).toEqual(at(1, null, off));
   });
   it("copes with no bars", () => {
     expect(roundsAt([], 0).size).toBe(0);

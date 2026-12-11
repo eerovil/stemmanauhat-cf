@@ -77,8 +77,10 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
   line that does not fit is centred on your own staff with the lyrics under it, and a staff taller
   than the screen shows from its top (`player/vertical.ts`, eeron-omat-taskit#345).
   Only the words of the verse being sung are on the page (`player/verses.ts`, #206), the same ones the
-  singing has: the n-th time through a bar shows verse n, or the first where there is none. A bar
-  changes to its next verse as it ends, so the words are there before the music jumps back. Lines are
+  singing has: the n-th time through a bar shows verse n, or the first where there is none. A bar on
+  the screen keeps its words until the music jumps back and changes then; a bar off the screen changes
+  as it ends, so the place the music jumps back to already shows the next verse. In the page view the
+  page jumps back at once, so the old lines are not seen changing. Lines are
   counted for each voice of a bar: a voice with one line always shows it, and lines that no time round
   reaches always show, under the others. The words are a layer of their own over the score
   (`player/words.ts`), so the score is not drawn again. `tests/fixtures/verses` (made by

@@ -890,10 +890,6 @@ function tick(frameTime: number) {
   lastBottom = spot.bottom;
 }
 
-/** PROTOTYPE (#206): `?sanat=ennakko` changes a bar's words as it ends; else never while it is on the screen. */
-const sanat = new URLSearchParams(location.search).get("sanat") ?? sessionStorage.getItem("sanat") ?? "piilossa";
-sessionStorage.setItem("sanat", sanat);
-
 /** What the words were last chosen for: worked out again only when the bar, the timing or the loop changes. */
 let versesFor = { passes: [] as Pass[], index: -1, from: -1, to: -1 };
 
@@ -905,7 +901,7 @@ function showVerses(t: number) {
   const was = versesFor;
   if (was.passes === all && was.index === index && was.from === (l?.from ?? -1) && was.to === (l?.to ?? -1)) return;
   versesFor = { passes: all, index, from: l?.from ?? -1, to: l?.to ?? -1 };
-  const seen = sanat === "ennakko" ? new Set<number>() : barsOnScreen(t);
+  const seen = barsOnScreen(t);
   score!.showRounds(roundsAt(all, index, l, (m) => seen !== null && !seen.has(m)), timesPlayed(all));
 }
 

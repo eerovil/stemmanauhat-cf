@@ -3,12 +3,13 @@ import { choosePartIfAsked, gains, shownScore, signInAs } from "./helpers";
 
 // Only the verse being sung is on the page (#206). Säkeistöt (tests/fixtures/make-verses.py) has a
 // second a bar and plays 1 2 3, 1 2 3, 1 2 4 5 6; its recording sings that twice, 0.9 s a bar
-// after a 1 s lead-in. Each syllable names its bar and line: "b1v2".
+// after a 1 s lead-in. Each syllable names its bar and line: "b1v2"; bar 2's second ones are "w"s.
 
-/** The words on the page, per bar, each once. */
+/** The words on the page, per bar, each once: the syllables that name their bar. */
 async function words(page: Page): Promise<string[]> {
   return page.locator("svg.words text").evaluateAll((els) =>
-    [...new Set(els.filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.textContent!.trim()))].sort());
+    [...new Set(els.filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.textContent!.trim())
+      .filter((t) => /^(b\d|basso)/.test(t)))].sort());
 }
 
 async function open(page: Page) {
@@ -41,9 +42,9 @@ test("one verse at a time, the right one after a seek while paused, and the note
   expect(await top("basso5")).toBeGreaterThan(line + 5);
   expect(await top("b6v2")).toBeGreaterThan(await top("b6v1") + 5);
 
-  // Bar 2 the first time: bar 1 already shows what it is sung with next.
+  // Bar 2 the first time: bar 1, on the screen, keeps its words until the music jumps back.
   await seek(page, 1.5);
-  await expect.poll(() => words(page)).toEqual(withAlways("b1v2", "b2v1", "b3v1"));
+  await expect.poll(() => words(page)).toEqual(withAlways("b1v1", "b2v1", "b3v1"));
   await seek(page, 3.5);
   await expect.poll(() => words(page)).toEqual(withAlways("b1v2", "b2v2", "b3v2"));
   expect(await top("b1v2")).toBeCloseTo(line, 0);
@@ -53,6 +54,43 @@ test("one verse at a time, the right one after a seek while paused, and the note
   expect(await notes()).toEqual(before);
   await seek(page, 0);
   await expect.poll(() => words(page)).toEqual(withAlways("b1v1", "b2v1", "b3v1"));
+
+  // The dashes between syllables go with their verse: none is left on the score, one shows.
+  const dash = (els: Element[]) => els.filter((e) => /^[-–]+$/.test(e.textContent!.trim()) && e.getBoundingClientRect().width > 0).length;
+  expect(await page.locator("[data-testid=score] svg:not(.highlights):not(.words) text").evaluateAll(dash)).toBe(0);
+  expect(await page.locator("svg.words g[data-bar='1'] text").evaluateAll(dash)).toBe(1);
+});
+
+test("a bar on the screen keeps its words until the music jumps back", async ({ page }) => {
+  await open(page);
+  // Each frame: the words of each bar on the screen, and the bar playing.
+  await page.evaluate(() => {
+    const w = window as unknown as { changes: string[] };
+    w.changes = [];
+    let was: { bar: number; words: Map<string, string> } | null = null;
+    const look = () => {
+      const words = new Map<string, string>();
+      for (const g of document.querySelectorAll<SVGGElement>("svg.words g[data-bar]")) {
+        const r = g.getBoundingClientRect();
+        if (r.width && r.right > 0 && r.left < innerWidth) words.set(g.dataset.bar!, (words.get(g.dataset.bar!) ?? "") + g.dataset.verse);
+      }
+      const bar = Number(document.querySelector<HTMLElement>("[data-testid=cursor]")?.dataset.measure ?? -1);
+      if (was) {
+        for (const [b, v] of words) {
+          const before = was.words.get(b);
+          if (before !== undefined && before !== v) w.changes.push(`${bar < was.bar ? "jump" : "no jump"}: bar ${b}`);
+        }
+      }
+      was = { bar, words };
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect.poll(() => words(page), { timeout: 10_000 }).toContain("b1v3");
+  const changes = await page.evaluate(() => (window as unknown as { changes: string[] }).changes);
+  expect(changes.length).toBeGreaterThan(0);
+  expect(changes.filter((c) => !c.startsWith("jump"))).toEqual([]);
 });
 
 test("the words change by themselves as the song plays", async ({ page }) => {
@@ -73,8 +111,9 @@ test("a practice loop keeps to the verse it loops", async ({ page }) => {
   await page.getByRole("group", { name: "Loppu" }).getByRole("button", { name: "Tahti aiemmin" }).click();
   await seek(page, 4.5);
   await expect.poll(() => words(page)).toEqual(withAlways("b1v2", "b2v2", "b3v2"));
+  // Off again: bar 1, on the screen, still keeps the words it was sung with.
   await page.getByRole("group", { name: "Kertaus" }).getByRole("button", { name: "Pois" }).click();
-  await expect.poll(() => words(page)).toEqual(withAlways("b1v3", "b2v2", "b3v2"));
+  await expect.poll(() => words(page)).toEqual(withAlways("b1v2", "b2v2", "b3v2"));
 });
 
 test("the sung parts and a recording with more rounds than the piano show the verse they sing", async ({ page }) => {
