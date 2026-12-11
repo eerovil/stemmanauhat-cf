@@ -136,18 +136,23 @@ function playheadX(width: number): number {
 }
 const smoothClock = new SmoothClock();
 /**
- * The time the score shows, from the last frame: while playing it is the audio delay
- * behind the player's clock (#208). A drag starts from it, so the line does not jump.
+ * Where this play started, or the last seek: with an audio delay the score waits there
+ * until the delay has passed, rather than stepping back (#208). Taken from the seek itself
+ * where there is one, as the piano's clock may still give the old place just after it (midi.ts).
  */
-let shownT = 0;
-/** Where this play started, or the last seek during it: the score waits there for the delay (#208). */
 let playFrom: number | null = null;
+let wasRunning = false;
+/** The music the score shows now, as `heardTime` places it; with no delay, the player's clock (#208). */
+function delayedTime(audioTime: number, running: boolean, lateMs: number): number {
+  if (!audioDelay.value) return running ? audioTime - (lateMs / 1000) * playRate.value : audioTime;
+  return heardTime(audioTime, running, playRate.value, lateMs, audioDelay.value, playFrom ?? 0);
+}
 /**
- * The time the singer sees: while playing, the score's (the delay behind the sound),
- * else the player's. Taps, swipes and the loop's "here" go by what is seen (#208).
+ * The time the singer sees: taps, drags, swipes and the loop's "here" go by it, so with an
+ * audio delay they act on the bar on screen, not the one the sound has reached (#208).
  */
 function seenTime(): number {
-  return mixer?.running ? shownT : mixer?.time() ?? 0;
+  return mixer ? delayedTime(mixer.time(), mixer.running, 0) : 0;
 }
 let curve: ScrollCurve | null = null;
 let curveVersion = -1;
@@ -874,16 +879,16 @@ function tick(frameTime: number) {
   // No player yet: the piano is still loading (#187), or one sound hands over to another. The score is
   // placed and marked all the same, standing at the start or where the handover goes on.
   const running = mixer?.running ?? false;
-  if (!running) playFrom = null;
-  else playFrom ??= mixer!.time();
+  if (running && !wasRunning) playFrom ??= mixer!.time();
+  else if (!running && wasRunning) playFrom = null;
+  wasRunning = running;
 
   checkLoop();
   if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
   scrollUnderHandle(frameTime);
   const t = drag?.moved ? drag.t
-    : mixer ? smoothClock.read(heardTime(mixer.time(), running, playRate.value, performance.now() - frameTime, audioDelay.value,
-      playFrom ?? 0), running, playRate.value, frameTime) : handoff?.t ?? 0;
-  shownT = t;
+    : mixer ? smoothClock.read(delayedTime(mixer.time(), running, performance.now() - frameTime), running, playRate.value, frameTime)
+      : handoff?.t ?? 0;
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
@@ -1524,7 +1529,7 @@ function seekTo(event: Event) {
 /** Moves the music: a move past the loop's end is not the loop reaching it. */
 function seek(t: number) {
   mixer?.seek(t);
-  playFrom = mixer?.running ? t : null;
+  playFrom = t;
   loopGuard.moved(t, performance.now());
   // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
   // `t`, not the player's clock, which may still give the old place (midi.ts).
