@@ -556,6 +556,20 @@ test("held sideways with Laulu: the voices' credit stays while the dock hides (e
   await page.screenshot({ path: `${dir}/sideways-sung-playing.png` });
 });
 
+test("the words of the verse being sung, on a phone and a computer (#206)", async ({ page }) => {
+  await signInAs(page, "/c/naiskuoro/sakeistot", "laulaja2@example.com");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  for (const [size, viewport] of [["phone", null], ["desktop", { width: 1300, height: 700 }]] as const) {
+    if (viewport) await page.setViewportSize(viewport);
+    for (const [name, at] of [["verse-1", "0.5"], ["verse-2", "3.5"], ["verse-3", "6.5"]] as const) {
+      await page.locator("input.progress").fill(at);
+      await expect(page.locator("svg.words text", { hasText: `b1v${name.slice(-1)}` }).first()).toBeAttached();
+      await page.screenshot({ path: `${dir}/words-${name}-${size}.png` });
+    }
+  }
+});
+
 test("Säädöt › Lisäasetukset: the audio delay slider (#208)", async ({ page }) => {
   await page.goto("/c/public/esittely");
   await choosePartIfAsked(page, "Tenori");

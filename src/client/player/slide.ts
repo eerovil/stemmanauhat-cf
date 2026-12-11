@@ -1,4 +1,5 @@
 import type { ScrollCurve } from "./scroll";
+import type { WordTile } from "./words";
 
 /**
  * The one-line view's slide for Firefox on Android, as browser animations of
@@ -49,7 +50,7 @@ export class SlidingPieces {
   private readonly holder = document.createElement("div");
   /** Holds the pieces inside the clipping `holder`; size-less, moved only by `nudge`. */
   private readonly shifter = document.createElement("div");
-  private pieces: { x: number; el: HTMLCanvasElement }[] = [];
+  private pieces: WordTile[] = [];
   /** Where the drawing and the movers sit in the box when the line is at its start. */
   private origin = { x: 0, y: 0 };
   private moversOrigin = { x: 0, y: 0 };
@@ -60,7 +61,11 @@ export class SlidingPieces {
   private hidden: SVGSVGElement | null = null;
   private nudged = 0;
 
-  constructor(private readonly box: HTMLElement) {
+  /**
+   * `onPieces` is told of each new set of pieces, and of an empty one when they go: the words are
+   * put on them as drawings of their own, since a picture cannot change its words.
+   */
+  constructor(private readonly box: HTMLElement, private readonly onPieces: (pieces: WordTile[]) => void = () => {}) {
     this.holder.className = "score-pieces";
     this.shifter.className = "shifter";
     this.holder.appendChild(this.shifter);
@@ -94,20 +99,26 @@ export class SlidingPieces {
       const density = Math.min(devicePixelRatio || 1, MAX_DENSITY);
       const tile = Math.max(200, Math.min(512, this.box.clientWidth));
       const k = image.naturalWidth / width;
-      const pieces: { x: number; el: HTMLCanvasElement }[] = [];
+      const pieces: WordTile[] = [];
       for (let x = 0; x < width; x += tile) {
         const w = Math.min(tile, width - x);
-        const el = document.createElement("canvas");
-        el.width = Math.ceil(w * density);
-        el.height = Math.ceil(height * density);
+        const picture = document.createElement("canvas");
+        picture.width = Math.ceil(w * density);
+        picture.height = Math.ceil(height * density);
+        picture.style.width = `${w}px`;
+        picture.style.height = `${height}px`;
+        picture.getContext("2d")!.drawImage(image, x * k, 0, w * k, image.naturalHeight, 0, 0, picture.width, picture.height);
+        const el = document.createElement("div");
+        el.className = "piece";
         el.style.width = `${w}px`;
         el.style.height = `${height}px`;
-        el.getContext("2d")!.drawImage(image, x * k, 0, w * k, image.naturalHeight, 0, 0, el.width, el.height);
-        pieces.push({ x, el });
+        el.appendChild(picture);
+        pieces.push({ x, width: w, el });
       }
       this.clearPieces();
       this.shifter.replaceChildren(...pieces.map((p) => p.el));
       this.pieces = pieces;
+      this.onPieces(pieces);
       this.origin = origin;
       this.moversOrigin = moversOrigin;
       svg.style.visibility = "hidden";
@@ -171,6 +182,7 @@ export class SlidingPieces {
     this.clearPieces();
     this.shifter.replaceChildren();
     this.pieces = [];
+    this.onPieces([]);
   }
 
   destroy(): void {
