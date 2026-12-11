@@ -180,3 +180,44 @@ test("many setlists are listed by year, searched, and the ones opened last come 
     for (const id of ids) await postIn(page, "/api/admin/setlists", { choir: "jm", id, delete: true });
   }
 });
+
+test("the panel on a 390px phone: no year headings without years, every song again, and a deleted setlist goes (#202)", async ({ page, browser }) => {
+  await signInAs(page, "/c/jm", "yllapito@example.com");
+  const ids: number[] = [];
+  try {
+    for (const name of ["Aamu", "Ilta", "Juhla", "Kesä", "Matka", "Pyhä", "Syksy", "Talvi", "Yö"]) {
+      const made = await postIn(page, "/api/admin/setlists", { choir: "jm", name, songs: ["kokeilu"] });
+      expect(made.status).toBe(200);
+      ids.push(made.body.id!);
+    }
+    const singer = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+    await signInAs(singer, "/c/jm", "laulaja@example.com");
+    const panel = singer.getByRole("dialog", { name: "Setlistat" });
+    const headings = panel.getByRole("heading", { level: 3 });
+    await setlistButton(singer).click();
+    await expect(panel.locator("li")).toHaveCount(10);
+    await expect(headings).toHaveCount(0);
+    expect(await singer.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await singer.keyboard.press("Escape");
+
+    await pickSetlist(singer, "Ilta");
+    await pickSetlist(singer, "Aamu");
+    await expect(singer.locator(".songs li a")).toHaveCount(1);
+    await pickSetlist(singer, "Kaikki kappaleet");
+    await expect(setlistButton(singer)).toHaveText(/^Kaikki kappaleet/);
+    await expect(singer.locator(".songs li a")).toHaveCount(3);
+
+    // "Aamu", opened last, is deleted by an admin, and a new one keeps the choir over eight.
+    await postIn(page, "/api/admin/setlists", { choir: "jm", id: ids.shift(), delete: true });
+    const made = await postIn(page, "/api/admin/setlists", { choir: "jm", name: "Uusi", songs: ["kokeilu"] });
+    ids.push(made.body.id!);
+    await singer.reload();
+    await setlistButton(singer).click();
+    await expect(headings.first()).toHaveText("Viimeksi avatut");
+    await expect(panel.locator("section").first().locator(".name")).toHaveText(["Ilta"]);
+    await expect(panel.getByText("Aamu", { exact: true })).toHaveCount(0);
+  } finally {
+    for (const id of ids) await postIn(page, "/api/admin/setlists", { choir: "jm", id, delete: true });
+  }
+});
