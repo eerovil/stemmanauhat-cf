@@ -137,7 +137,7 @@ export class Words {
           for (const voiceEntry of staffEntry?.VoiceEntries ?? []) {
             for (const entry of voiceEntry.LyricsEntries.values()) {
               const staff = staffEntry.ParentStaff.idInMusicSheet;
-              const voice = voiceEntry.ParentVoice.VoiceId;
+              const voice = voiceEntry.ParentVoice?.VoiceId ?? 1;
               const key = `${staff}/${measure}/${voice}`;
               let w = found.get(key);
               if (!w) found.set(key, w = { staff, measure, voice, verses: [], rounds: times.get(measure) ?? 1, entries: [] });
@@ -182,7 +182,7 @@ export class Words {
             "SVGNode" in mark ? mark.SVGNode : drawnLine.get(mark as GraphicalLine))]
             .filter((n): n is SVGElement => !!n);
           if (!nodes.length) continue;
-          const key = `${m.ParentStaff.idInMusicSheet}/${measure}/${entry.LyricsEntry.Parent.ParentVoice.VoiceId}`;
+          const key = `${m.ParentStaff.idInMusicSheet}/${measure}/${entry.LyricsEntry.Parent?.ParentVoice?.VoiceId ?? 1}`;
           let voice = voices.get(key);
           if (!voice) voices.set(key, voice = { measure, verses: new Map(), shown: new Set() });
           const number = verseNumber(entry.LyricsEntry);

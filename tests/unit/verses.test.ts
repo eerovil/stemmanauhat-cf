@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseTiming, passesOf } from "../../src/client/player/timing";
-import { roundsAt, timesPlayed, unreached, verseFor, wordLines, type VoiceWords } from "../../src/client/player/verses";
+import { roundsAt, runStart, timesPlayed, unreached, verseFor, wordLines, type VoiceWords } from "../../src/client/player/verses";
 
 // The made-up song of make-verses.py, a second a bar: 1 2 3, 1 2 3, 1 2 4 5 6 (bars here are 0-based).
 const passes = passesOf(parseTiming(JSON.parse(readFileSync("tests/fixtures/verses/timing.json", "utf8"))));
@@ -35,6 +35,12 @@ describe("unreached", () => {
 describe("timesPlayed", () => {
   it("counts each bar's play-throughs", () => {
     expect([...timesPlayed(passes)]).toEqual([[0, 3], [1, 3], [2, 2], [3, 1], [4, 1], [5, 1]]);
+  });
+});
+
+describe("runStart", () => {
+  it("is where the music last jumped back", () => {
+    expect([0, 2, 3, 5, 6, 10].map((i) => runStart(passes, i))).toEqual([0, 0, 3, 3, 6, 6]);
   });
 });
 

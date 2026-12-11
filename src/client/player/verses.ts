@@ -1,8 +1,9 @@
 /**
  * Which verse's words each bar shows (#206): the same ones the singer in song-app sings
  * (musescore-choir-plugins, src/sing_song/unroll.py). The n-th time through a bar sings verse n;
- * where the bar has no verse n, the first one. A recording that sings the song around again counts
- * round again from the first verse, as a place carried between two sounds does (timeline.ts).
+ * where the bar has no verse n, the first one. A recording that sings a bar more times than the
+ * score has verses for counts round again from the first verse, as a place carried between two
+ * sounds does (timeline.ts); a verse the score has words for but does not repeat is still sung.
  *
  * A verse number in a score is not always a verse. When two parts share a staff, the lower
  * voice's words are often written as "verse 2" under the upper one's, and both are sung at once.
@@ -57,7 +58,7 @@ export function roundsAt(passes: Pass[], index: number, loop: { from: number; to
     }
   };
   add(now, now);
-  for (let i = now - 1; i >= 0 && passes[i]!.measure < passes[i + 1]!.measure; i--) {
+  for (let i = now - 1; i >= runStart(passes, now); i--) {
     if (!hidden(passes[i]!.measure)) add(i, i);
   }
   if (loop && loop.from <= now && now <= loop.to) {
@@ -68,6 +69,13 @@ export function roundsAt(passes: Pass[], index: number, loop: { from: number; to
   // Never sung again: the words it was last sung with.
   for (let i = now - 1; i >= 0; i--) add(i, i);
   return rounds;
+}
+
+/** The play-through the music last jumped back at, before or at `index`: the bars sung since are on one run. */
+export function runStart(passes: Pass[], index: number): number {
+  let start = Math.min(Math.max(index, 0), passes.length - 1);
+  while (start > 0 && passes[start - 1]!.measure < passes[start]!.measure) start--;
+  return start;
 }
 
 /** One voice's words in one bar of one staff: `verses` are the numbers its words carry. */

@@ -22,7 +22,7 @@ import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type Scroll
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
-import { roundsAt, timesPlayed } from "../player/verses";
+import { roundsAt, runStart, timesPlayed } from "../player/verses";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import { typesText } from "../no-zoom";
 import { ZOOMS, nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
@@ -892,6 +892,11 @@ function tick(frameTime: number) {
 
 /** What the words were last chosen for: worked out again only when the bar, the timing or the loop changes. */
 let versesFor = { passes: [] as Pass[], index: -1, from: -1, to: -1 };
+/**
+ * The bars sung since the music last jumped back that have left the screen, and so show their next
+ * verse: they keep it if the screen shows them again (a zoom out), as words must not change in view.
+ */
+let leftScreen = { passes: [] as Pass[], start: -1, index: -1, bars: new Set<number>() };
 
 /** Shows each bar's words for the time round it is being sung, or will next be (player/verses.ts). */
 function showVerses(t: number) {
@@ -901,8 +906,13 @@ function showVerses(t: number) {
   const was = versesFor;
   if (was.passes === all && was.index === index && was.from === (l?.from ?? -1) && was.to === (l?.to ?? -1)) return;
   versesFor = { passes: all, index, from: l?.from ?? -1, to: l?.to ?? -1 };
+  const start = runStart(all, index);
+  // A new run, or a seek back: what is on the screen now decides afresh.
+  if (leftScreen.passes !== all || leftScreen.start !== start || index < leftScreen.index) leftScreen = { passes: all, start, index, bars: new Set() };
+  leftScreen.index = index;
   const seen = barsOnScreen(t);
-  score!.showRounds(roundsAt(all, index, l, (m) => seen !== null && !seen.has(m)), timesPlayed(all));
+  const hidden = (m: number) => leftScreen.bars.has(m) || (seen !== null && !seen.has(m) && !!leftScreen.bars.add(m));
+  score!.showRounds(roundsAt(all, index, l, hidden), timesPlayed(all));
 }
 
 /**
