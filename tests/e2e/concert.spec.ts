@@ -398,9 +398,9 @@ test.describe("Firefox on Android (the score slides as picture pieces)", () => {
   test("the sliding score takes the recording's timing, and the piano's again on the way back", async ({ page }) => {
     await openKokeilu(page);
     // How long the line's slide runs: the timing's length.
-    const slide = () => page.locator(".score-pieces canvas").first()
+    const slide = () => page.locator(".score-pieces .piece").first()
       .evaluate((el) => Number(el.getAnimations()[0]?.effect?.getTiming().duration ?? 0));
-    await expect(page.locator(".score-pieces canvas").first()).toBeVisible();
+    await expect(page.locator(".score-pieces .piece").first()).toBeVisible();
     await expect.poll(slide).toBeGreaterThan(0);
     const piano = await slide();
     await page.getByRole("button", { name: "Säädöt" }).click();

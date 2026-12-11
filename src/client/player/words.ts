@@ -251,11 +251,11 @@ export class Words {
 
   private wanted(v: Voice): number[] {
     const verses = [...v.verses.keys()];
-    const now = verseFor(verses, this.rounds.get(v.measure) ?? 1);
     if (verses.length < 2) return verses;
+    const inScore = this.scoreTimes.get(v.measure) ?? 1;
     // A recording may leave a verse out that the score plays: that one is not shown either.
-    const times = Math.max(this.times.get(v.measure) ?? 1, this.scoreTimes.get(v.measure) ?? 1);
-    return [...now === null ? [] : [now], ...unreached(verses, times)];
+    const times = Math.max(this.times.get(v.measure) ?? 1, inScore);
+    return [verseFor(verses, this.rounds.get(v.measure) ?? 1, inScore), ...unreached(verses, times)];
   }
 
   private put(v: Voice, want = this.wanted(v)): void {

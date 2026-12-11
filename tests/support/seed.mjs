@@ -34,6 +34,11 @@ const SHARED_PARTS = JSON.stringify([
   { name: "Tenori", staff: 0, voices: [1] },
   { name: "Basso", staff: 0, voices: [2] },
 ]);
+// The same, sung.
+const SHARED_SUNG_PARTS = JSON.stringify([
+  { name: "Tenori", staff: 0, voices: [1], file: "parts/1-Tenori.mp3", sung: true },
+  { name: "Basso", staff: 0, voices: [2], file: "parts/2-Basso.mp3", sung: true },
+]);
 const OLD_ROWS = ["kokeilu", "iltalaulu"];
 export const RECORDING_CONTENT = "c0ffee12";
 const RECORDING_FILES = ["audio.mp3", "timing.json"];
@@ -44,12 +49,14 @@ const RECORDINGS = [
   ["jm", "iltalaulu", "vanha-konsertti", "Vanha konsertti", "20250101T000000Z", "2024-05-18"],
   // Published on the open list on purpose (#204), of the song it shares with jm. jm's other recordings are not.
   ["public", "kokeilu", "kevatkonsertti-2026", "Esimerkkikuoro, kevätkonsertti 2026", VERSION, "2026-05-16", { songChoir: "jm" }],
+  // The song of three verses sung twice over (#206): its own timing, the same audio.
+  ["naiskuoro", "sakeistot", "kevatkonsertti-2026", "Kevätkonsertti 2026", VERSION, "2026-05-16", { timing: "tests/fixtures/verses-concert/timing.json" }],
   // A broken row: the open list's, pointing at jm's files. Never listed nor served.
   ["public", "esittely", "kevatkonsertti-2026", "Kevätkonsertti 2026", VERSION, "2026-05-16",
     { prefix: `recordings/jm/kokeilu/kevatkonsertti-2026/${RECORDING_CONTENT}/` }],
 ];
 const SUNG_ROWS = ["laulettu"];
-const WITH_MP3S = ["laulettu", "iltalaulu"];
+const WITH_MP3S = ["laulettu", "iltalaulu", "sakeistot"];
 
 const wrangler = (...args) => execFileSync("node_modules/.bin/wrangler", args, { stdio: ["ignore", "ignore", "inherit"] });
 
@@ -81,6 +88,8 @@ const songs = [
   ["public", "laulettu", "Laulettu laulu", "tests/fixtures/two-part", 8.0, ["Esimerkki Säveltäjä", "Esimerkki Sanoittaja", null]],
   // The two-part song with both parts on one staff (musescore-choir-plugins#420).
   ["naiskuoro", "jaettu", "Jaettu", "tests/fixtures/shared-staff", 8.0, [null, null, null]],
+  // Three verses, endings, a chorus with one line and two parts on one staff, sung (#206).
+  ["naiskuoro", "sakeistot", "Säkeistöt", "tests/fixtures/verses", 11.0, [null, null, null]],
   // The test list (#73): a new song, and a fixed Iltalaulu that replaces jm's when moved.
   ["testi", "uusi", "Uusi laulu", "tests/fixtures/two-part", 8.0, ["Aino Esimerkki", null, null]],
   ["testi", "iltalaulu", "Iltalaulu", "tests/fixtures/two-part", 8.0, [null, null, null]],
@@ -96,7 +105,7 @@ const sql = [
   "INSERT INTO admins (email) VALUES ('yllapito@example.com');",
   `INSERT INTO choir_links (choir, salt, hash, iterations, generation) VALUES ('jm', '${salt.toString("base64url")}', '${await hash(PASSPHRASE, salt)}', 10000, 1);`,
   ...songs.map(([choir, slug, title, , duration, credits]) =>
-    `INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at, composer, lyricist, arranger) VALUES ('${choir}', '${slug}', '${title}', 'songs/${choir}/${slug}/${versionFor(choir)}/', '${slug === "jaettu" ? SHARED_PARTS : SUNG_ROWS.includes(slug) ? SUNG_PARTS : OLD_ROWS.includes(slug) ? OLD_PARTS : PARTS}', ${duration.toFixed(1)}, '2026-10-09T12:00:00Z', ${credits.map(value).join(", ")});`),
+    `INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at, composer, lyricist, arranger) VALUES ('${choir}', '${slug}', '${title}', 'songs/${choir}/${slug}/${versionFor(choir)}/', '${slug === "jaettu" ? SHARED_PARTS : slug === "sakeistot" ? SHARED_SUNG_PARTS : SUNG_ROWS.includes(slug) ? SUNG_PARTS : OLD_ROWS.includes(slug) ? OLD_PARTS : PARTS}', ${duration.toFixed(1)}, '2026-10-09T12:00:00Z', ${credits.map(value).join(", ")});`),
   ...shares.map(([choir, slug, title, source]) =>
     `INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at) VALUES ('${choir}', '${slug}', '${title}', 'songs/${source}/${slug}/${versionFor(source)}/', '${OLD_PARTS}', 8.0, '2026-10-09T12:00:00Z');`),
   // Concert recordings (eeron-omat-taskit#344): jm's Kokeilulaulu has one, lined up with the version
@@ -113,10 +122,10 @@ for (const [choir, slug, , fixture] of songs) {
       "--local", "--file", `${fixture}/${file}`);
   }
 }
-for (const [choir, slug, id] of RECORDINGS) {
+for (const [choir, slug, id, , , , { timing = "tests/fixtures/concert/timing.json" } = {}] of RECORDINGS) {
   for (const file of RECORDING_FILES) {
     wrangler("r2", "object", "put", `stemmanauhat/recordings/${choir}/${slug}/${id}/${RECORDING_CONTENT}/${file}`,
-      "--local", "--file", `tests/fixtures/concert/${file}`);
+      "--local", "--file", file === "timing.json" ? timing : `tests/fixtures/concert/${file}`);
   }
 }
 writeFileSync(".wrangler/test-piano.sf2", Buffer.from(BasicSoundBank.getSampleSoundBankFile()));

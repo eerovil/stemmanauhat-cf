@@ -15,7 +15,7 @@ test("Firefox on Android plays the song as an audio file, slides it as picture p
   await expect(gains(page)).toHaveAttribute("data-gains", "1.000 0.160");
   await playAndSeeCursorMove(page);
   // The line is picture pieces, each moved by its own browser animation, with the marker in the moving layer.
-  await expect(page.locator(".score-pieces canvas").first()).toBeVisible();
-  expect(await page.locator(".score-pieces canvas").evaluateAll((els) => els.every((e) => e.getAnimations().length === 1))).toBe(true);
+  await expect(page.locator(".score-pieces .piece").first()).toBeVisible();
+  expect(await page.locator(".score-pieces .piece").evaluateAll((els) => els.every((e) => e.getAnimations().length === 1))).toBe(true);
   await expect(page.locator(".movers [data-testid=cursor]")).toHaveCount(1);
 });

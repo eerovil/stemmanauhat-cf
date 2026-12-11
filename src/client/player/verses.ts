@@ -1,7 +1,8 @@
 /**
  * Which verse's words each bar shows (#206): the same ones the singer in song-app sings
  * (musescore-choir-plugins, src/sing_song/unroll.py). The n-th time through a bar sings verse n;
- * where the bar has no verse n, the first one.
+ * where the bar has no verse n, the first one. A recording that sings the song around again counts
+ * round again from the first verse, as a place carried between two sounds does (timeline.ts).
  *
  * A verse number in a score is not always a verse. When two parts share a staff, the lower
  * voice's words are often written as "verse 2" under the upper one's, and both are sung at once.
@@ -12,19 +13,19 @@
  */
 import type { Pass } from "./timing";
 
-/** The verse a bar's voice shows the `round`-th time through, of the `verses` it has words for. */
-export function verseFor(verses: Iterable<number>, round: number): number | null {
-  let lowest: number | null = null;
-  for (const v of verses) {
-    if (v === round) return v;
-    if (lowest === null || v < lowest) lowest = v;
-  }
-  return lowest;
+/**
+ * The verse a bar's voice shows the `round`-th time through, of the `verses` it has words for.
+ * `rounds` is how many times the score itself plays the bar.
+ */
+export function verseFor(verses: number[], round: number, rounds: number): number {
+  if (verses.includes(round)) return round;
+  const again = ((round - 1) % Math.max(rounds, 1)) + 1;
+  return verses.includes(again) ? again : Math.min(...verses);
 }
 
 /** The verses that none of the `rounds` times through a bar shows: they stay on the page all the time. */
 export function unreached(verses: number[], rounds: number): number[] {
-  const reached = new Set(Array.from({ length: Math.max(rounds, 1) }, (_, i) => verseFor(verses, i + 1)));
+  const reached = new Set(Array.from({ length: Math.max(rounds, 1) }, (_, i) => verseFor(verses, i + 1, rounds)));
   return verses.filter((v) => !reached.has(v));
 }
 
@@ -35,17 +36,13 @@ export function timesPlayed(passes: Pass[]): Map<number, number> {
   return times;
 }
 
-/** When a bar already sung changes to its next verse: as the music jumps back, or as the bar ends. */
-export type VerseChange = "jump" | "ahead";
-
 /**
- * Which time round each bar is shown as while play-through `index` sounds. A bar still ahead, or
- * sounding, is shown as it will next be sung. A bar already sung changes to its next verse at
- * once ("ahead"), or keeps its words until the music jumps back ("jump"). While a practice loop
- * runs (`loop`, play-throughs), what comes next is what comes next in the loop.
+ * Which time round each bar is shown as while play-through `index` sounds: the one it will next
+ * be sung. So a bar already sung changes to its next verse as it ends, and the singer can read
+ * on before the music jumps back (Eero's pick, 2026-12-11). While a practice loop runs (`loop`,
+ * play-throughs), what comes next is what comes next in the loop.
  */
-export function roundsAt(passes: Pass[], index: number, change: VerseChange,
-  loop: { from: number; to: number } | null = null): Map<number, number> {
+export function roundsAt(passes: Pass[], index: number, loop: { from: number; to: number } | null = null): Map<number, number> {
   const rounds = new Map<number, number>();
   if (!passes.length) return rounds;
   const now = Math.min(Math.max(index, 0), passes.length - 1);
@@ -55,13 +52,6 @@ export function roundsAt(passes: Pass[], index: number, change: VerseChange,
       if (!rounds.has(p.measure)) rounds.set(p.measure, p.round);
     }
   };
-  if (change === "jump") {
-    // The bars sung since the last jump back: the line the eye is on.
-    let start = now;
-    while (start > 0 && passes[start - 1]!.measure < passes[start]!.measure) start--;
-    add(now, now);
-    add(start, now - 1);
-  }
   if (loop && loop.from <= now && now <= loop.to) {
     add(now, loop.to);
     add(loop.from, now - 1);
