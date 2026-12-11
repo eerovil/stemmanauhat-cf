@@ -22,7 +22,8 @@ const marksOf = new WeakMap<GraphicalLyricEntry, (GraphicalLabel | GraphicalLine
 const drawnLine = new WeakMap<GraphicalLine, Node>();
 
 interface Calculator {
-  graphicalMusicSheet: { MusicPages: { MusicSystems: { StaffLines: StaffLine[] }[] }[] };
+  /** The systems being laid out: the pages are made from them only afterwards. */
+  musicSystems: { StaffLines: StaffLine[] }[];
   calculateSingleStaffLineLyricsPosition(line: StaffLine, verses: string[]): GraphicalStaffEntry[];
   calculateLyricsExtendsAndDashes(entries: GraphicalStaffEntry[]): void;
   calculateSingleLyricWord(entry: GraphicalLyricEntry): void;
@@ -61,8 +62,7 @@ function wrapOsmd(): void {
   calculator.calculateLyricsExtendsAndDashes = function (entries) {
     const words = entries.flatMap((e) => e.LyricsEntries).filter((e) => lineOf.has(e.LyricsEntry));
     for (const e of words) marksOf.delete(e);
-    lines = words.length ? this.graphicalMusicSheet.MusicPages
-      .flatMap((p) => p.MusicSystems).flatMap((s) => s.StaffLines) : [];
+    lines = words.length ? (this.musicSystems ?? []).flatMap((s) => s.StaffLines) : [];
     all.call(this, entries);
     lines = [];
   };
