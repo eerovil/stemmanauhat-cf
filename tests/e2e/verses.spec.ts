@@ -215,4 +215,26 @@ test.describe("Firefox on Android (the score slides as picture pieces)", () => {
     await expect.poll(onPieces).toEqual(withAlways("b1v2", "b2v2", "b3v2"));
     await expect(page.locator(".score > svg.words text")).toHaveCount(0);
   });
+
+  test("a new layout leaves no words on the old pieces, also after a seek while it is made", async ({ page }) => {
+    await open(page);
+    await expect(page.locator(".score-pieces .piece svg.words").first()).toBeAttached();
+    const oldPiece = await page.locator(".score-pieces .piece").first().elementHandle();
+    // The new layout's pictures come late, so the old pieces stay on the screen meanwhile.
+    await page.evaluate(() => {
+      const decode = HTMLImageElement.prototype.decode;
+      HTMLImageElement.prototype.decode = function () { return new Promise((r) => setTimeout(r, 4000)).then(() => decode.call(this)); };
+    });
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(page.locator(".score > svg.words text").first()).toBeAttached();
+    await seek(page, 3.5);
+    await expect.poll(() => words(page)).toEqual(withAlways("b1v2", "b2v2", "b3v2"));
+    expect(await oldPiece!.evaluate((e) => e.isConnected)).toBe(true);
+    await expect(page.locator(".score-pieces .piece svg.words")).toHaveCount(0);
+    // The new pieces carry the verse.
+    const onPieces = () => page.locator(".score-pieces .piece svg.words text").evaluateAll((els) =>
+      [...new Set(els.map((e) => e.textContent!.trim()).filter((t) => /^(b\d|basso)/.test(t)))].sort());
+    await expect.poll(onPieces, { timeout: 15_000 }).toEqual(withAlways("b1v2", "b2v2", "b3v2"));
+    expect(await oldPiece!.evaluate((e) => e.isConnected)).toBe(false);
+  });
 });

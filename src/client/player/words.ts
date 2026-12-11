@@ -158,6 +158,8 @@ export class Words {
 
   /** Off the page while OSMD draws. */
   clear(): void {
+    // The old pieces stay on the screen until the new layout's are drawn (slide.ts): their words go now.
+    for (const t of this.tiles) t.svg.remove();
     this.layer.remove();
     this.layer.replaceChildren();
     this.tiles = [];
