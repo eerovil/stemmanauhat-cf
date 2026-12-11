@@ -8,7 +8,7 @@
 import { VexFlowMusicSheetCalculator, VexFlowMusicSheetDrawer } from "opensheetmusicdisplay";
 import type { GraphicalLabel, GraphicalLine, GraphicalLyricEntry, GraphicalStaffEntry,
   OpenSheetMusicDisplay, StaffLine } from "opensheetmusicdisplay";
-import { verseFor, wordLines, type VoiceWords } from "./verses";
+import { unreached, verseFor, wordLines, type VoiceWords } from "./verses";
 
 type LyricsEntry = GraphicalLyricEntry["LyricsEntry"];
 
@@ -98,7 +98,7 @@ interface Verse {
 interface Voice {
   measure: number;
   verses: Map<number, Verse>;
-  shown: number | null;
+  shown: Set<number>;
 }
 
 /** A moving picture piece of the score, and the words over it (slide.ts). */
@@ -114,6 +114,9 @@ export class Words {
   private readonly layer = document.createElementNS(SVG, "svg");
   private voices: Voice[] = [];
   private rounds: Map<number, number> = new Map();
+  /** How many times the sound playing now plays each bar, and the score itself does. */
+  private times: Map<number, number> = new Map();
+  private scoreTimes: Map<number, number> = new Map();
   /** Whether some voice has other words another time round; if not, OSMD's own drawing is left alone. */
   private alternates = false;
   private tiles: { x: number; svg: SVGSVGElement }[] = [];
@@ -123,8 +126,9 @@ export class Words {
     this.layer.classList.add("words");
   }
 
-  /** Works out the line each syllable goes on. After a song is loaded, before it is laid out. */
-  load(): void {
+  /** Works out the line each syllable goes on. After a song is loaded, before it is laid out; `times` is how often the score plays each bar. */
+  load(times: Map<number, number>): void {
+    this.times = this.scoreTimes = times;
     const found = new Map<string, VoiceWords & { entries: LyricsEntry[] }>();
     this.osmd.Sheet.SourceMeasures.forEach((bar, piece) => {
       const measure = this.songBar(piece);
@@ -136,7 +140,7 @@ export class Words {
               const voice = voiceEntry.ParentVoice.VoiceId;
               const key = `${staff}/${measure}/${voice}`;
               let w = found.get(key);
-              if (!w) found.set(key, w = { staff, measure, voice, verses: [], entries: [] });
+              if (!w) found.set(key, w = { staff, measure, voice, verses: [], rounds: times.get(measure) ?? 1, entries: [] });
               const verse = verseNumber(entry);
               if (!w.verses.includes(verse)) w.verses.push(verse);
               w.entries.push(entry);
@@ -149,7 +153,7 @@ export class Words {
     this.alternates = words.some((w) => w.verses.length > 1);
     if (!this.alternates) return;
     const line = wordLines(words);
-    for (const w of words) for (const e of w.entries) lineOf.set(e, line(w));
+    for (const w of words) for (const e of w.entries) lineOf.set(e, line(w, verseNumber(e)));
   }
 
   /** Off the page while OSMD draws. */
@@ -180,7 +184,7 @@ export class Words {
           if (!nodes.length) continue;
           const key = `${m.ParentStaff.idInMusicSheet}/${measure}/${entry.LyricsEntry.Parent.ParentVoice.VoiceId}`;
           let voice = voices.get(key);
-          if (!voice) voices.set(key, voice = { measure, verses: new Map(), shown: null });
+          if (!voice) voices.set(key, voice = { measure, verses: new Map(), shown: new Set() });
           const number = verseNumber(entry.LyricsEntry);
           let verse = voice.verses.get(number);
           if (!verse) {
@@ -210,11 +214,17 @@ export class Words {
     this.into([]);
   }
 
-  /** Shows each bar's words for the time round `rounds` gives it. Only bars that change are touched. */
-  show(rounds: Map<number, number>): void {
+  /**
+   * Shows each bar's words for the time round `rounds` gives it, of the `times` the sound playing
+   * now plays it. Only bars that change are touched.
+   */
+  show(rounds: Map<number, number>, times: Map<number, number>): void {
     this.rounds = rounds;
+    this.times = times;
     for (const v of this.voices) {
-      if (v.verses.size > 1 && this.wanted(v) !== v.shown) this.put(v);
+      if (v.verses.size < 2) continue;
+      const want = this.wanted(v);
+      if (want.length !== v.shown.size || want.some((n) => !v.shown.has(n))) this.put(v, want);
     }
   }
 
@@ -239,19 +249,24 @@ export class Words {
     for (const v of this.voices) this.put(v);
   }
 
-  private wanted(v: Voice): number | null {
-    return verseFor(v.verses.keys(), this.rounds.get(v.measure) ?? 1);
+  private wanted(v: Voice): number[] {
+    const verses = [...v.verses.keys()];
+    const now = verseFor(verses, this.rounds.get(v.measure) ?? 1);
+    if (verses.length < 2) return verses;
+    // A recording may leave a verse out that the score plays: that one is not shown either.
+    const times = Math.max(this.times.get(v.measure) ?? 1, this.scoreTimes.get(v.measure) ?? 1);
+    return [...now === null ? [] : [now], ...unreached(verses, times)];
   }
 
-  private put(v: Voice): void {
-    const verse = this.wanted(v);
-    if (verse !== v.shown && v.shown !== null) v.verses.get(v.shown)?.el.remove();
-    v.shown = verse;
-    const now = verse === null ? undefined : v.verses.get(verse);
-    if (!now) return;
-    let host = this.tiles[0]?.svg ?? this.layer;
-    for (const t of this.tiles) if (t.x <= now.x) host = t.svg;
-    host.appendChild(now.el);
+  private put(v: Voice, want = this.wanted(v)): void {
+    for (const n of v.shown) if (!want.includes(n)) v.verses.get(n)?.el.remove();
+    v.shown = new Set(want);
+    for (const n of want) {
+      const verse = v.verses.get(n)!;
+      let host = this.tiles[0]?.svg ?? this.layer;
+      for (const t of this.tiles) if (t.x <= verse.x) host = t.svg;
+      if (verse.el.parentNode !== host) host.appendChild(verse.el);
+    }
   }
 }
 

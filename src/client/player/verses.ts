@@ -6,7 +6,9 @@
  * A verse number in a score is not always a verse. When two parts share a staff, the lower
  * voice's words are often written as "verse 2" under the upper one's, and both are sung at once.
  * So the verses are counted for each voice of each bar on its own: a voice with one line of words
- * always shows it, whatever its number.
+ * always shows it, whatever its number. And a bar with more lines of words than times it is
+ * played keeps the lines no time round reaches on the page all the time: nothing sung may
+ * go missing.
  */
 import type { Pass } from "./timing";
 
@@ -18,6 +20,19 @@ export function verseFor(verses: Iterable<number>, round: number): number | null
     if (lowest === null || v < lowest) lowest = v;
   }
   return lowest;
+}
+
+/** The verses that none of the `rounds` times through a bar shows: they stay on the page all the time. */
+export function unreached(verses: number[], rounds: number): number[] {
+  const reached = new Set(Array.from({ length: Math.max(rounds, 1) }, (_, i) => verseFor(verses, i + 1)));
+  return verses.filter((v) => !reached.has(v));
+}
+
+/** How many times each bar is played. */
+export function timesPlayed(passes: Pass[]): Map<number, number> {
+  const times = new Map<number, number>();
+  for (const p of passes) times.set(p.measure, Math.max(times.get(p.measure) ?? 0, p.round));
+  return times;
 }
 
 /** When a bar already sung changes to its next verse: as the music jumps back, or as the bar ends. */
@@ -63,28 +78,36 @@ export interface VoiceWords {
   measure: number;
   voice: number;
   verses: number[];
+  /** How many times the score itself plays the bar. */
+  rounds: number;
 }
 
 /**
- * The line each voice's words go on under the staff (0 is the top one), all its verses on the
- * same one. Voices sung at once whose words start from different numbers keep a line each, in
+ * The line each verse of each voice goes on under the staff (0 is the top one). A voice's verses
+ * share one. Voices sung at once whose words start from different numbers keep a line each, in
  * number order; the same voice with the same numbers keeps its line through the song, also in a
- * bar it sings alone.
+ * bar it sings alone. Verses no time round reaches go under those, a line each.
  */
-export function wordLines(words: VoiceWords[]): (w: VoiceWords) => number {
+export function wordLines(words: VoiceWords[]): (w: VoiceWords, verse: number) => number {
   const lowest = (w: VoiceWords) => Math.min(...w.verses);
   const key = (w: VoiceWords) => `${w.staff}/${w.voice}/${lowest(w)}`;
   const bars = new Map<string, VoiceWords[]>();
+  const bar = (w: VoiceWords) => `${w.staff}/${w.measure}`;
   for (const w of words) {
-    const bar = `${w.staff}/${w.measure}`;
-    const list = bars.get(bar);
+    const list = bars.get(bar(w));
     if (list) list.push(w);
-    else bars.set(bar, [w]);
+    else bars.set(bar(w), [w]);
   }
   const lines = new Map<string, number>();
   for (const list of bars.values()) {
     const starts = [...new Set(list.map(lowest))].sort((a, b) => a - b);
     for (const w of list) lines.set(key(w), Math.max(lines.get(key(w)) ?? 0, starts.indexOf(lowest(w))));
   }
-  return (w) => lines.get(key(w)) ?? 0;
+  return (w, verse) => {
+    if (!unreached(w.verses, w.rounds).includes(verse)) return lines.get(key(w)) ?? 0;
+    const list = bars.get(bar(w)) ?? [w];
+    const under = Math.max(...list.map((o) => lines.get(key(o)) ?? 0)) + 1;
+    const extra = list.flatMap((o) => unreached(o.verses, o.rounds).map((v) => ({ o, v })));
+    return under + extra.findIndex((e) => e.o === w && e.v === verse);
+  };
 }

@@ -22,7 +22,7 @@ import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type Scroll
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
-import { roundsAt, type VerseChange } from "../player/verses";
+import { roundsAt, timesPlayed, type VerseChange } from "../player/verses";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import { typesText } from "../no-zoom";
 import { ZOOMS, nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
@@ -443,6 +443,7 @@ async function showScore(xml: string, scoreCode: Promise<typeof import("../playe
   if (gone || failure.value) return;
   score = new Score(scoreBox.value!);
   score.barLengths = barLengths(timing!);
+  score.timesPlayed = timesPlayed(scorePasses);
   score.savedFactors = savedFactors;
   score.onFactors = saveFactors;
   score.signatureHost = signatureBox.value;
@@ -903,7 +904,7 @@ function showVerses(t: number) {
   const was = versesFor;
   if (was.passes === all && was.index === index && was.from === (l?.from ?? -1) && was.to === (l?.to ?? -1)) return;
   versesFor = { passes: all, index, from: l?.from ?? -1, to: l?.to ?? -1 };
-  score!.showRounds(roundsAt(all, index, verseChange, l));
+  score!.showRounds(roundsAt(all, index, verseChange, l), timesPlayed(all));
 }
 
 function setStyle(el: HTMLElement, name: "transform" | "width" | "height", value: string) {

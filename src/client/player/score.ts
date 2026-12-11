@@ -133,7 +133,7 @@ export class Score {
     this.container.dataset.pieces = String(this.pieces.pieces);
     // OSMD measures the lyrics as it lays out: the font has to be there by then.
     await Promise.all([this.osmd.load(xml), loadScoreFont()]);
-    this.words.load();
+    this.words.load(this.timesPlayed);
     if (visible) this.applyVisible(visible);
     this.render();
   }
@@ -155,6 +155,8 @@ export class Score {
    * A bar it does not name falls back to its time signature.
    */
   barLengths = new Map<number, number>();
+  /** How many times the score plays each bar, from timing.json (verses.ts). Set before `load`. */
+  timesPlayed = new Map<number, number>();
 
   /** The singer's own note size; OSMD's zoom is this times `baseZoom`. */
   zoom = 1;
@@ -451,9 +453,9 @@ export class Score {
     this.loose = target;
   }
 
-  /** Shows each song bar's words for the time round `rounds` gives it (verses.ts). */
-  showRounds(rounds: Map<number, number>): void {
-    this.words.show(rounds);
+  /** Shows each song bar's words for the time round `rounds` gives it, of the `times` it is played (verses.ts). */
+  showRounds(rounds: Map<number, number>, times: Map<number, number>): void {
+    this.words.show(rounds, times);
   }
 
   /** Puts the words over these moving pieces of the score, or back on their own layer (none). */
