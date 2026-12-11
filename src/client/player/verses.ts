@@ -38,11 +38,14 @@ export function timesPlayed(passes: Pass[]): Map<number, number> {
 
 /**
  * Which time round each bar is shown as while play-through `index` sounds: the one it will next
- * be sung. So a bar already sung changes to its next verse as it ends, and the singer can read
- * on before the music jumps back (Eero's pick, 2026-12-11). While a practice loop runs (`loop`,
- * play-throughs), what comes next is what comes next in the loop.
+ * be sung. But a bar sung since the music last jumped back keeps its words while it is on the
+ * screen, and changes as the music jumps: words must not change before the singer's eyes. `hidden`
+ * tells which bars are off the screen; those change early, so the place the music jumps back to
+ * has its words ready. While a practice loop runs (`loop`, play-throughs), what comes next is what
+ * comes next in the loop.
  */
-export function roundsAt(passes: Pass[], index: number, loop: { from: number; to: number } | null = null): Map<number, number> {
+export function roundsAt(passes: Pass[], index: number, loop: { from: number; to: number } | null = null,
+  hidden: (measure: number) => boolean = () => false): Map<number, number> {
   const rounds = new Map<number, number>();
   if (!passes.length) return rounds;
   const now = Math.min(Math.max(index, 0), passes.length - 1);
@@ -52,6 +55,10 @@ export function roundsAt(passes: Pass[], index: number, loop: { from: number; to
       if (!rounds.has(p.measure)) rounds.set(p.measure, p.round);
     }
   };
+  add(now, now);
+  for (let i = now - 1; i >= 0 && passes[i]!.measure < passes[i + 1]!.measure; i--) {
+    if (!hidden(passes[i]!.measure)) add(i, i);
+  }
   if (loop && loop.from <= now && now <= loop.to) {
     add(now, loop.to);
     add(loop.from, now - 1);

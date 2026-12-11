@@ -890,6 +890,10 @@ function tick(frameTime: number) {
   lastBottom = spot.bottom;
 }
 
+/** PROTOTYPE (#206): `?sanat=ennakko` changes a bar's words as it ends; else never while it is on the screen. */
+const sanat = new URLSearchParams(location.search).get("sanat") ?? sessionStorage.getItem("sanat") ?? "piilossa";
+sessionStorage.setItem("sanat", sanat);
+
 /** What the words were last chosen for: worked out again only when the bar, the timing or the loop changes. */
 let versesFor = { passes: [] as Pass[], index: -1, from: -1, to: -1 };
 
@@ -901,7 +905,19 @@ function showVerses(t: number) {
   const was = versesFor;
   if (was.passes === all && was.index === index && was.from === (l?.from ?? -1) && was.to === (l?.to ?? -1)) return;
   versesFor = { passes: all, index, from: l?.from ?? -1, to: l?.to ?? -1 };
-  score!.showRounds(roundsAt(all, index, l), timesPlayed(all));
+  const seen = sanat === "ennakko" ? new Set<number>() : barsOnScreen(t);
+  score!.showRounds(roundsAt(all, index, l, (m) => seen !== null && !seen.has(m)), timesPlayed(all));
+}
+
+/**
+ * The bars on the screen at `t`, for the words (#206); null for all of them: in the page view, where
+ * the singer scrolls as they like, and before the line can slide. Not where a drag peeks the line to.
+ */
+function barsOnScreen(t: number): Set<number> | null {
+  const box = scrollBox.value;
+  if (!singleLine.value || !box || !curve || curveVersion !== score!.version) return null;
+  const left = Math.max(0, curveAt(curve, t) - playheadX(box.clientWidth));
+  return new Set(score!.barBoxes().filter((b) => b.x1 > left && b.x0 < left + box.clientWidth).map((b) => b.measure));
 }
 
 function setStyle(el: HTMLElement, name: "transform" | "width" | "height", value: string) {
@@ -910,11 +926,13 @@ function setStyle(el: HTMLElement, name: "transform" | "width" | "height", value
 
 /** "Oma" view: scroll the page so the line being sung sits in the upper part of the screen. */
 function keepInView(top: number, bottom: number) {
+  // Back to an earlier line at once: a slow scroll would show the old lines changing to the next verse (#206).
+  const behavior = top < lastTop ? "instant" : "smooth";
   const box = scoreBox.value;
   if (!box || lineInView(top, bottom, window.innerHeight)) return;
   const visible = window.innerHeight - dockRoom.value;
   const lineTop = box.getBoundingClientRect().top + window.scrollY + top;
-  window.scrollTo({ top: Math.max(0, lineTop - visible * 0.2), behavior: "smooth" });
+  window.scrollTo({ top: Math.max(0, lineTop - visible * 0.2), behavior });
 }
 
 /** "Oma" view: whether the line shows above the dock, as the page is scrolled now, in a window this tall. */
