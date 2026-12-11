@@ -46,8 +46,15 @@ describe("recordingPlan", () => {
     expect(p.prefix).toBe(`recordings/jm/kokeilu/kevatkonsertti-2026/${p.content}/`);
     expect(p.row).toMatchObject({ song_prefix: SONG, duration: 22, recorded_on: "2026-05-16" });
   });
-  it("refuses the open list, a song not on the site, a bad date and a timing without points", () => {
-    expect(() => plan({ choir: "public" })).toThrow(/open list/);
+  it("puts one on the open list only with --open-list, in the open list's own folder", () => {
+    expect(() => plan({ choir: "public" })).toThrow(/add --open-list/);
+    expect(() => plan({ choir: "public", asked: true })).toThrow(/add --open-list/);
+    expect(() => plan({ openList: true })).toThrow(/for the choir public, not jm/);
+    const p = plan({ choir: "public", openList: true });
+    expect(p.prefix).toBe(`recordings/public/kokeilu/kevatkonsertti-2026/${p.content}/`);
+    expect(p.row).toMatchObject({ choir: "public", song_prefix: SONG });
+  });
+  it("refuses a song not on the site, a bad date and a timing without points", () => {
     expect(() => plan({ songPrefix: undefined })).toThrow(/not on the site/);
     expect(() => plan({ recordedOn: "16.5.2026" })).toThrow(/YYYY-MM-DD/);
     expect(() => plan({ slug: "a/b" })).toThrow(/bad slug/);
@@ -75,6 +82,18 @@ describe("publishRecording", () => {
     const p = await publishRecording(store, { ...base, dir: cut() });
     expect([...store.objects.keys()].sort()).toEqual(["audio.mp3", "timing.json"].map((f) => p.prefix + f));
     expect(store.db.prepare("SELECT prefix, content, song_prefix FROM recordings").get()).toEqual({ prefix: p.prefix, content: p.content, song_prefix: SONG });
+  });
+  it("leaves the choir's own recording as it was when one goes on the open list, and writes nothing without the flag", async () => {
+    const store = fakeStore();
+    store.db.exec(`INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at) VALUES ('public', 'kokeilu', 'Kokeilu', '${SONG}', '[]', 8, '2026-10-09T12:00:00Z')`);
+    const dir = cut();
+    const own = await publishRecording(store, { ...base, dir });
+    await expect(publishRecording(store, { ...base, choir: "public", dir })).rejects.toThrow(/--open-list/);
+    expect(store.objects.size).toBe(2);
+    const open = await publishRecording(store, { ...base, choir: "public", name: "Esimerkkikuoro", dir, openList: true });
+    expect(store.db.prepare("SELECT choir, name, prefix FROM recordings ORDER BY choir").all()).toEqual([
+      { choir: "jm", name: base.name, prefix: own.prefix }, { choir: "public", name: "Esimerkkikuoro", prefix: open.prefix }]);
+    expect(store.objects.size).toBe(4);
   });
   it("writes no row when a file did not land", async () => {
     const store = fakeStore("timing.json");
@@ -139,12 +158,12 @@ describe("publish-recording.sh", () => {
     expect(pair(rb.stdout)).toEqual(["audio B", 33]);
     expect(readdirSync(".wrangler").filter((f) => f.startsWith("publish-recording."))).toEqual([]);
   }, 20_000);
-  it("passes --asked on to the publisher", async () => {
+  it("passes the flags on to the publisher", async () => {
     const fake = join(cut(), "run");
     writeFileSync(fake, '#!/usr/bin/env bash\necho "$@"\n', { mode: 0o755 });
-    const { stdout } = await promisify(execFile)("bash", ["scripts/recordings/publish-recording.sh", "--local", "jm", "kokeilu", "x", "X", "-", cut(), "--asked"],
+    const { stdout } = await promisify(execFile)("bash", ["scripts/recordings/publish-recording.sh", "--local", "jm", "kokeilu", "x", "X", "-", cut(), "--asked", "--open-list"],
       { env: { ...process.env, PUBLISH_RECORDING_RUN: fake } });
-    expect(stdout.trim()).toMatch(/publish-recording\.mjs --local jm kokeilu x X - \S+ --asked$/);
+    expect(stdout.trim()).toMatch(/publish-recording\.mjs --local jm kokeilu x X - \S+ --asked --open-list$/);
   });
 });
 

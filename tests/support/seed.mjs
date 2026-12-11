@@ -42,7 +42,11 @@ const RECORDINGS = [
   ["jm", "kokeilu", "syyskonsertti-2025", "Syyskonsertti 2025", VERSION, "2025-11-22"],
   ["jm", "kokeilu", "vanha-konsertti", "Vanha konsertti", "20250101T000000Z", "2024-05-18"],
   ["jm", "iltalaulu", "vanha-konsertti", "Vanha konsertti", "20250101T000000Z", "2024-05-18"],
-  ["public", "esittely", "kevatkonsertti-2026", "Kevätkonsertti 2026", VERSION, "2026-05-16"],
+  // Published on the open list on purpose (#204), of the song it shares with jm. jm's other recordings are not.
+  ["public", "kokeilu", "kevatkonsertti-2026", "Esimerkkikuoro, kevätkonsertti 2026", VERSION, "2026-05-16", { songChoir: "jm" }],
+  // A broken row: the open list's, pointing at jm's files. Never listed nor served.
+  ["public", "esittely", "kevatkonsertti-2026", "Kevätkonsertti 2026", VERSION, "2026-05-16",
+    { prefix: `recordings/jm/kokeilu/kevatkonsertti-2026/${RECORDING_CONTENT}/` }],
 ];
 const SUNG_ROWS = ["laulettu"];
 const WITH_MP3S = ["laulettu", "iltalaulu"];
@@ -83,7 +87,8 @@ const songs = [
 ];
 // One copy of the files for several lists (#104): naiskuoro's Iltalaulu is jm's,
 // as `publish-songs.sh jm,naiskuoro` leaves it. Only its row is added.
-const shares = [["naiskuoro", "iltalaulu", "Iltalaulu", "jm"]];
+// The open list's Yhteinen laulu is jm's Kokeilulaulu the same way (#204).
+const shares = [["naiskuoro", "iltalaulu", "Iltalaulu", "jm"], ["public", "kokeilu", "Yhteinen laulu", "jm"]];
 const value = (text) => (text === null ? "NULL" : `'${text}'`);
 const sql = [
   "INSERT INTO members (choir, email, added_at) VALUES ('jm', 'laulaja@example.com', '2026-10-09T00:00:00Z');",
@@ -95,9 +100,9 @@ const sql = [
   ...shares.map(([choir, slug, title, source]) =>
     `INSERT INTO songs (choir, slug, title, prefix, parts, duration, published_at) VALUES ('${choir}', '${slug}', '${title}', 'songs/${source}/${slug}/${versionFor(source)}/', '${OLD_PARTS}', 8.0, '2026-10-09T12:00:00Z');`),
   // Concert recordings (eeron-omat-taskit#344): jm's Kokeilulaulu has one, lined up with the version
-  // live now; an older line-up of it (and Iltalaulu's only one) is not listed; the open list's copy is never served.
-  ...RECORDINGS.map(([choir, slug, id, name, songVersion, day]) =>
-    `INSERT INTO recordings (choir, slug, id, name, recorded_on, song_prefix, prefix, content, duration, published_at) VALUES ('${choir}', '${slug}', '${id}', '${name}', '${day}', 'songs/${choir}/${slug}/${songVersion}/', 'recordings/${choir}/${slug}/${id}/${RECORDING_CONTENT}/', '${RECORDING_CONTENT}', 22.0, '2026-10-09T12:00:00Z');`),
+  // live now; an older line-up of it (and Iltalaulu's only one) is not listed. The open list has its own one.
+  ...RECORDINGS.map(([choir, slug, id, name, songVersion, day, { songChoir = choir, prefix = `recordings/${choir}/${slug}/${id}/${RECORDING_CONTENT}/` } = {}]) =>
+    `INSERT INTO recordings (choir, slug, id, name, recorded_on, song_prefix, prefix, content, duration, published_at) VALUES ('${choir}', '${slug}', '${id}', '${name}', '${day}', 'songs/${songChoir}/${slug}/${songVersion}/', '${prefix}', '${RECORDING_CONTENT}', 22.0, '2026-10-09T12:00:00Z');`),
 ].join("\n");
 writeFileSync("tests/fixtures/seed.generated.sql", sql + "\n");
 wrangler("d1", "execute", "stemmanauhat", "--local", "--file", "tests/fixtures/seed.generated.sql");

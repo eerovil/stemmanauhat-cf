@@ -47,7 +47,7 @@ const songUrl = (slug: string) => `/c/${encodeURIComponent(openChoir.value!.id)}
         <h2>{{ openChoir.name }}</h2>
         <p class="hint">{{ t.homeOpenHint }}</p>
         <ul class="songs open-songs">
-          <li v-for="s in openSongs" :key="s.slug"><a :href="songUrl(s.slug)"><span class="song-title">{{ s.title }}</span>
+          <li v-for="s in openSongs" :key="s.slug"><a :href="songUrl(s.slug)"><span class="song-title">{{ s.title }}<span v-if="s.recorded" class="concert-mark" role="img" :aria-label="t.concertSound" :title="t.concertSound"><Icon name="concert" :size="15" /></span></span>
             <span class="credits">{{ listCredits(s) }}</span></a></li>
         </ul>
       </template>

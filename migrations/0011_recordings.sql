@@ -4,7 +4,9 @@
 -- hash, so a fixed cut is a new address and the year-long cache never serves the old one.
 -- `song_prefix` is the song version the recording was lined up with: the bars in timing.json
 -- are that version's, so a republished song hides the recording until it is lined up again.
--- `id` is the concert's slug ("kevatkonsertti-2026"). Never for a public choir.
+-- `id` is the concert's slug ("kevatkonsertti-2026"). The open list
+-- (choir 'public') has a row only for a recording published there on purpose, with files of its
+-- own (stemmanauhat-cf#204).
 CREATE TABLE recordings (
   choir TEXT NOT NULL,
   slug TEXT NOT NULL,
