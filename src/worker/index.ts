@@ -7,7 +7,7 @@ import { AUTHORIZE_URL, TOKEN_URL, authorizeUrl, exchangeCode, normalizeEmail, r
 import { layoutMap, parseLayout } from "./layouts";
 import { joinUrl, linkKeep, linkKey, readLinkKeep } from "./links";
 import { publicOrigin } from "./origin";
-import { listedRecordings, servable, type RecordingRow } from "./recordings";
+import { listedRecordings, mayHaveRecordings, servable, type RecordingRow } from "./recordings";
 import { isPdf, parseFlag, parseRequest, PDF_MAX_BYTES, pdfTitle, requestPdfKey } from "./requests";
 import { requestLang, serverMessage, type ServerLang } from "./messages";
 import { newPassphraseRecord, passphraseMatches } from "./passphrase";
@@ -413,11 +413,13 @@ async function songList(ctx: Ctx, choir: string): Promise<Response> {
   const [choirRow, { results }, lists, requests, flags, popular] = await Promise.all([
     db.prepare("SELECT name FROM choirs WHERE id = ?").bind(choir).first<{ name: string }>(),
     // Whether a song has a concert recording lined up with the version live now, as its page lists
-    // them (listedRecordings): the list marks those (Eero, 2026-12-06). Never on the open list.
+    // them (listedRecordings): the list marks those (Eero, 2026-12-06). The open list has only
+    // those published there on purpose (#204).
     db.prepare(
       `SELECT slug, title, parts, duration, published_at, ${CREDITS},
          EXISTS (SELECT 1 FROM recordings r WHERE r.choir = songs.choir AND r.slug = songs.slug
-           AND r.song_prefix = songs.prefix AND substr(r.prefix, -length(r.content) - 2) = '/' || r.content || '/') AS recorded
+           AND r.song_prefix = songs.prefix
+           AND r.prefix = 'recordings/' || r.choir || '/' || r.slug || '/' || r.id || '/' || r.content || '/') AS recorded
         FROM songs WHERE choir = ?`,
     ).bind(choir).all<SongRow & { recorded: number }>(),
     db.prepare(
@@ -443,13 +445,12 @@ async function songList(ctx: Ctx, choir: string): Promise<Response> {
         GROUP BY song ORDER BY people DESC, seconds DESC`,
     ).bind(choir, POPULAR_MIN_SECONDS, since).all<{ song: string; people: number; seconds: number }>(),
   ]);
-  // The open list (an unknown choir was refused above).
-  const open = facts.choirPublic;
+  const concerts = mayHaveRecordings(choir, facts.choirPublic);
   // A song that has left the choir is skipped; the next save drops it for good.
   const slugs = new Set(results.map((r) => r.slug));
   return json({
     choir: { id: choir, name: choirRow?.name ?? choir },
-    songs: results.map((r) => ({ ...r, parts: JSON.parse(r.parts), recorded: !open && r.recorded === 1 })),
+    songs: results.map((r) => ({ ...r, parts: JSON.parse(r.parts), recorded: concerts && r.recorded === 1 })),
     setlists: lists.results.map((l) => ({
       id: l.id, name: l.name, songs: (JSON.parse(l.songs) as string[]).filter((slug) => slugs.has(slug)),
     })),
@@ -485,9 +486,10 @@ async function song(ctx: Ctx, choir: string, slug: string): Promise<Response> {
       `SELECT l.visible AS visible, l.factors AS factors, s.prefix AS prefix FROM songs s
         JOIN song_layouts l ON l.prefix = s.prefix WHERE s.choir = ? AND s.slug = ?`,
     ).bind(choir, slug).all<{ visible: string; factors: string; prefix: string }>().then((r) => r.results, () => []),
-    // Concert recordings (eeron-omat-taskit#344), for a private choir's own singers only, lined up
-    // with the version live now below. A song still loads without them.
-    facts.choirPublic ? [] : db.prepare(
+    // Concert recordings (eeron-omat-taskit#344): this list's own rows only, so the open list gives
+    // just those published there on purpose (#204). Below, only those lined up with the version
+    // live now. A song still loads without them.
+    !mayHaveRecordings(choir, facts.choirPublic) ? [] : db.prepare(
       `SELECT id, name, recorded_on, song_prefix, prefix, content, duration, published_at FROM recordings
         WHERE choir = ? AND slug = ?`,
     ).bind(choir, slug).all<RecordingRow>().then((r) => r.results, () => []),
@@ -507,29 +509,25 @@ async function song(ctx: Ctx, choir: string, slug: string): Promise<Response> {
   });
 }
 
-/** Whether a choir is the open list (or unknown): no recordings there. */
-async function isPublicChoir(ctx: Ctx, choir: string): Promise<boolean> {
-  const row = await ctx.env.DB.prepare("SELECT public FROM choirs WHERE id = ?").bind(choir).first<{ public: number }>();
-  return !row || row.public === 1;
-}
-
 /**
- * A recording's file (eeron-omat-taskit#344): never for a public choir, then the same access as
- * the song, and only while the row has this content and was lined up with the song version
- * live now. Its own cache entry per content, like /files per version.
+ * A recording's file (eeron-omat-taskit#344): the same access as the song, from this choir's own
+ * row and folder only (so the open list serves just what was published there, #204), and only while
+ * the row has this content and was lined up with the song version live now. Its own cache entry per
+ * content, like /files per version.
  */
 async function recordingFile(ctx: Ctx, choir: string, slug: string, id: string, content: string,
   name: string): Promise<Response> {
-  if (await isPublicChoir(ctx, choir)) return new Response("Not found", { status: 404 });
-  const access = await accessTo(ctx, choir);
+  const facts = await loadFacts(ctx.env.DB, ctx.session, choir);
+  const access = decideAccess(ctx.session, choir, facts);
   if (access !== "ok") return new Response(access, { status: statusOf(access) });
+  if (!mayHaveRecordings(choir, facts.choirPublic)) return new Response("Not found", { status: 404 });
   const [row, songRow] = await Promise.all([
-    ctx.env.DB.prepare("SELECT song_prefix, prefix, content FROM recordings WHERE choir = ? AND slug = ? AND id = ?")
-      .bind(choir, slug, id).first<{ song_prefix: string; prefix: string; content: string }>(),
+    ctx.env.DB.prepare("SELECT id, song_prefix, prefix, content FROM recordings WHERE choir = ? AND slug = ? AND id = ?")
+      .bind(choir, slug, id).first<{ id: string; song_prefix: string; prefix: string; content: string }>(),
     ctx.env.DB.prepare("SELECT prefix FROM songs WHERE choir = ? AND slug = ?")
       .bind(choir, slug).first<{ prefix: string }>(),
   ]);
-  if (!row || !servable(row, songRow?.prefix ?? null, content, name)) return new Response("Not found", { status: 404 });
+  if (!row || !servable(row, songRow?.prefix ?? null, choir, slug, content, name)) return new Response("Not found", { status: 404 });
   try {
     return await serveObject(ctx.env.SONGS, row.prefix + name, ctx.request);
   } catch {

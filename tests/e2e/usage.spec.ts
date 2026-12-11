@@ -123,11 +123,11 @@ test("the song list puts the songs most people listened to lately first, by defa
   const order = page.getByRole("group", { name: "Järjestys" });
   await expect(order.getByRole("button", { name: "Suositut" })).toHaveAttribute("aria-pressed", "true");
   const titles = page.locator(".songs .song-title");
-  await expect(titles).toHaveText(["Vapaa rytmi", "Laulettu laulu", "Esittelylaulu", "Merkinnät", "Pitkä laulu", "Pitkät tavut"]);
+  await expect(titles).toHaveText(["Vapaa rytmi", "Laulettu laulu", "Esittelylaulu", "Merkinnät", "Pitkä laulu", "Pitkät tavut", "Yhteinen laulu"]);
   await order.getByRole("button", { name: "Nimi" }).click();
-  await expect(titles).toHaveText(["Esittelylaulu", "Laulettu laulu", "Merkinnät", "Pitkä laulu", "Pitkät tavut", "Vapaa rytmi"]);
+  await expect(titles).toHaveText(["Esittelylaulu", "Laulettu laulu", "Merkinnät", "Pitkä laulu", "Pitkät tavut", "Vapaa rytmi", "Yhteinen laulu"]);
   await page.reload();
   await expect(order.getByRole("button", { name: "Nimi" })).toHaveAttribute("aria-pressed", "true");
   await order.getByRole("button", { name: "Suositut" }).click();
-  await expect(titles).toHaveText(["Vapaa rytmi", "Laulettu laulu", "Esittelylaulu", "Merkinnät", "Pitkä laulu", "Pitkät tavut"]);
+  await expect(titles).toHaveText(["Vapaa rytmi", "Laulettu laulu", "Esittelylaulu", "Merkinnät", "Pitkä laulu", "Pitkät tavut", "Yhteinen laulu"]);
 });

@@ -71,7 +71,7 @@ export interface SongSummary {
   composer?: string | null;
   lyricist?: string | null;
   arranger?: string | null;
-  /** Whether it has a concert recording for the version live now (the choir's list only). */
+  /** Whether it has a concert recording on this list for the version live now. */
   recorded?: boolean;
 }
 
@@ -159,7 +159,7 @@ export interface Song extends SongSummary {
   version?: string;
   /** Saved bar widths for the one-line view, by which parts are drawn ("1101"): #137. */
   layouts?: Record<string, number[]>;
-  /** Concert recordings lined up with this version (eeron-omat-taskit#344); a private choir's only. */
+  /** This list's concert recordings lined up with this version (eeron-omat-taskit#344). */
   recordings?: Recording[];
 }
 

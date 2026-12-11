@@ -3,7 +3,8 @@ import { choosePartIfAsked, fetchIn, gains, PASSPHRASE, pickSetlist, shownScore,
 
 // Concert recordings as another sound (eerovil/eeron-omat-taskit#344). The seed gives jm's
 // Kokeilulaulu one recording lined up with the version live now (a 1 s lead-in, the four bars
-// sung twice at 2.5 s a bar), one lined up with an older version, and the open list's copy one.
+// sung twice at 2.5 s a bar), one lined up with an older version, and the
+// open list one of its own, of the song it shares with jm (#204).
 const REC = "/recordings/jm/kokeilu/kevatkonsertti-2026/c0ffee12";
 const MEMORY = "stemmanauhat:song:jm/kokeilu";
 
@@ -21,11 +22,9 @@ async function seekTo(page: Page, seconds: number) {
   await page.getByRole("slider", { name: "Kohta" }).fill(String(seconds));
 }
 
-test("recording files: only the private choir's own, for the version live now, and only its two files", async ({ page }) => {
+test("recording files: only the choir's own, for the version live now, and only its two files", async ({ page }) => {
   await page.goto("/signin");
   expect((await fetchIn(page, `${REC}/timing.json`)).status).toBe(401);
-  // The open list never has recordings, signed in or not.
-  expect((await fetchIn(page, "/recordings/public/esittely/kevatkonsertti-2026/c0ffee12/timing.json")).status).toBe(404);
 
   await page.goto(`/?user=jm&passphrase=${PASSPHRASE}`);
   expect((await fetchIn(page, `${REC}/timing.json`)).status).toBe(200);
@@ -48,8 +47,46 @@ test("recording files: only the private choir's own, for the version live now, a
     id: "syyskonsertti-2025", name: "Syyskonsertti 2025", recordedOn: "2025-11-22", duration: 22,
     base: "/recordings/jm/kokeilu/syyskonsertti-2025/c0ffee12/",
   }]);
-  const open = await page.evaluate(async () => (await (await fetch("/api/songs/public/esittely")).json()) as { recordings: unknown });
-  expect(open.recordings).toEqual([]);
+});
+
+test("the open list gives, signed out, only the recording published there, never a private choir's", async ({ page }) => {
+  await page.goto("/c/public");
+  const recordings = (path: string) => page.evaluate(async (p) =>
+    ((await (await fetch(`/api/songs/${p}`)).json()) as { recordings?: unknown }).recordings, path);
+  // The song is jm's too, with the same files; jm has three recordings of it and the open list one.
+  expect(await recordings("public/kokeilu")).toEqual([{
+    id: "kevatkonsertti-2026", name: "Esimerkkikuoro, kevätkonsertti 2026", recordedOn: "2026-05-16", duration: 22,
+    base: "/recordings/public/kokeilu/kevatkonsertti-2026/c0ffee12/",
+  }]);
+  const status = async (path: string) => (await fetchIn(page, `/recordings/${path}`)).status;
+  expect(await status("public/kokeilu/kevatkonsertti-2026/c0ffee12/timing.json")).toBe(200);
+  expect(await status("public/kokeilu/kevatkonsertti-2026/c0ffee12/audio.mp3")).toBe(200);
+  // jm's other recordings of the shared song: not through the open list, nor from jm's own address.
+  for (const id of ["syyskonsertti-2025", "vanha-konsertti"]) {
+    expect(await status(`public/kokeilu/${id}/c0ffee12/audio.mp3`)).toBe(404);
+  }
+  for (const id of ["kevatkonsertti-2026", "syyskonsertti-2025"]) {
+    expect(await status(`jm/kokeilu/${id}/c0ffee12/audio.mp3`)).toBe(401);
+  }
+  expect(await recordings("jm/kokeilu")).toBeUndefined();
+  // A row of the open list's that points at jm's folder is neither listed nor served.
+  expect(await recordings("public/esittely")).toEqual([]);
+  expect(await status("public/esittely/kevatkonsertti-2026/c0ffee12/audio.mp3")).toBe(404);
+});
+
+test("signed out, the open list's recording plays and the score follows it", async ({ page }) => {
+  await page.goto("/c/public/kokeilu");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.getByRole("group", { name: "Ääni" }).getByRole("button", { name: "Konsertti" }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  if (process.env.SCREENSHOTS_DIR) await page.screenshot({ path: `${process.env.SCREENSHOTS_DIR}/open-list-concert-sound.png` });
+  await page.getByRole("button", { name: "Sulje säädöt" }).click();
+  await page.getByRole("button", { name: "Soita" }).click();
+  await expect(page.getByRole("button", { name: "Tauko" })).toHaveAttribute("data-sounding", "1", { timeout: 10_000 });
+  // Bar 2 starts at 3.5 s of the recording.
+  await expect(page.getByTestId("cursor")).toHaveAttribute("data-measure", "1", { timeout: 10_000 });
 });
 
 /** A JSON POST from inside the page, with its cookies. */
@@ -95,16 +132,19 @@ test("the song list marks the songs with a concert recording for the version liv
     for (const id of ids) await postIn(admin, "/api/admin/setlists", { choir: "jm", id, delete: true });
   }
 
-  // The open list never marks one, though its copy has a row.
+  // The open list marks only the song with a recording published there.
   await page.goto("/c/public");
-  await expect(page.getByRole("link", { name: "Esittelylaulu" })).toBeVisible();
-  await expect(page.locator(".concert-mark")).toHaveCount(0);
+  await expect(row("Esittelylaulu")).toBeVisible();
+  await expect(row("Yhteinen laulu").getByRole("img", { name: "Konserttitallenne" })).toBeVisible();
+  await expect(page.locator(".concert-mark")).toHaveCount(1);
+  if (process.env.SCREENSHOTS_DIR) await page.screenshot({ path: `${process.env.SCREENSHOTS_DIR}/open-list-mark.png` });
   await expect(page.getByRole("img", { name: "Laulettu versio" })).toHaveCount(0);
-  // Nor does the home page's open list, signed out: it had the sung mark on Laulettu laulu.
+  // So does the home page's open list, signed out; no sung mark on Laulettu laulu.
   const home = await (await browser.newContext()).newPage();
   await home.goto("/");
   await expect(home.getByRole("link", { name: "Laulettu laulu" })).toBeVisible();
-  await expect(home.locator(".concert-mark")).toHaveCount(0);
+  await expect(home.locator(".concert-mark")).toHaveCount(1);
+  if (process.env.SCREENSHOTS_DIR) await home.screenshot({ path: `${process.env.SCREENSHOTS_DIR}/open-list-home.png` });
   await expect(home.getByRole("img", { name: "Laulettu versio" })).toHaveCount(0);
 });
 

@@ -1,8 +1,26 @@
 /**
  * Concert recordings as another sound for a song (eerovil/eeron-omat-taskit#344): which ones a
- * song lists, and which files the recording route serves. Only for a private choir: a concert
- * is the choir's own, not for the open list.
+ * song lists, and which files the recording route serves. A concert is the choir's own: the open
+ * list shows one only when it was published there on purpose, as a row and files of the open
+ * list's own (`publish-recording.sh public … --open-list`, #204), never a private choir's.
  */
+
+/** The open list's choir id (README): the only public choir that may have recordings. */
+export const OPEN_LIST = "public";
+
+/**
+ * Whether a choir's recordings may be shown at all. A private choir's singers see theirs. Of the
+ * choirs open to everyone only the open list has any, so opening a choir that was private does
+ * not open its concerts with it.
+ */
+export function mayHaveRecordings(choir: string, choirPublic: boolean): boolean {
+  return !choirPublic || choir === OPEN_LIST;
+}
+
+/** The one folder a row's files may be in: its own choir's, so no list ever serves another's. */
+function ownFolder(choir: string, slug: string, id: string, content: string): string {
+  return `recordings/${choir}/${slug}/${id}/${content}/`;
+}
 
 /** The files a recording has; the route serves nothing else. */
 export const RECORDING_FILES = new Set(["audio.mp3", "timing.json"]);
@@ -35,7 +53,7 @@ export interface Recording {
  */
 export function listedRecordings(rows: RecordingRow[], choir: string, slug: string, songPrefix: string): Recording[] {
   return rows
-    .filter((r) => r.song_prefix === songPrefix && r.prefix.endsWith(`/${r.content}/`))
+    .filter((r) => r.song_prefix === songPrefix && r.prefix === ownFolder(choir, slug, r.id, r.content))
     .sort((a, b) => (b.recorded_on ?? b.published_at).localeCompare(a.recorded_on ?? a.published_at)
       || b.published_at.localeCompare(a.published_at))
     .map((r) => ({
@@ -45,12 +63,12 @@ export function listedRecordings(rows: RecordingRow[], choir: string, slug: stri
 }
 
 /**
- * Whether a recording's file may be served: the row has this content, it was lined up with the
- * song version live now, and the file is one of a recording's. A public choir is refused before
- * this is asked.
+ * Whether a recording's file may be served: the row has this content, its files are in the folder
+ * of the choir asked for, it was lined up with the song version live now, and the file is one of a
+ * recording's. Who may ask (mayHaveRecordings, then the song's own access) is settled before this.
  */
-export function servable(row: Pick<RecordingRow, "song_prefix" | "content"> | null, songPrefix: string | null,
-  content: string, file: string): boolean {
+export function servable(row: Pick<RecordingRow, "id" | "song_prefix" | "prefix" | "content"> | null,
+  songPrefix: string | null, choir: string, slug: string, content: string, file: string): boolean {
   return row !== null && songPrefix !== null && row.content === content && row.song_prefix === songPrefix
-    && RECORDING_FILES.has(file);
+    && row.prefix === ownFolder(choir, slug, row.id, content) && RECORDING_FILES.has(file);
 }

@@ -38,7 +38,7 @@ describe("access first", () => {
   }
   // Every query after the access check is held until all of them have started: awaited one by
   // one, only the first would ever start and the wait below would time out.
-  for (const [url, rest] of [["/api/songs?choir=public", 6], ["/api/songs/public/kokeilu", 4]] as const) {
+  for (const [url, rest] of [["/api/songs?choir=public", 6], ["/api/songs/public/kokeilu", 5]] as const) {
     it(`${url}: the queries after the access check all start before any answers`, async () => {
       const { db, asked } = fakeDb({ public: 1, staging: 0 });
       let release!: () => void;
