@@ -138,6 +138,8 @@ const smoothClock = new SmoothClock();
 /** The places the music was at, for the audio delay (#208). */
 const delayLine = new DelayLine();
 let lastHeard = -1;
+/** Until when (ms) the score plays out the delayed end of a song that ended by itself. */
+let tailUntil = 0;
 /** Whether the score moves on with the music this frame: not while it waits for the delay. */
 let scoreMoving = false;
 /**
@@ -553,6 +555,8 @@ function onEnded() {
     void mixer.play();
     return;
   }
+  // The last of the music is still on its way to the headphones: the score plays it out (#208).
+  tailUntil = performance.now() + audioDelay.value;
   playing.value = false;
 }
 
@@ -881,12 +885,13 @@ function tick(frameTime: number) {
   const played = mixer ? smoothClock.read(mixer.time() - late, running, playRate.value, frameTime) : handoff?.t ?? 0;
   // With an audio delay the score shows where the music was that long ago (#208); stopped, where it starts again.
   let heard = played;
-  if (running && audioDelay.value) {
+  const tail = !running && frameTime < tailUntil;
+  if ((running || tail) && audioDelay.value) {
     delayLine.push(frameTime, played, audioDelay.value);
     heard = delayLine.read(frameTime - audioDelay.value) ?? played;
   } else delayLine.jumpTo(frameTime, played);
   // Waiting for the delay (a start or a seek): the sliding pieces stand still too.
-  scoreMoving = running && (!audioDelay.value || heard !== lastHeard);
+  scoreMoving = (running || tail) && (!audioDelay.value || heard !== lastHeard);
   lastHeard = heard;
   const t = drag?.moved ? drag.t : heard;
   // The time and the progress bar show tenths at most: updating them every frame
@@ -1530,7 +1535,10 @@ function seekTo(event: Event) {
 function seek(t: number, auto = false) {
   mixer?.seek(t);
   // The singer's own seek shows at once; the loop's wrap reaches the score when it is heard (#208).
-  if (!auto) delayLine.jumpTo(performance.now(), t);
+  if (!auto) {
+    delayLine.jumpTo(performance.now(), t);
+    tailUntil = 0;
+  }
   loopGuard.moved(t, performance.now());
   // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
   // `t`, not the player's clock, which may still give the old place (midi.ts).
