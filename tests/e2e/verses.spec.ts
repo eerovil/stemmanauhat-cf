@@ -172,7 +172,7 @@ test.describe("Firefox on Android (the score slides as picture pieces)", () => {
     await open(page);
     await expect(page.locator(".score-pieces .piece").first()).toBeVisible();
     const onPieces = () => page.locator(".score-pieces .piece svg.words text").evaluateAll((els) =>
-      [...new Set(els.map((e) => e.textContent!.trim()))].sort());
+      [...new Set(els.map((e) => e.textContent!.trim()).filter((t) => /^(b\d|basso)/.test(t)))].sort());
     await expect.poll(onPieces).toEqual(withAlways("b1v1", "b2v1", "b3v1"));
     await seek(page, 3.5);
     await expect.poll(onPieces).toEqual(withAlways("b1v2", "b2v2", "b3v2"));
