@@ -152,7 +152,9 @@ footer { margin-top: 1.5rem; }
 /* The words on a layer over the score, or over each moving piece, so a change of verse paints
    only those words again (player/words.ts). */
 .words { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.score > .words { will-change: transform; }
+/* Its own size, layout and painting: without this the song-wide layer of words halved the frame
+   rate on an older Android phone while the line slides (#206; measured on the longest song). */
+.score > .words { will-change: transform; contain: strict; }
 .movers { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
 .movers .lit-note { position: absolute; overflow: visible; }
 .movers .lit-focus, .movers .lit-focus * { fill: #2a5fab !important; stroke: #2a5fab !important; }
