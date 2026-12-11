@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from "vue";
 import {
   carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered,
   rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Recording, type Song, type CarriedSettings, type SongMemory } from "../api";
@@ -22,6 +22,7 @@ import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type Scroll
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
+import { roundsAt, runStart, timesPlayed } from "../player/verses";
 import { ListenTimer, SettleTimer, settingValue, track, type SettingName, type Settings } from "../track";
 import { typesText } from "../no-zoom";
 import { ZOOMS, nextZoom, pinchZoom, wheelPixels, wheelScale } from "../player/pinch";
@@ -442,6 +443,7 @@ async function showScore(xml: string, scoreCode: Promise<typeof import("../playe
   if (gone || failure.value) return;
   score = new Score(scoreBox.value!);
   score.barLengths = barLengths(timing!);
+  score.timesPlayed = timesPlayed(scorePasses);
   score.savedFactors = savedFactors;
   score.onFactors = saveFactors;
   score.signatureHost = signatureBox.value;
@@ -868,6 +870,7 @@ function tick(frameTime: number) {
   // A seek or a drag on the page moves the lock screen's bar too.
   if (frame % 60 === 0) lockScreen?.showPosition();
   const position = positionAt(timing, t);
+  showVerses(t);
   bar.value = position.measure + 1;
   const started = t > 0 || (mixer?.playing ?? false);
   const lit = score.light(started ? position.measure : null, position.beat,
@@ -887,17 +890,61 @@ function tick(frameTime: number) {
   lastBottom = spot.bottom;
 }
 
+/** What the words were last chosen for: worked out again only when the bar, the timing or the loop changes. */
+let versesFor = { passes: [] as Pass[], index: -1, from: -1, to: -1 };
+/**
+ * The bars sung since the music last jumped back that have left the screen, and so show their next
+ * verse: they keep it if the screen shows them again (a zoom out), as words must not change in view.
+ */
+let leftScreen = { passes: [] as Pass[], start: -1, index: -1, bars: new Set<number>() };
+
+/** Shows each bar's words for the time round it is being sung, or will next be (player/verses.ts). */
+function showVerses(t: number) {
+  const all = toRaw(passes.value);
+  const index = loopFrom(all, t).from;
+  const l = loopOn.value ? loop.value : null;
+  const was = versesFor;
+  if (was.passes === all && was.index === index && was.from === (l?.from ?? -1) && was.to === (l?.to ?? -1)) return;
+  versesFor = { passes: all, index, from: l?.from ?? -1, to: l?.to ?? -1 };
+  const start = runStart(all, index);
+  // A new run, or a seek back: what is on the screen now decides afresh.
+  if (leftScreen.passes !== all || leftScreen.start !== start || index < leftScreen.index) leftScreen = { passes: all, start, index, bars: new Set() };
+  leftScreen.index = index;
+  const seen = barsOnScreen(t);
+  const hidden = (m: number) => leftScreen.bars.has(m) || (seen !== null && !seen.has(m) && !!leftScreen.bars.add(m));
+  score!.showRounds(roundsAt(all, index, l, hidden), timesPlayed(all));
+}
+
+/**
+ * The bars on the screen at `t`, for the words (#206); null for all of them: in the page view, where
+ * the singer scrolls as they like, and before the line can slide. A held loop handle's peek counts:
+ * the bars it shows are on the screen.
+ */
+function barsOnScreen(t: number): Set<number> | null {
+  const box = scrollBox.value;
+  if (!singleLine.value || !box || !curve || curveVersion !== score!.version) return null;
+  const left = lineLeft(curve, t, box.clientWidth);
+  return new Set(score!.barBoxes().filter((b) => b.x1 > left && b.x0 < left + box.clientWidth).map((b) => b.measure));
+}
+
+/** One-line view: how far the line is slid left at `t`, peek included: where the screen's left edge is on it. */
+function lineLeft(c: ScrollCurve, t: number, width: number): number {
+  return Math.max(0, curveAt(c, t) - playheadX(width)) + peek;
+}
+
 function setStyle(el: HTMLElement, name: "transform" | "width" | "height", value: string) {
   if (el.style[name] !== value) el.style[name] = value;
 }
 
 /** "Oma" view: scroll the page so the line being sung sits in the upper part of the screen. */
 function keepInView(top: number, bottom: number) {
+  // Back to an earlier line at once: a slow scroll would show the old lines changing to the next verse (#206).
+  const behavior = top < lastTop ? "instant" : "smooth";
   const box = scoreBox.value;
   if (!box || lineInView(top, bottom, window.innerHeight)) return;
   const visible = window.innerHeight - dockRoom.value;
   const lineTop = box.getBoundingClientRect().top + window.scrollY + top;
-  window.scrollTo({ top: Math.max(0, lineTop - visible * 0.2), behavior: "smooth" });
+  window.scrollTo({ top: Math.max(0, lineTop - visible * 0.2), behavior });
 }
 
 /** "Oma" view: whether the line shows above the dock, as the page is scrolled now, in a window this tall. */
@@ -929,12 +976,12 @@ function scrollTo(t: number) {
   const shift = playheadX(box.clientWidth);
   const vertical = verticalOffset(box.clientHeight);
   // A drag past a repeat sign peeks the line sideways (#157): the pinned signs follow it too.
-  const offset = Math.max(0, curveAt(curve, t) - shift) + peek;
+  const offset = lineLeft(curve, t, box.clientWidth);
   // The practice loop's handles must stay seen and held: the pinned signs give way to them.
   const h = handles.value;
   score.pin(offset, vertical, shift, h ? [h.from.x - offset, h.to.x - offset, h.mid.x - offset] : []);
   if (wantsFilePlayback() && mixer) {
-    pieces ??= new SlidingPieces(box);
+    pieces ??= new SlidingPieces(box, (tiles) => score?.wordsInto(tiles));
     pieces.build(score.version, scoreBox.value?.querySelector("svg:not(.highlights)") ?? null, wrap);
     // Until the pieces are drawn the line moves itself, below.
     if (pieces.ready(score.version)) {
