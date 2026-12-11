@@ -99,3 +99,14 @@ export async function hold(page: Page, x: number, y: number, ms = 700) {
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await cdp.detach();
 }
+
+/** The song list's button that shows the picked setlist and opens the panel of them. */
+export const setlistButton = (page: Page) => page.getByRole("button", { name: /^Setlista: / });
+
+/** Picks a setlist, or "Kaikki kappaleet", from the panel. */
+export async function pickSetlist(page: Page, name: string) {
+  await setlistButton(page).click();
+  const panel = page.getByRole("dialog", { name: "Setlistat" });
+  await panel.locator("li button", { has: page.getByText(name, { exact: true }) }).first().click();
+  await expect(panel).toBeHidden();
+}

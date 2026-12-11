@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { choosePartIfAsked, fetchIn, gains, PASSPHRASE, shownScore, signInAs } from "./helpers";
+import { choosePartIfAsked, fetchIn, gains, PASSPHRASE, pickSetlist, shownScore, signInAs } from "./helpers";
 
 // Concert recordings as another sound (eerovil/eeron-omat-taskit#344). The seed gives jm's
 // Kokeilulaulu one recording lined up with the version live now (a 1 s lead-in, the four bars
@@ -82,11 +82,11 @@ test("the song list marks the songs with a concert recording for the version liv
   }
   try {
     await page.reload();
-    await page.getByLabel("Setlista").selectOption({ label: "Merkit A" });
+    await pickSetlist(page, "Merkit A");
     await expect(page.locator(".songs .place")).toHaveText(["1.", "2."]);
     await expect(row("Kokeilulaulu").getByRole("img", { name: "Konserttitallenne" })).toBeVisible();
     await expect(page.locator(".concert-mark")).toHaveCount(1);
-    await page.getByLabel("Setlista").selectOption({ label: "Merkit B" });
+    await pickSetlist(page, "Merkit B");
     await page.getByLabel("Hae kappaletta").fill("koke");
     const other = page.locator(".songs.others li", { has: page.getByRole("link", { name: "Kokeilulaulu" }) });
     await expect(other.getByRole("img", { name: "Konserttitallenne" })).toBeVisible();

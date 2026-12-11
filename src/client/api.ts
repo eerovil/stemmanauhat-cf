@@ -246,6 +246,20 @@ export const remembered = {
     if (id === null) localStorage.removeItem(`stemmanauhat:${choir}:setlist`);
     else localStorage.setItem(`stemmanauhat:${choir}:setlist`, String(id));
   },
+  /** The setlists opened last for this choir on this device, newest first (#202). */
+  recentSetlists: (choir: string): number[] => {
+    try {
+      const value = JSON.parse(localStorage.getItem(`stemmanauhat:${choir}:recent-setlists`) ?? "[]") as unknown;
+      return Array.isArray(value) ? value.filter((id): id is number => Number.isInteger(id)) : [];
+    } catch {
+      return [];
+    }
+  },
+  addRecentSetlist: (choir: string, id: number) => {
+    const ids = [id, ...remembered.recentSetlists(choir).filter((other) => other !== id)];
+    // A few more than are shown, as a setlist may be deleted.
+    localStorage.setItem(`stemmanauhat:${choir}:recent-setlists`, JSON.stringify(ids.slice(0, 6)));
+  },
 };
 
 /** The song lists kept for this tab (SongList.vue, #43). */

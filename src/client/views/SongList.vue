@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { getJson, loadMe, listCredits, postForm, postJson, Refused, remembered, type Me, type Setlist, type SongOrder, type SongRequest,
   songListKey, type SongSummary } from "../api";
 import Icon from "../components/Icon.vue";
+import SetlistPicker from "../components/SetlistPicker.vue";
 import LanguageSwitch from "../components/LanguageSwitch.vue";
 import SiteCredit from "../components/SiteCredit.vue";
 import { byTitle, day, t, words } from "../i18n";
@@ -414,14 +415,11 @@ const songUrl = (slug: string) => `/c/${encodeURIComponent(props.choir)}/${encod
       <p v-if="staging" class="hint staging-hint">{{ t.stagingHint }}</p>
       <p v-if="moveMessage" class="hint move-message">{{ moveMessage }}</p>
       <div v-if="!staging && (setlists.length || me?.admin)" class="row setlists">
-        <select v-if="setlists.length" :value="setlist?.id ?? ''" :aria-label="t.setlist" :class="{ picked: setlist }"
-          @change="pick(Number(($event.target as HTMLSelectElement).value) || null)">
-          <option value="">{{ t.allSongs }}</option>
-          <option v-for="l in setlists" :key="l.id" :value="l.id">{{ l.name }}</option>
-        </select>
+        <SetlistPicker v-if="setlists.length" :choir="choir" :setlists="setlists" :picked="setlist" :song-count="songs.length"
+          :admin="me?.admin ?? false" @pick="pick" @create="startNew" />
+        <button v-else type="button" @click="startNew">{{ t.newSetlist }}</button>
         <button v-if="setlist" type="button" @click="pick(null)">{{ t.showAll }}</button>
         <button v-if="me?.admin && setlist" type="button" @click="startEdit(setlist)">{{ t.edit }}</button>
-        <button v-if="me?.admin" type="button" @click="startNew">{{ t.newSetlist }}</button>
       </div>
       <p v-if="editMessage" class="hint">{{ editMessage }}</p>
       <input v-model="query" class="search" type="search" :placeholder="t.searchSongs" :aria-label="t.searchSongs" />

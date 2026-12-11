@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fetchIn, PASSPHRASE, signInAs } from "./helpers";
+import { fetchIn, PASSPHRASE, pickSetlist, setlistButton, signInAs } from "./helpers";
 
 /** A JSON POST from inside the page, with its cookies. */
 async function postIn(page: Page, url: string, body: unknown) {
@@ -11,9 +11,9 @@ async function postIn(page: Page, url: string, body: unknown) {
 
 test("an admin makes a setlist, and a singer sees only its songs in its order", async ({ page, browser }) => {
   await signInAs(page, "/c/jm", "yllapito@example.com");
-  // No setlists yet: no dropdown, only the admin's button.
+  // No setlists yet: no picker, only the admin's button.
   await expect(page.getByRole("button", { name: "Uusi setlista" })).toBeVisible();
-  await expect(page.getByLabel("Setlista")).toHaveCount(0);
+  await expect(setlistButton(page)).toHaveCount(0);
 
   await page.getByRole("button", { name: "Uusi setlista" }).click();
   await page.getByLabel("Setlistan nimi").fill("Kevätkonsertti");
@@ -25,16 +25,16 @@ test("an admin makes a setlist, and a singer sees only its songs in its order", 
   await page.getByRole("button", { name: "Tallenna" }).click();
 
   await expect(page.getByText("Tallennettu.")).toBeVisible();
-  await expect(page.getByLabel("Setlista")).toHaveValue(/\d+/);
+  await expect(setlistButton(page)).toHaveText(/^Kevätkonsertti/);
   await expect(page.locator(".songs li .song-title")).toHaveText(["Iltalaulu", "Kokeilulaulu"]);
   await expect(page.locator(".songs .place")).toHaveText(["1.", "2."]);
   await expect(page.getByRole("group", { name: "Järjestys" })).toHaveCount(0);
 
-  // A singer picks it from the dropdown; it stays picked after a reload.
+  // A singer picks it from the panel; it stays picked after a reload.
   const singer = await (await browser.newContext()).newPage();
   await signInAs(singer, "/c/jm", "laulaja@example.com");
   await expect(singer.locator(".songs li .song-title")).toHaveText(["Epätasainen", "Iltalaulu", "Kokeilulaulu"]);
-  await singer.getByLabel("Setlista").selectOption({ label: "Kevätkonsertti" });
+  await pickSetlist(singer, "Kevätkonsertti");
   await expect(singer.locator(".songs li .song-title")).toHaveText(["Iltalaulu", "Kokeilulaulu"]);
   await expect(singer.getByRole("button", { name: "Muokkaa" })).toHaveCount(0);
   await expect(singer.getByRole("button", { name: "Uusi setlista" })).toHaveCount(0);
@@ -52,19 +52,19 @@ test("an admin makes a setlist, and a singer sees only its songs in its order", 
   await singer.getByLabel("Hae kappaletta").fill("");
   await expect(singer.locator(".songs.others")).toHaveCount(0);
   // The picked setlist is marked, and says what it leaves out.
-  await expect(singer.getByLabel("Setlista")).toHaveClass(/picked/);
+  await expect(setlistButton(singer)).toHaveClass(/picked/);
   await expect(singer.locator(".setlist-note")).toContainText("Setlistassa 2 kappaletta, kaikkiaan 3.");
   await singer.locator(".setlists").getByRole("button", { name: "Näytä kaikki" }).click();
   await expect(singer.locator(".songs li a")).toHaveCount(3);
-  await expect(singer.getByLabel("Setlista")).not.toHaveClass(/picked/);
+  await expect(setlistButton(singer)).not.toHaveClass(/picked/);
   await expect(singer.locator(".setlist-note")).toHaveCount(0);
   await singer.reload();
-  await expect(singer.getByLabel("Setlista")).toHaveValue("");
+  await expect(setlistButton(singer)).toHaveText(/^Kaikki kappaleet/);
   await expect(singer.locator(".songs li a")).toHaveCount(3);
   // The note's own button does the same.
-  await singer.getByLabel("Setlista").selectOption({ label: "Kevätkonsertti" });
+  await pickSetlist(singer, "Kevätkonsertti");
   await singer.locator(".setlist-note").getByRole("button", { name: "Näytä kaikki" }).click();
-  await expect(singer.getByLabel("Setlista")).toHaveValue("");
+  await expect(setlistButton(singer)).toHaveText(/^Kaikki kappaleet/);
   await expect(singer.locator(".songs li a")).toHaveCount(3);
 
   // The admin removes a song, then deletes the setlist.
@@ -76,7 +76,7 @@ test("an admin makes a setlist, and a singer sees only its songs in its order", 
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Poista setlista" }).click();
   await expect(page.getByText("Setlista poistettu.")).toBeVisible();
-  await expect(page.getByLabel("Setlista")).toHaveCount(0);
+  await expect(setlistButton(page)).toHaveCount(0);
   await expect(page.locator(".songs li a")).toHaveCount(3);
 });
 
@@ -110,4 +110,73 @@ test("only an admin may change setlists, and only with songs of that choir", asy
   expect((await postIn(signedOut, "/api/admin/setlists", { choir: "jm", id, delete: true })).status).toBe(403);
 
   expect((await postIn(page, "/api/admin/setlists", { choir: "jm", id, delete: true })).status).toBe(200);
+});
+
+test("many setlists are listed by year, searched, and the ones opened last come first (#202)", async ({ page, browser }) => {
+  await signInAs(page, "/c/jm", "yllapito@example.com");
+  const names = ["Joulukonsertti 2024", "Kevätkonsertti 2026", "Perusohjelmisto", "Joulukonsertti 2026", "Kevätkonsertti 2024",
+    "Joulukonsertti 2025", "Kevätkonsertti 2025", "Kesäkiertue 2025"];
+  const ids: number[] = [];
+  const make = async (name: string) => {
+    const made = await postIn(page, "/api/admin/setlists", { choir: "jm", name, songs: ["kokeilu"] });
+    expect(made.status).toBe(200);
+    ids.push(made.body.id!);
+  };
+  try {
+    for (const name of names) await make(name);
+    const singer = await (await browser.newContext()).newPage();
+    await signInAs(singer, "/c/jm", "laulaja@example.com");
+    const panel = singer.getByRole("dialog", { name: "Setlistat" });
+    const headings = panel.getByRole("heading", { level: 3 });
+    const rows = panel.locator("li .name");
+    const byYear = ["Perusohjelmisto", "Joulukonsertti 2026", "Kevätkonsertti 2026", "Joulukonsertti 2025", "Kesäkiertue 2025",
+      "Kevätkonsertti 2025", "Joulukonsertti 2024", "Kevätkonsertti 2024"];
+
+    // Eight fit without a search.
+    await setlistButton(singer).click();
+    await expect(headings).toHaveText(["Ilman vuotta", "2026", "2025", "2024"]);
+    await expect(rows).toHaveText(["Kaikki kappaleet", ...byYear]);
+    await expect(singer.getByLabel("Hae setlistaa")).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "Uusi setlista" })).toHaveCount(0);
+    // Closed by the cross, by Esc and by a tap beside it, nothing is picked.
+    await panel.getByRole("button", { name: "Sulje" }).click();
+    await expect(panel).toBeHidden();
+    await setlistButton(singer).click();
+    await singer.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await setlistButton(singer).click();
+    await singer.mouse.click(100, 10);
+    await expect(panel).toBeHidden();
+    await expect(setlistButton(singer)).toHaveText(/^Kaikki kappaleet/);
+
+    // The ninth brings the search, and the ones opened last.
+    await make("Joulukonsertti 2023");
+    await singer.reload();
+    await pickSetlist(singer, "Kevätkonsertti 2024");
+    await pickSetlist(singer, "Joulukonsertti 2023");
+    await expect(setlistButton(singer)).toHaveText(/^Joulukonsertti 2023/);
+    await singer.reload();
+    await setlistButton(singer).click();
+    await expect(headings).toHaveText(["Viimeksi avatut", "Ilman vuotta", "2026", "2025", "2024", "2023"]);
+    await expect(rows).toHaveText(["Kaikki kappaleet", "Joulukonsertti 2023", "Kevätkonsertti 2024", ...byYear, "Joulukonsertti 2023"]);
+    await singer.getByLabel("Hae setlistaa").fill("joulu");
+    await expect(rows).toHaveText(["Joulukonsertti 2026", "Joulukonsertti 2025", "Joulukonsertti 2024", "Joulukonsertti 2023"]);
+    await singer.getByLabel("Hae setlistaa").fill("2025 kevät");
+    await expect(rows).toHaveText(["Kevätkonsertti 2025"]);
+    await singer.getByLabel("Hae setlistaa").fill("xyz");
+    await expect(panel.getByText("Tällä haulla ei löytynyt setlistaa.")).toBeVisible();
+    await singer.getByLabel("Hae setlistaa").fill("kesä");
+    await rows.click();
+    await expect(panel).toBeHidden();
+    await expect(setlistButton(singer)).toHaveText(/^Kesäkiertue 2025/);
+    await expect(singer.locator(".songs li .song-title")).toHaveText(["Kokeilulaulu"]);
+
+    // The admin makes a new one from the panel.
+    await page.reload();
+    await setlistButton(page).click();
+    await page.getByRole("dialog", { name: "Setlistat" }).getByRole("button", { name: "Uusi setlista" }).click();
+    await expect(page.getByLabel("Setlistan nimi")).toBeVisible();
+  } finally {
+    for (const id of ids) await postIn(page, "/api/admin/setlists", { choir: "jm", id, delete: true });
+  }
 });
