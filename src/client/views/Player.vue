@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
-  carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered,
+  carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered, MAX_AUDIO_DELAY,
   rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Recording, type Song, type CarriedSettings, type SongMemory } from "../api";
 import Icon from "../components/Icon.vue";
 import { lang, t, words } from "../i18n";
@@ -18,7 +18,7 @@ import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { playheadAt } from "../player/signature";
 import { hiddenDockOffset, lineOffset } from "../player/vertical";
-import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
+import { buildCurve, curveAt, heardTime, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
@@ -76,6 +76,12 @@ const singleLine = computed(() => staffMode.value === "all");
  * staves the song has and whichever view shows it (Eero, eerovil/stemmanauhat-cf#24).
  */
 const zoom = ref(remembered.zoom());
+/** Säädöt › Lisäasetukset › Äänen viive (#208): how late this device's sound is heard, in ms. */
+const audioDelay = ref(remembered.audioDelay());
+function setAudioDelay(ms: number) {
+  audioDelay.value = ms;
+  remembered.setAudioDelay(ms);
+}
 
 const sheetOpen = ref(false);
 const askPart = ref(false);
@@ -128,6 +134,11 @@ function playheadX(width: number): number {
   return at.x;
 }
 const smoothClock = new SmoothClock();
+/**
+ * The time the score shows, from the last frame: while playing it is the audio delay
+ * behind the player's clock (#208). A drag starts from it, so the line does not jump.
+ */
+let shownT = 0;
 let curve: ScrollCurve | null = null;
 let curveVersion = -1;
 /** Counts timeline switches, so the scrolling score's animation is made again for the new timing. */
@@ -348,7 +359,7 @@ function scrollUnderHandle(frameTime: number) {
   const speed = edgeSpeed(h.x, r.left, r.right);
   if (!speed) return;
   // Never past the line's start or its end.
-  const base = Math.max(0, curveAt(curve, mixer.time()) - playheadX(box.clientWidth));
+  const base = Math.max(0, curveAt(curve, mixer.running ? shownT : mixer.time()) - playheadX(box.clientWidth));
   const wrap = box.firstElementChild as HTMLElement | null;
   const width = score?.barBoxes().reduce((w, b) => Math.max(w, b.x1), 0) ?? wrap?.scrollWidth ?? 0;
   const most = Math.max(0, width - box.clientWidth + 16 - base);
@@ -852,12 +863,14 @@ function tick(frameTime: number) {
   // No player yet: the piano is still loading (#187), or one sound hands over to another. The score is
   // placed and marked all the same, standing at the start or where the handover goes on.
   const running = mixer?.running ?? false;
-  const late = running ? ((performance.now() - frameTime) / 1000) * playRate.value : 0;
+
   checkLoop();
   if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
   scrollUnderHandle(frameTime);
   const t = drag?.moved ? drag.t
-    : mixer ? smoothClock.read(mixer.time() - late, running, playRate.value, frameTime) : handoff?.t ?? 0;
+    : mixer ? smoothClock.read(heardTime(mixer.time(), running, playRate.value, performance.now() - frameTime, audioDelay.value),
+      running, playRate.value, frameTime) : handoff?.t ?? 0;
+  shownT = t;
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
@@ -1602,7 +1615,7 @@ function onPointerDown(event: PointerEvent) {
   if (pinch || !event.isPrimary) { cancelPress(); return; }
   startPress(event);
   if (!singleLine.value || !mixer || !curve) return;
-  const t = mixer.time();
+  const t = mixer.running ? shownT : mixer.time();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
 }
 
@@ -1984,6 +1997,13 @@ const pressBubbleStyle = computed(() => {
               @input="onOthersSlider(Number(($event.target as HTMLInputElement).value))" />
             <span class="others-value">{{ Math.round(gainOf(others) * 100) }} %</span>
           </div>
+          <div class="others-row">
+            <span class="row-label">{{ t.audioDelay }}</span>
+            <input type="range" min="0" :max="MAX_AUDIO_DELAY" step="10" :value="audioDelay" :aria-label="t.audioDelay"
+              data-testid="audio-delay" @input="setAudioDelay(Number(($event.target as HTMLInputElement).value))" />
+            <span class="others-value">{{ audioDelay }} ms</span>
+          </div>
+          <div class="mode-hint">{{ t.audioDelayHint }}</div>
           <template v-if="hasSung">
             <div class="mode-hint">{{ t.advancedSungOnly }}</div>
             <div class="others-row">

@@ -100,6 +100,16 @@ export function timeAfter(curve: ScrollCurve, from: number, distance: number): n
 }
 
 /**
+ * The music the score shows at a frame (#208): the player's clock, less how late the
+ * frame is drawn and how late the device's sound is heard (`delayMs`, the audio delay
+ * setting). Only while playing: a stopped score stands where the sound starts again.
+ */
+export function heardTime(audioTime: number, running: boolean, rate: number, lateMs: number, delayMs: number): number {
+  if (!running) return audioTime;
+  return Math.max(0, audioTime - ((lateMs + delayMs) / 1000) * rate);
+}
+
+/**
  * A clock that moves every frame. Browsers update an audio element's time in
  * coarse steps (a few times a second on some), which makes a scroll read from it
  * stutter. This runs on the frame clock and is pulled gently toward the audio,

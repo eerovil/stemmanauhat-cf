@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCurve, curveAt, SmoothClock, timeAfter } from "../../src/client/player/scroll";
+import { buildCurve, curveAt, heardTime, SmoothClock, timeAfter } from "../../src/client/player/scroll";
 
 describe("scroll curve", () => {
   it("keeps a steady scroll steady", () => {
@@ -110,5 +110,18 @@ describe("slideKeyframes", () => {
     expect(frames.find((f) => f.offset === 4 / 8)!.transform).toBe("translate3d(-35px, -2px, 0)");
     // The playhead shift never scrolls before the start.
     expect(frames[0]!.transform).toBe("translate3d(0px, -2px, 0)");
+  });
+});
+
+describe("heardTime (#208)", () => {
+  it("shows the music the audio delay earlier while playing, scaled by the speed", () => {
+    expect(heardTime(10, true, 1, 0, 0)).toBe(10);
+    expect(heardTime(10, true, 1, 0, 300)).toBeCloseTo(9.7);
+    expect(heardTime(10, true, 0.5, 20, 300)).toBeCloseTo(9.84);
+  });
+
+  it("leaves a stopped score where the sound starts again, and never goes before the start", () => {
+    expect(heardTime(10, false, 1, 16, 500)).toBe(10);
+    expect(heardTime(0.2, true, 1, 0, 500)).toBe(0);
   });
 });
