@@ -891,7 +891,9 @@ function tick(frameTime: number) {
 }
 
 /** PROTOTYPE (#206): `?sanat=ennakko` changes a bar's words as it ends, `?sanat=hyppy` at the jump back. */
-const verseChange: VerseChange = new URLSearchParams(location.search).get("sanat") === "hyppy" ? "jump" : "ahead";
+const sanat = new URLSearchParams(location.search).get("sanat") ?? sessionStorage.getItem("sanat") ?? "ennakko";
+sessionStorage.setItem("sanat", sanat);
+const verseChange: VerseChange = sanat === "hyppy" ? "jump" : "ahead";
 
 /** What the words were last chosen for: worked out again only when the bar, the timing or the loop changes. */
 let versesFor = { passes: [] as Pass[], index: -1, from: -1, to: -1 };
