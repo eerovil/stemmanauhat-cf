@@ -62,10 +62,30 @@ button.link { border: none; background: none; color: var(--accent); padding: 0.2
 .songs .place { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 1.1rem; min-width: 1.5rem; }
 .songs .place + a { padding-left: 0.2rem; }
 .setlists { margin-top: 0.8rem; flex-wrap: wrap; }
-.setlists select { flex: 1; min-width: 10rem; font: inherit; padding: 0.7rem 0.8rem; border: 1px solid var(--line);
-  border-radius: var(--radius); background: var(--surface); color: var(--fg); }
+.setlist-button { flex: 1; min-width: 10rem; }
 /* A picked setlist hides songs, so it must not look like the default (#49). */
-.setlists select.picked { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.setlist-button.picked { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.setlist-button .name, .setlist-panel .name { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+/* From near the top of the screen, so a phone's keyboard covers the end of the list and not the search. */
+.setlist-panel { position: fixed; inset: 8dvh 0 0; width: 100%; max-width: 34rem; height: 92dvh; max-height: none; margin: 0 auto;
+  padding: 0; border: none; border-radius: 22px 22px 0 0; background: var(--bg); color: var(--fg); }
+.setlist-panel::backdrop { background: rgba(20, 30, 50, 0.45); }
+.setlist-panel .inner { display: flex; flex-direction: column; height: 100%; padding: 0.6rem 1rem 0; }
+.setlist-panel header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.setlist-panel h2 { flex: 1; margin: 0; }
+.setlist-panel .close { min-width: 44px; min-height: 44px; }
+.setlist-panel .search { margin: 0 0 0.8rem; }
+.setlist-panel .lists { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
+.setlist-panel h3 { font-size: 0.9rem; font-weight: 600; color: var(--muted); margin: 0.4rem 0; }
+.setlist-panel ul { list-style: none; margin: 0 0 0.8rem; padding: 0; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); overflow: hidden; }
+.setlist-panel li + li { border-top: 1px solid var(--line); }
+.setlist-panel li button { width: 100%; min-height: 50px; padding: 0.6rem 1rem; border: none; border-radius: 0; background: none; }
+/* Inside the row, as the rounded box would cut an outline around it. */
+.setlist-panel li button:focus-visible { outline-offset: -3px; }
+.setlist-panel li button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.setlist-button .count, .setlist-panel .count { color: var(--muted); font-size: 0.85rem; font-weight: 400; font-variant-numeric: tabular-nums; }
 .others-heading { font-size: 1.05rem; margin: 1.2rem 0 0.5rem; }
 .setlist-note { margin-top: 0.6rem; }
 .staging-hint { margin-top: 0.8rem; }

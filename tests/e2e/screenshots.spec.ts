@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { choosePartIfAsked, hold, mixedVoices, PASSPHRASE, signInAs } from "./helpers";
+import { choosePartIfAsked, hold, mixedVoices, PASSPHRASE, pickSetlist, setlistButton, signInAs } from "./helpers";
 
 // Evidence screenshots for a pull request. Skipped unless SCREENSHOTS_DIR is
 // set: ./scripts/run.sh env SCREENSHOTS_DIR=test-results/shots corepack pnpm exec playwright test screenshots
@@ -119,7 +119,7 @@ test("setlists: an admin editing one, and a singer's list with it picked", async
 
   const singer = await (await browser.newContext()).newPage();
   await signInAs(singer, "/c/jm", "laulaja@example.com");
-  await singer.getByLabel("Setlista").selectOption({ label: "Kevätkonsertti 2027" });
+  await pickSetlist(singer, "Kevätkonsertti 2027");
   await expect(singer.locator(".songs li .song-title")).toHaveText(["Iltalaulu", "Kokeilulaulu"]);
   await singer.screenshot({ path: `${dir}/setlist-picked-phone.png` });
   // A search with the setlist picked also lists the songs outside it (#49).
@@ -130,7 +130,35 @@ test("setlists: an admin editing one, and a singer's list with it picked", async
   await page.getByRole("button", { name: "Muokkaa" }).click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Poista setlista" }).click();
-  await expect(page.getByLabel("Setlista")).toHaveCount(0);
+  await expect(setlistButton(page)).toHaveCount(0);
+});
+
+test("setlists: the panel of a choir with many (#202)", async ({ page }) => {
+  await signInAs(page, "/c/jm", "yllapito@example.com");
+  const ids = await page.evaluate(async () => {
+    const names = ["Perusohjelmisto", ...[2026, 2025, 2024, 2023].flatMap((y) => ["Itsenäisyyspäivän konsertti", "Joulukonsertti", "Kevätkonsertti"].map((n) => `${n} ${y}`))];
+    const made: number[] = [];
+    for (const name of names) {
+      const r = await fetch("/api/admin/setlists", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ choir: "jm", name, songs: ["kokeilu", "iltalaulu"] }) });
+      made.push(((await r.json()) as { id: number }).id);
+    }
+    return made;
+  });
+  await page.reload();
+  await pickSetlist(page, "Joulukonsertti 2025");
+  await page.screenshot({ path: `${dir}/setlist-button-phone.png` });
+  await setlistButton(page).click();
+  await page.screenshot({ path: `${dir}/setlist-panel-phone.png` });
+  await page.getByLabel("Hae setlistaa").fill("joulu");
+  await page.screenshot({ path: `${dir}/setlist-panel-search-phone.png` });
+  await page.getByLabel("Hae setlistaa").fill("");
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.screenshot({ path: `${dir}/setlist-panel-desktop.png` });
+  await page.evaluate(async (all) => {
+    for (const id of all) await fetch("/api/admin/setlists", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ choir: "jm", id, delete: true }) });
+  }, ids);
 });
 
 test("requests: a singer filling in the form, the choir's pending list, and the admin's list", async ({ page, browser }) => {

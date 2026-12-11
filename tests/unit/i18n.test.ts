@@ -31,6 +31,7 @@ describe("the phrase table", () => {
     expect(fi.requestTrack).toBe("Pyydä stemmanauhaa");
     expect(fi.signOut).toBe("Kirjaudu ulos");
     expect(fi.joinText).toBe("Pääsit sisään linkillä. Lisää Google-tilisi kuoron jäseneksi, niin pysyt kirjautuneena kaikilla laitteillasi.");
+    expect([fi.songCount(1), fi.songCount(2)]).toEqual(["1 kappale", "2 kappaletta"]);
     expect(fi.setlistCount(2, 5)).toBe("Setlistassa 2 kappaletta, kaikkiaan 5.");
     expect(fi.modes.focus).toEqual({ label: "Oma esillä", hint: "Oma stemma kovaa, muut hiljempaa" });
     expect(fi.settings).toBe("Säädöt");

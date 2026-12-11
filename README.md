@@ -52,7 +52,8 @@ a copy of your own for your choirs, see [Run your own copy](#run-your-own-copy).
   moves: its files are copied to a new version folder in the choir's folder, it replaces a song of the same name there, and
   it leaves the test list.
 - **Setlists:** a choir's named song lists in their own order, such as a concert's program (D1
-  `setlists`). Singers pick one from the song list's dropdown and see only its songs, numbered;
+  `setlists`). Singers pick one from the panel behind the song list's setlist button, which
+  groups them by the year in their names, and see only its songs, numbered;
   admins make and change them on the same page ("Uusi setlista", "Muokkaa").
 - **Requests:** on a choir's song list, anyone in the choir can ask for a new practice track
   ("Pyydä stemmanauhaa"): a song name or the sheet music as a PDF, or both, and optionally who wrote
