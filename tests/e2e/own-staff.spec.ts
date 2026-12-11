@@ -65,8 +65,9 @@ function measure(page: Page, staff = 2) {
       .filter((r) => onScreen(r) && inRow(r, staff));
     const top = Math.min(...mine.map((r) => r.top));
     const bottom = Math.max(...mine.map((r) => r.bottom));
-    // The lyrics sung under your staff: text below its notes, above the next staff's line.
-    const lyrics = [...svg.querySelectorAll("text")].map((t) => t.getBoundingClientRect())
+    // The lyrics sung under your staff: text below its notes, above the next staff's line. The
+    // words are a layer of their own over the score (player/words.ts, #206).
+    const lyrics = [...svg.querySelectorAll("text"), ...document.querySelectorAll("[data-testid=score] svg.words text")].map((t) => t.getBoundingClientRect())
       .filter((r) => onScreen(r) && r.top >= bottom - 2 && r.bottom <= (rows[staff + 1]?.top ?? Infinity));
     const lyricRows: number[] = [];
     for (const t of lyrics.map((r) => r.top).sort((a, b) => a - b)) {
