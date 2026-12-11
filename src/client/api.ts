@@ -240,7 +240,7 @@ export const remembered = {
    */
   audioDelay: () => {
     const value = Number(localStorage.getItem("stemmanauhat:audio-delay"));
-    return Number.isFinite(value) && value >= 0 && value <= MAX_AUDIO_DELAY ? Math.round(value / 10) * 10 : 0;
+    return Number.isFinite(value) && value > 0 ? Math.round(Math.min(value, MAX_AUDIO_DELAY) / 10) * 10 : 0;
   },
   setAudioDelay: (ms: number) => localStorage.setItem("stemmanauhat:audio-delay", String(ms)),
   /** How the song lists are sorted on this device: popular lately (the default, #89), by name or newest first. */

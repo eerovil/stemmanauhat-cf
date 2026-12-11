@@ -139,6 +139,15 @@ const smoothClock = new SmoothClock();
  * behind the player's clock (#208). A drag starts from it, so the line does not jump.
  */
 let shownT = 0;
+/** Where this play started, or the last seek during it: the score waits there for the delay (#208). */
+let playFrom: number | null = null;
+/**
+ * The time the singer sees: while playing, the score's (the delay behind the sound),
+ * else the player's. Taps, swipes and the loop's "here" go by what is seen (#208).
+ */
+function seenTime(): number {
+  return mixer?.running ? shownT : mixer?.time() ?? 0;
+}
 let curve: ScrollCurve | null = null;
 let curveVersion = -1;
 /** Counts timeline switches, so the scrolling score's animation is made again for the new timing. */
@@ -359,7 +368,7 @@ function scrollUnderHandle(frameTime: number) {
   const speed = edgeSpeed(h.x, r.left, r.right);
   if (!speed) return;
   // Never past the line's start or its end.
-  const base = Math.max(0, curveAt(curve, mixer.running ? shownT : mixer.time()) - playheadX(box.clientWidth));
+  const base = Math.max(0, curveAt(curve, seenTime()) - playheadX(box.clientWidth));
   const wrap = box.firstElementChild as HTMLElement | null;
   const width = score?.barBoxes().reduce((w, b) => Math.max(w, b.x1), 0) ?? wrap?.scrollWidth ?? 0;
   const most = Math.max(0, width - box.clientWidth + 16 - base);
@@ -863,13 +872,15 @@ function tick(frameTime: number) {
   // No player yet: the piano is still loading (#187), or one sound hands over to another. The score is
   // placed and marked all the same, standing at the start or where the handover goes on.
   const running = mixer?.running ?? false;
+  if (!running) playFrom = null;
+  else playFrom ??= mixer!.time();
 
   checkLoop();
   if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
   scrollUnderHandle(frameTime);
   const t = drag?.moved ? drag.t
-    : mixer ? smoothClock.read(heardTime(mixer.time(), running, playRate.value, performance.now() - frameTime, audioDelay.value),
-      running, playRate.value, frameTime) : handoff?.t ?? 0;
+    : mixer ? smoothClock.read(heardTime(mixer.time(), running, playRate.value, performance.now() - frameTime, audioDelay.value,
+      playFrom ?? 0), running, playRate.value, frameTime) : handoff?.t ?? 0;
   shownT = t;
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
@@ -1081,7 +1092,7 @@ let swipe: { px: number; timer: number } | null = null;
 const SWIPE_SEEK_MS = 100;
 function swipeBy(px: number) {
   if (!mixer || !curve) return;
-  const from = mixer.time();
+  const from = seenTime();
   seek(Math.max(0, Math.min(duration.value, timeAfter(curve, from, px))));
 }
 function onWheel(event: WheelEvent) {
@@ -1354,7 +1365,7 @@ function stepTempo(delta: number) {
 /** Turns the loop on (at the remembered section, else four bars from here) or off. */
 function setLoopOn(on: boolean) {
   if (!mixer || !passes.value.length || on === loopOn.value) return;
-  if (on && !loop.value) saveLoop(loopFrom(passes.value, mixer.time()));
+  if (on && !loop.value) saveLoop(loopFrom(passes.value, seenTime()));
   loopOn.value = on;
   noteSetting("loop", () => (on ? "on" : "off"));
   if (on) intoLoop();
@@ -1370,7 +1381,7 @@ function stepLoop(which: "from" | "to", delta: number) {
 /** Puts the loop's first or last bar at the bar playing now. */
 function loopHere(which: "from" | "to") {
   if (!loop.value || !mixer) return;
-  const here = loopFrom(passes.value, mixer.time()).from;
+  const here = loopFrom(passes.value, seenTime()).from;
   saveLoop(moveEnd(loop.value, which, here - loop.value[which], passes.value.length));
   intoLoop();
 }
@@ -1453,7 +1464,7 @@ async function togglePlay() {
 /** Jumps to a bar's play-through nearest where we are now (a repeat has several). */
 function jumpTo(barIndex: number) {
   if (!timing || !mixer) return;
-  const t = nearest(startsOf(timing, barIndex), mixer.time());
+  const t = nearest(startsOf(timing, barIndex), seenTime());
   if (t !== null) seek(t);
 }
 
@@ -1466,6 +1477,7 @@ function seekTo(event: Event) {
 /** Moves the music: a move past the loop's end is not the loop reaching it. */
 function seek(t: number) {
   mixer?.seek(t);
+  playFrom = mixer?.running ? t : null;
   loopGuard.moved(t, performance.now());
   // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
   // `t`, not the player's clock, which may still give the old place (midi.ts).
@@ -1595,7 +1607,7 @@ function seekToNote(event: MouseEvent): boolean {
   if (!box || !score || !timing || !mixer) return false;
   const rect = box.getBoundingClientRect();
   const note = score.noteAt(event.clientX - rect.left, event.clientY - rect.top);
-  const t = note ? timeOf(timing, note.measure, note.beat, mixer.time()) : null;
+  const t = note ? timeOf(timing, note.measure, note.beat, seenTime()) : null;
   if (t === null) return false;
   seek(t);
   return true;
@@ -1615,7 +1627,7 @@ function onPointerDown(event: PointerEvent) {
   if (pinch || !event.isPrimary) { cancelPress(); return; }
   startPress(event);
   if (!singleLine.value || !mixer || !curve) return;
-  const t = mixer.running ? shownT : mixer.time();
+  const t = seenTime();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
 }
 
@@ -1698,7 +1710,7 @@ function openPress(x: number, y: number, held: boolean) {
   if (!soundReady.value) return; // Its choices play or loop: nothing to do before the piano is in.
   press = null;
   if (pinch || handleDrag.value || !mixer || !passes.value.length) return;
-  const at = passAtPoint(x, y, loopFrom(passes.value, mixer.time()).from);
+  const at = passAtPoint(x, y, loopFrom(passes.value, seenTime()).from);
   if (at === null) return;
   if (held) {
     // A one-line drag that never moved is now the press: letting go neither taps nor seeks.

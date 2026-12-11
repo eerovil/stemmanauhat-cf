@@ -103,10 +103,14 @@ export function timeAfter(curve: ScrollCurve, from: number, distance: number): n
  * The music the score shows at a frame (#208): the player's clock, less how late the
  * frame is drawn and how late the device's sound is heard (`delayMs`, the audio delay
  * setting). Only while playing: a stopped score stands where the sound starts again.
+ * Never before `from`, where this play (or the last seek in it) started: until the
+ * delay has passed nothing is heard yet, so the score waits there rather than
+ * stepping back.
  */
-export function heardTime(audioTime: number, running: boolean, rate: number, lateMs: number, delayMs: number): number {
+export function heardTime(audioTime: number, running: boolean, rate: number, lateMs: number, delayMs: number,
+  from = 0): number {
   if (!running) return audioTime;
-  return Math.max(0, audioTime - ((lateMs + delayMs) / 1000) * rate);
+  return Math.max(0, from, audioTime - ((lateMs + delayMs) / 1000) * rate);
 }
 
 /**

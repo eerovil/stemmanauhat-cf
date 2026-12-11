@@ -124,4 +124,9 @@ describe("heardTime (#208)", () => {
     expect(heardTime(10, false, 1, 16, 500)).toBe(10);
     expect(heardTime(0.2, true, 1, 0, 500)).toBe(0);
   });
+
+  it("waits where the play started until the delay has passed, rather than stepping back", () => {
+    expect(heardTime(4.1, true, 1, 0, 300, 4)).toBe(4);
+    expect(heardTime(4.5, true, 1, 0, 300, 4)).toBeCloseTo(4.2);
+  });
 });
