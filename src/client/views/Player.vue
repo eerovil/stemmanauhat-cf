@@ -18,7 +18,7 @@ import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { playheadAt } from "../player/signature";
 import { hiddenDockOffset, lineOffset } from "../player/vertical";
-import { buildCurve, curveAt, heardTime, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
+import { buildCurve, curveAt, DelayLine, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
@@ -135,24 +135,19 @@ function playheadX(width: number): number {
   return at.x;
 }
 const smoothClock = new SmoothClock();
-/**
- * Where this play started, or the last seek: with an audio delay the score waits there
- * until the delay has passed, rather than stepping back (#208). Taken from the seek itself
- * where there is one, as the piano's clock may still give the old place just after it (midi.ts).
- */
-let playFrom: number | null = null;
-let wasRunning = false;
-/** The music the score shows now, as `heardTime` places it; with no delay, the player's clock (#208). */
-function delayedTime(audioTime: number, running: boolean, lateMs: number): number {
-  if (!audioDelay.value) return running ? audioTime - (lateMs / 1000) * playRate.value : audioTime;
-  return heardTime(audioTime, running, playRate.value, lateMs, audioDelay.value, playFrom ?? 0);
-}
+/** The places the music was at, for the audio delay (#208). */
+const delayLine = new DelayLine();
+let lastHeard = -1;
+/** Whether the score moves on with the music this frame: not while it waits for the delay. */
+let scoreMoving = false;
 /**
  * The time the singer sees: taps, drags, swipes and the loop's "here" go by it, so with an
  * audio delay they act on the bar on screen, not the one the sound has reached (#208).
  */
 function seenTime(): number {
-  return mixer ? delayedTime(mixer.time(), mixer.running, 0) : 0;
+  if (!mixer) return 0;
+  if (!mixer.running || !audioDelay.value) return mixer.time();
+  return delayLine.read(performance.now() - audioDelay.value) ?? mixer.time();
 }
 let curve: ScrollCurve | null = null;
 let curveVersion = -1;
@@ -554,7 +549,7 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer | ConcertPlay
 function onEnded() {
   const span = loopSpan.value;
   if (span && mixer) {
-    seek(span[0]);
+    seek(span[0], true);
     void mixer.play();
     return;
   }
@@ -569,7 +564,7 @@ function checkLoop() {
   const span = loopSpan.value;
   if (!span || !mixer?.running || drag?.moved) return;
   if (loopGuard.reached(mixer.time(), span[1], performance.now(), playRate.value)) {
-    seek(span[0]);
+    seek(span[0], true);
     loopStarts.value++;
   }
 }
@@ -879,16 +874,21 @@ function tick(frameTime: number) {
   // No player yet: the piano is still loading (#187), or one sound hands over to another. The score is
   // placed and marked all the same, standing at the start or where the handover goes on.
   const running = mixer?.running ?? false;
-  if (running && !wasRunning) playFrom ??= mixer!.time();
-  else if (!running && wasRunning) playFrom = null;
-  wasRunning = running;
-
+  const late = running ? ((performance.now() - frameTime) / 1000) * playRate.value : 0;
   checkLoop();
   if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
   scrollUnderHandle(frameTime);
-  const t = drag?.moved ? drag.t
-    : mixer ? smoothClock.read(delayedTime(mixer.time(), running, performance.now() - frameTime), running, playRate.value, frameTime)
-      : handoff?.t ?? 0;
+  const played = mixer ? smoothClock.read(mixer.time() - late, running, playRate.value, frameTime) : handoff?.t ?? 0;
+  // With an audio delay the score shows where the music was that long ago (#208); stopped, where it starts again.
+  let heard = played;
+  if (running && audioDelay.value) {
+    delayLine.push(frameTime, played, audioDelay.value);
+    heard = delayLine.read(frameTime - audioDelay.value) ?? played;
+  } else delayLine.jumpTo(frameTime, played);
+  // Waiting for the delay (a start or a seek): the sliding pieces stand still too.
+  scoreMoving = running && (!audioDelay.value || heard !== lastHeard);
+  lastHeard = heard;
+  const t = drag?.moved ? drag.t : heard;
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
@@ -1021,7 +1021,7 @@ function scrollTo(t: number) {
       wrap.style.willChange = "auto";
       pieces.nudge(peek);
       pieces.follow(curve, `${curveVersion}:${timelineGen}:${shift}:${vertical}`, shift, vertical, box.clientWidth * JUMP_FRACTION,
-        t, mixer.running && !drag?.moved, playRate.value);
+        t, scoreMoving && !drag?.moved, playRate.value);
       return;
     }
   }
@@ -1527,9 +1527,10 @@ function seekTo(event: Event) {
 }
 
 /** Moves the music: a move past the loop's end is not the loop reaching it. */
-function seek(t: number) {
+function seek(t: number, auto = false) {
   mixer?.seek(t);
-  playFrom = t;
+  // The singer's own seek shows at once; the loop's wrap reaches the score when it is heard (#208).
+  if (!auto) delayLine.jumpTo(performance.now(), t);
   loopGuard.moved(t, performance.now());
   // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
   // `t`, not the player's clock, which may still give the old place (midi.ts).

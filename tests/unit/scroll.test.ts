@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCurve, curveAt, heardTime, SmoothClock, timeAfter } from "../../src/client/player/scroll";
+import { buildCurve, curveAt, DelayLine, SmoothClock, timeAfter } from "../../src/client/player/scroll";
 
 describe("scroll curve", () => {
   it("keeps a steady scroll steady", () => {
@@ -113,20 +113,65 @@ describe("slideKeyframes", () => {
   });
 });
 
-describe("heardTime (#208)", () => {
-  it("shows the music the audio delay earlier while playing, scaled by the speed", () => {
-    expect(heardTime(10, true, 1, 0, 0)).toBe(10);
-    expect(heardTime(10, true, 1, 0, 300)).toBeCloseTo(9.7);
-    expect(heardTime(10, true, 0.5, 20, 300)).toBeCloseTo(9.84);
+describe("DelayLine (#208)", () => {
+  /**
+   * Plays frames as Player.vue's tick does: the smoothed player clock goes into the line,
+   * and the score shows the line read `delay` ms back. `clock(ms)` is the player's time.
+   */
+  function run(delay: number, frames: number, clock: (ms: number) => number, playing: (ms: number) => boolean,
+    seeks: Record<number, number> = {}) {
+    const smooth = new SmoothClock();
+    const line = new DelayLine();
+    const shown: number[] = [];
+    for (let i = 0; i <= frames; i++) {
+      const ms = i * 10;
+      if (seeks[ms] !== undefined) line.jumpTo(ms, seeks[ms]!);
+      const running = playing(ms);
+      const played = smooth.read(clock(ms), running, 1, ms);
+      if (running) {
+        line.push(ms, played, delay);
+        shown.push(line.read(ms - delay) ?? played);
+      } else {
+        line.jumpTo(ms, played);
+        shown.push(played);
+      }
+    }
+    return shown;
+  }
+
+  it("waits where the play starts until the delay has passed, then moves on smoothly, never back", () => {
+    // Paused at 4 s until 100 ms, then playing.
+    const shown = run(300, 80, (ms) => (ms < 100 ? 4 : 4 + (ms - 100) / 1000), (ms) => ms >= 100);
+    expect(shown.slice(0, 40).every((t) => t === 4)).toBe(true);
+    expect(shown[41]).toBeCloseTo(4.02, 2);
+    expect(shown[60]).toBeCloseTo(4.2, 2);
+    expect(shown[80]).toBeCloseTo(4.4, 2);
+    for (let i = 1; i < shown.length; i++) expect(shown[i]!).toBeGreaterThanOrEqual(shown[i - 1]!);
   });
 
-  it("leaves a stopped score where the sound starts again, and never goes before the start", () => {
-    expect(heardTime(10, false, 1, 16, 500)).toBe(10);
-    expect(heardTime(0.2, true, 1, 0, 500)).toBe(0);
+  it("shows a loop's wrap the delay after the player makes it, finishing the round first", () => {
+    // Playing from 9 s; at 500 ms the loop wraps from 9.5 s back to 2 s.
+    const clock = (ms: number) => (ms < 500 ? 9 + ms / 1000 : 2 + (ms - 500) / 1000);
+    const shown = run(300, 100, clock, () => true);
+    expect(shown[70]).toBeCloseTo(9.4, 2); // 700 ms: still the last bars of the round
+    expect(shown[79]).toBeGreaterThan(9.45);
+    expect(shown[81]).toBeLessThan(2.1); // just after 800 ms: the wrap is heard
+    expect(shown[100]).toBeCloseTo(2.2, 2);
   });
 
-  it("waits where the play started until the delay has passed, rather than stepping back", () => {
-    expect(heardTime(4.1, true, 1, 0, 300, 4)).toBe(4);
-    expect(heardTime(4.5, true, 1, 0, 300, 4)).toBeCloseTo(4.2);
+  it("a seek the singer makes shows at once and waits there for the sound", () => {
+    // Playing from 1 s; at 500 ms the singer taps 6 s.
+    const clock = (ms: number) => (ms < 500 ? 1 + ms / 1000 : 6 + (ms - 500) / 1000);
+    const shown = run(300, 100, clock, () => true, { 500: 6 });
+    expect(shown[49]).toBeCloseTo(1.19, 2);
+    expect(shown.slice(50, 81).every((t) => t === 6)).toBe(true);
+    expect(shown[100]).toBeCloseTo(6.2, 2);
+  });
+
+  it("forgets places older than it needs", () => {
+    const line = new DelayLine();
+    for (let ms = 0; ms <= 10_000; ms += 10) line.push(ms, ms / 1000, 300);
+    expect(line.read(0)).toBeCloseTo(8.7, 1);
+    expect(line.read(9_700)).toBeCloseTo(9.7, 5);
   });
 });

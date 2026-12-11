@@ -100,17 +100,45 @@ export function timeAfter(curve: ScrollCurve, from: number, distance: number): n
 }
 
 /**
- * The music the score shows at a frame (#208): the player's clock, less how late the
- * frame is drawn and how late the device's sound is heard (`delayMs`, the audio delay
- * setting). Only while playing: a stopped score stands where the sound starts again.
- * Never before `from`, where this play (or the last seek in it) started: until the
- * delay has passed nothing is heard yet, so the score waits there rather than
- * stepping back.
+ * The audio delay setting's timeline (#208): the place the music was `delayMs` ago, as
+ * the headphones play it now. Each frame adds where the player is; reading looks back
+ * along those places, so a start, a seek and a loop's wrap all reach the score the delay
+ * after they reach the player, with the same smoothness. A seek the singer makes
+ * (`jumpTo`) shows at once and waits there for the sound, rather than showing the old
+ * place on: what is picked on screen is where the score goes.
  */
-export function heardTime(audioTime: number, running: boolean, rate: number, lateMs: number, delayMs: number,
-  from = 0): number {
-  if (!running) return audioTime;
-  return Math.max(0, from, audioTime - ((lateMs + delayMs) / 1000) * rate);
+export class DelayLine {
+  private samples: { at: number; t: number }[] = [];
+
+  /** The player is at `t` at frame time `at` (ms). Keeps a second more than `keepMs`. */
+  push(at: number, t: number, keepMs: number): void {
+    this.samples.push({ at, t });
+    const cutoff = at - keepMs - 1000;
+    let drop = 0;
+    while (drop < this.samples.length - 1 && this.samples[drop + 1]!.at <= cutoff) drop++;
+    if (drop) this.samples.splice(0, drop);
+  }
+
+  /** Forget the way here: the score shows `t` from now on, until the music after it is heard. */
+  jumpTo(at: number, t: number): void {
+    this.samples = [{ at, t }];
+  }
+
+  /** Where the music was at `at` (ms): between two frames along the line, across a jump the near side. */
+  read(at: number): number | null {
+    const s = this.samples;
+    if (!s.length) return null;
+    if (at <= s[0]!.at) return s[0]!.t;
+    let i = s.length - 1;
+    while (i > 0 && s[i]!.at > at) i--;
+    const a = s[i]!;
+    const b = s[i + 1];
+    if (!b) return a.t;
+    const f = (at - a.at) / (b.at - a.at);
+    // A step back, or one far bigger than the frame's own time: a seek or a wrap, not playing on.
+    if (b.t < a.t || b.t - a.t > (b.at - a.at) / 1000 * 4 + 0.05) return a.t;
+    return a.t + (b.t - a.t) * f;
+  }
 }
 
 /**
