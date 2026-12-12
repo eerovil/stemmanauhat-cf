@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCurve, curveAt, DelayLine, SmoothClock, timeAfter } from "../../src/client/player/scroll";
+import { buildCurve, curveAt, DelayLine, SmoothClock, StartAnchor, timeAfter } from "../../src/client/player/scroll";
 
 describe("scroll curve", () => {
   it("keeps a steady scroll steady", () => {
@@ -115,25 +115,45 @@ describe("slideKeyframes", () => {
 
 describe("DelayLine (#208)", () => {
   /**
-   * Plays frames as Player.vue's tick does: the smoothed player clock goes into the line,
-   * and the score shows the line read `delay` ms back. `clock(ms)` is the player's time.
+   * Plays frames as Player.vue's tick does (#208): the singer's seeks and plays arm the start
+   * anchor, the smoothed player clock goes into the line, and the score shows the line read
+   * `delay` ms back. `clock(ms)` is what the player reports; `running(ms)` its own word, which
+   * (as FilePlayer's and ConcertPlayer's) says only that play was asked for and not paused, so
+   * a buffering recording is "running" with a clock standing still. `requested(ms)` is
+   * `mixer.playing`. `wraps` are the loop's own seeks.
    */
-  function run(delay: number, frames: number, clock: (ms: number) => number, playing: (ms: number) => boolean,
-    seeks: Record<number, number> = {}, wraps: number[] = []) {
+  function run(delay: number, frames: number, clock: (ms: number) => number, running: (ms: number) => boolean,
+    seeks: Record<number, number> = {}, wraps: number[] = [],
+    opts: { plays?: number[]; requested?: (ms: number) => boolean; step?: number; from?: number } = {}) {
     const smooth = new SmoothClock();
     const line = new DelayLine();
+    const anchor = new StartAnchor();
+    const requested = opts.requested ?? running;
+    const step = opts.step ?? 10;
     const shown: number[] = [];
     for (let i = 0; i <= frames; i++) {
-      const ms = i * 10;
-      // As Player.vue's seek(): the singer's own holds the clock at the place picked; a loop's wrap lets it go.
+      const ms = (opts.from ?? 0) + i * step;
+      // As Player.vue's seek() and armStart(), which run between frames.
       if (seeks[ms] !== undefined) {
-        if (playing(ms)) smooth.hold(seeks[ms]!, ms);
+        anchor.arm(seeks[ms]!, ms);
         line.jumpTo(ms, seeks[ms]!);
       }
-      if (wraps.includes(ms)) smooth.release();
-      const running = playing(ms);
-      const played = smooth.read(clock(ms), running, 1, ms);
-      if (running) {
+      // The stopped player's place: a seek's target, else where it stopped.
+      if (opts.plays?.includes(ms)) anchor.arm(seeks[ms] ?? (running(ms - step) ? clock(ms) : clock(ms - step)), ms);
+      if (wraps.includes(ms)) {
+        smooth.release();
+        anchor.clear();
+      }
+      const isRunning = running(ms);
+      if (!requested(ms)) anchor.clear();
+      const s = requested(ms) ? anchor.frame(clock(ms), isRunning, ms) : null;
+      if (s?.kind === "wait" || s?.kind === "start") {
+        smooth.hold(s.t, ms);
+        line.jumpTo(ms, s.t);
+      } else if (s?.kind === "fresh") smooth.release(true);
+      const played = smooth.read(clock(ms), isRunning, 1, ms);
+      if (s?.kind === "fresh") line.jumpTo(ms, played);
+      if (isRunning) {
         line.push(ms, played, delay);
         shown.push(line.read(ms - delay) ?? played);
       } else {
@@ -146,11 +166,13 @@ describe("DelayLine (#208)", () => {
 
   it("waits where the play starts until the delay has passed, then moves on smoothly, never back", () => {
     // Paused at 4 s until 100 ms, then playing.
-    const shown = run(300, 80, (ms) => (ms < 100 ? 4 : 4 + (ms - 100) / 1000), (ms) => ms >= 100);
+    const shown = run(300, 80, (ms) => (ms < 100 ? 4 : 4 + (ms - 100) / 1000), (ms) => ms >= 100, {}, [], { plays: [100] });
     expect(shown.slice(0, 40).every((t) => t === 4)).toBe(true);
-    expect(shown[41]).toBeCloseTo(4.02, 2);
-    expect(shown[60]).toBeCloseTo(4.2, 2);
-    expect(shown[80]).toBeCloseTo(4.4, 2);
+    // The hold starts at the frame that sees the player's clock move (110 ms), heard at 410 ms.
+    expect(shown[41]).toBe(4);
+    expect(shown[42]).toBeCloseTo(4.01, 2);
+    expect(shown[60]).toBeCloseTo(4.2, 1);
+    expect(shown[80]).toBeCloseTo(4.4, 1);
     for (let i = 1; i < shown.length; i++) expect(shown[i]!).toBeGreaterThanOrEqual(shown[i - 1]!);
   });
 
@@ -170,7 +192,8 @@ describe("DelayLine (#208)", () => {
     const shown = run(300, 100, clock, () => true, { 500: 6 });
     expect(shown[49]).toBeCloseTo(1.19, 2);
     expect(shown.slice(50, 81).every((t) => t === 6)).toBe(true);
-    expect(shown[100]).toBeCloseTo(6.2, 2);
+    // The hold starts at the frame that sees the player's clock move, one after the seek.
+    expect(shown[100]).toBeCloseTo(6.19, 2);
   });
 
   /** Never a step back from frame `from` on. */
@@ -227,6 +250,63 @@ describe("DelayLine (#208)", () => {
     const clock = (ms: number) => (ms < 500 ? 1 + ms / 1000 : ms < 550 ? 6 + (ms - 500) / 1000 : 6.05);
     const shown = run(300, 100, clock, (ms) => ms < 550, { 500: 6 });
     expect(shown.slice(55).every((t) => t === 6.05)).toBe(true);
+  });
+
+  it("pause, a small drag, then play in one go: the score never goes below the place picked", () => {
+    // Playing until a drag pauses at 300 ms (5.3 s); let go at 500 ms on 5.45 s, and play on at once
+    // with no frame between. The player's clock reports at once (a file) or the old place for three
+    // frames (the piano).
+    for (const stale of [false, true]) {
+      const clock = (ms: number) => ms < 300 ? 5 + ms / 1000 : ms < 500 ? 5.3
+        : stale && ms < 530 ? 5.3 + (ms - 500) / 1000 : 5.45 + (ms - 500) / 1000;
+      const shown = run(300, 150, clock, (ms) => ms < 300 || ms >= 500, { 500: 5.45 }, [], { plays: [500] });
+      expect(shown.slice(50, 81).every((t) => t === 5.45)).toBe(true);
+      forward(shown, 50);
+      expect(shown[150]).toBeGreaterThan(6);
+    }
+  });
+
+  it("a tap while paused, then play: the piano's old place never shows", () => {
+    // Paused at 5 s; a tap at 200 ms moves it to 8 s; play at 500 ms, the piano still saying 5 s for three frames.
+    const clock = (ms: number) => ms < 200 ? 5 : ms < 500 ? 8 : ms < 530 ? 5 + (ms - 500) / 1000 : 8 + (ms - 500) / 1000;
+    const shown = run(300, 150, clock, (ms) => ms >= 500, { 200: 8 }, [], { plays: [500] });
+    expect(shown.slice(20).every((t) => t >= 8)).toBe(true);
+    forward(shown, 20);
+  });
+
+  it("pause and play between two frames: the score starts again from where it stopped, not from older places", () => {
+    // Playing from 1 s; paused and played again at 500 ms with no frame between, at 1.5 s.
+    const clock = (ms: number) => 1 + ms / 1000;
+    const shown = run(300, 150, clock, () => true, {}, [], { plays: [500] });
+    expect(shown[49]).toBeCloseTo(1.19, 2);
+    expect(shown.slice(50, 81).every((t) => t === 1.5)).toBe(true);
+    forward(shown, 50);
+  });
+
+  it("a recording still buffering after a seek: the score waits at the place picked until it plays", () => {
+    // A seek to 6 s at 500 ms; the element says it plays but its clock stands still until 900 ms.
+    const clock = (ms: number) => (ms < 500 ? 1 + ms / 1000 : ms < 900 ? 6 : 6 + (ms - 900) / 1000);
+    const shown = run(300, 200, clock, () => true, { 500: 6 });
+    expect(shown.slice(50, 121).every((t) => t === 6)).toBe(true);
+    forward(shown, 50);
+    expect(shown[200]).toBeCloseTo(6.8, 1);
+  });
+
+  it("the start anchor: kept while play is asked for but not running, gone after a long gap", () => {
+    const anchor = new StartAnchor();
+    anchor.arm(6, 0);
+    expect(anchor.frame(6, false, 16)).toEqual({ kind: "none" }); // asked for, not running yet
+    expect(anchor.frame(6, true, 32)).toEqual({ kind: "wait", t: 6 });
+    expect(anchor.frame(6.01, true, 48)).toEqual({ kind: "start", t: 6 });
+    expect(anchor.frame(6.02, true, 64)).toEqual({ kind: "none" }); // used up
+    // The screen was off: the first frame comes two seconds after the start.
+    anchor.arm(3, 100);
+    expect(anchor.frame(5, true, 2100)).toEqual({ kind: "fresh" });
+    expect(anchor.frame(5.01, true, 2116)).toEqual({ kind: "none" });
+    // A cancelled start (Player.vue clears it on a frame where play is not asked for).
+    anchor.arm(3, 3000);
+    anchor.clear();
+    expect(anchor.frame(3, true, 3016)).toEqual({ kind: "none" });
   });
 
   it("forgets places older than it needs", () => {

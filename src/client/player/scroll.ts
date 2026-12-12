@@ -143,6 +143,57 @@ export class DelayLine {
 
 /** How long the score's clock runs on by itself after a singer's seek, with an audio delay (#208). */
 export const SEEK_HOLD_MS = 300;
+/** A first running frame this long after the one before (the screen was off): the player's report is fresh by then. */
+const START_GAP_MS = 1000;
+
+/** What the frame does with the singer's start (`StartAnchor.frame`). */
+export type StartStep = { kind: "none" } | { kind: "wait"; t: number } | { kind: "start"; t: number } | { kind: "fresh" };
+
+/**
+ * The singer's last start, with an audio delay (#208): a seek, or play after a stop. The
+ * singer arms it with the place they chose; the frame loop uses it up once the music is seen
+ * really running, which a player may reach well after being asked (an audio context resuming,
+ * a recording still buffering: `running` says only that play was asked for). Until the
+ * player's clock moves, the score stands at the place chosen; when it moves, the hold
+ * (`SmoothClock.hold`) starts there. One anchor at a time: a newer start replaces it.
+ */
+export class StartAnchor {
+  private t: number | null = null;
+  private baseline: number | null = null;
+  private lastFrame = 0;
+
+  arm(t: number, now: number): void {
+    this.t = t;
+    this.baseline = null;
+    this.lastFrame = now;
+  }
+
+  clear(): void {
+    this.t = null;
+    this.baseline = null;
+  }
+
+  /** A frame while play is asked for. `report` is the player's own clock, `running` its word. */
+  frame(report: number, running: boolean, now: number): StartStep {
+    const gap = now - this.lastFrame;
+    this.lastFrame = now;
+    if (this.t === null || !running) return { kind: "none" };
+    const t = this.t;
+    if (this.baseline === null) {
+      // No frame ran for a while (the screen was off): the music has long started, follow it.
+      if (gap > START_GAP_MS) {
+        this.clear();
+        return { kind: "fresh" };
+      }
+      this.baseline = report;
+      return { kind: "wait", t };
+    }
+    // A clock that has not moved since: still starting (buffering, or not reported yet).
+    if (report === this.baseline) return { kind: "wait", t };
+    this.clear();
+    return { kind: "start", t };
+  }
+}
 
 /**
  * A clock that moves every frame. Browsers update an audio element's time in
@@ -168,9 +219,9 @@ export class SmoothClock {
     this.holdUntil = now + SEEK_HOLD_MS;
   }
 
-  /** The music jumped by itself (a loop's wrap): follow the player's report again at once. */
-  release(): void {
-    if (!this.holdUntil) return;
+  /** The music jumped by itself (a loop's wrap), or `force`: follow the player's report again at once. */
+  release(force = false): void {
+    if (!this.holdUntil && !force) return;
     this.holdUntil = 0;
     this.seen = -1;
   }

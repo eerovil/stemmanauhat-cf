@@ -18,7 +18,7 @@ import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { playheadAt } from "../player/signature";
 import { hiddenDockOffset, lineOffset } from "../player/vertical";
-import { buildCurve, curveAt, DelayLine, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
+import { buildCurve, curveAt, DelayLine, JUMP_FRACTION, SmoothClock, StartAnchor, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
@@ -135,6 +135,7 @@ function playheadX(width: number): number {
   return at.x;
 }
 const smoothClock = new SmoothClock();
+const startAnchor = new StartAnchor();
 /** The places the music was at, for the audio delay (#208). */
 const delayLine = new DelayLine();
 let lastHeard = -1;
@@ -537,6 +538,8 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer | ConcertPlay
   mixer.setRate(rate.value);
   lockScreen?.setRate(playRate.value);
   seek(t);
+  // A handover is no start of the singer's: the new player's clock is followed as it comes.
+  startAnchor.clear();
   if (resume) await mixer.play();
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
@@ -882,7 +885,15 @@ function tick(frameTime: number) {
   checkLoop();
   if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
   scrollUnderHandle(frameTime);
+  // With an audio delay, the singer's last start decides where the score's clock begins (#208).
+  if (!mixer?.playing) startAnchor.clear();
+  const step = mixer && audioDelay.value && mixer.playing ? startAnchor.frame(mixer.time(), running, frameTime) : null;
+  if (step?.kind === "wait" || step?.kind === "start") {
+    smoothClock.hold(step.t, frameTime);
+    delayLine.jumpTo(frameTime, step.t);
+  } else if (step?.kind === "fresh") smoothClock.release(true);
   const played = mixer ? smoothClock.read(mixer.time() - late, running, playRate.value, frameTime) : handoff?.t ?? 0;
+  if (step?.kind === "fresh") delayLine.jumpTo(frameTime, played);
   // With an audio delay the score shows where the music was that long ago (#208); stopped, where it starts again.
   let heard = played;
   const tail = !running && frameTime < tailUntil;
@@ -1100,7 +1111,7 @@ function onTouchStart(event: TouchEvent) {
   cancelPress();
   // A drag the first finger began gives way to the pinch.
   if (drag) {
-    if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
+    if (drag.resume && mixer) { lockScreen?.playing(true); armStart(); void mixer.play(); }
     drag = null;
     scrubPlays.value = null;
   }
@@ -1512,6 +1523,7 @@ async function togglePlay() {
     else if (duration.value && mixer.time() >= duration.value - 0.05) seek(0);
     // Before anything is awaited: an iPhone starts the silent element only from the tap.
     lockScreen?.playing(true);
+    armStart();
     await mixer.play();
   }
   playing.value = mixer.playing;
@@ -1531,16 +1543,24 @@ function seekTo(event: Event) {
   else if (handoff) handoff.t = t;
 }
 
+/** The singer starts the music: with an audio delay the score starts from where it stands now (#208). */
+function armStart() {
+  if (audioDelay.value && mixer) startAnchor.arm(mixer.time(), performance.now());
+}
+
 /** Moves the music: a move past the loop's end is not the loop reaching it. */
 function seek(t: number, auto = false) {
   mixer?.seek(t);
   // The singer's own seek shows at once; the loop's wrap reaches the score when it is heard (#208).
   if (!auto) {
-    // The score's clock starts at `t`, not from the player's report, which may still be the old place.
-    if (audioDelay.value && mixer?.running) smoothClock.hold(t, performance.now());
+    // The score's clock starts at `t` once the music runs, not from the player's report, which may still be the old place.
+    if (audioDelay.value) startAnchor.arm(t, performance.now());
     delayLine.jumpTo(performance.now(), t);
     tailUntil = 0;
-  } else smoothClock.release();
+  } else {
+    smoothClock.release();
+    startAnchor.clear();
+  }
   loopGuard.moved(t, performance.now());
   // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
   // `t`, not the player's clock, which may still give the old place (midi.ts).
@@ -1716,7 +1736,7 @@ function onPointerUp(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
     seek(drag.t);
-    if (drag.resume) { lockScreen?.playing(true); void mixer.play(); }
+    if (drag.resume) { lockScreen?.playing(true); armStart(); void mixer.play(); }
     // Swallow the click that may end a drag, but only that one: browsers do not
     // always send it, and a stale flag would eat the next real tap.
     dragJustEnded = true;
