@@ -141,6 +141,9 @@ export class DelayLine {
   }
 }
 
+/** How long the score's clock runs on by itself after a singer's seek, with an audio delay (#208). */
+export const SEEK_HOLD_MS = 300;
+
 /**
  * A clock that moves every frame. Browsers update an audio element's time in
  * coarse steps (a few times a second on some), which makes a scroll read from it
@@ -151,13 +154,40 @@ export class SmoothClock {
   private base = 0;
   private at = 0;
   private seen = -1;
+  private holdUntil = 0;
+
+  /**
+   * The singer moved the music to `t` (with an audio delay, #208): run on from `t` by
+   * itself for `SEEK_HOLD_MS`, whatever the player reports. A player may report its old
+   * place for a moment after a seek (midi.ts), and an old place can lie close to the new
+   * one, so no report proves the seek done. A newer seek starts a new hold.
+   */
+  hold(t: number, now: number): void {
+    this.base = t;
+    this.at = now;
+    this.holdUntil = now + SEEK_HOLD_MS;
+  }
+
+  /** The music jumped by itself (a loop's wrap): follow the player's report again at once. */
+  release(): void {
+    if (!this.holdUntil) return;
+    this.holdUntil = 0;
+    this.seen = -1;
+  }
 
   read(audioTime: number, playing: boolean, rate: number, now: number): number {
     if (!playing) {
+      this.holdUntil = 0;
       this.base = audioTime;
       this.at = now;
       this.seen = audioTime;
       return audioTime;
+    }
+    if (this.holdUntil) {
+      if (now < this.holdUntil) return this.base + (Math.max(0, now - this.at) / 1000) * rate;
+      // The hold is over: the player's report now, old or not, is taken as new.
+      this.holdUntil = 0;
+      this.seen = -1;
     }
     const estimate = this.base + ((now - this.at) / 1000) * rate;
     if (audioTime !== this.seen) {

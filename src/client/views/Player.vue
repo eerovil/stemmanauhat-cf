@@ -1536,9 +1536,11 @@ function seek(t: number, auto = false) {
   mixer?.seek(t);
   // The singer's own seek shows at once; the loop's wrap reaches the score when it is heard (#208).
   if (!auto) {
+    // The score's clock starts at `t`, not from the player's report, which may still be the old place.
+    if (audioDelay.value && mixer?.running) smoothClock.hold(t, performance.now());
     delayLine.jumpTo(performance.now(), t);
     tailUntil = 0;
-  }
+  } else smoothClock.release();
   loopGuard.moved(t, performance.now());
   // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
   // `t`, not the player's clock, which may still give the old place (midi.ts).

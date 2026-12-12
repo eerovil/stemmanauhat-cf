@@ -119,13 +119,18 @@ describe("DelayLine (#208)", () => {
    * and the score shows the line read `delay` ms back. `clock(ms)` is the player's time.
    */
   function run(delay: number, frames: number, clock: (ms: number) => number, playing: (ms: number) => boolean,
-    seeks: Record<number, number> = {}) {
+    seeks: Record<number, number> = {}, wraps: number[] = []) {
     const smooth = new SmoothClock();
     const line = new DelayLine();
     const shown: number[] = [];
     for (let i = 0; i <= frames; i++) {
       const ms = i * 10;
-      if (seeks[ms] !== undefined) line.jumpTo(ms, seeks[ms]!);
+      // As Player.vue's seek(): the singer's own holds the clock at the place picked; a loop's wrap lets it go.
+      if (seeks[ms] !== undefined) {
+        if (playing(ms)) smooth.hold(seeks[ms]!, ms);
+        line.jumpTo(ms, seeks[ms]!);
+      }
+      if (wraps.includes(ms)) smooth.release();
       const running = playing(ms);
       const played = smooth.read(clock(ms), running, 1, ms);
       if (running) {
@@ -166,6 +171,62 @@ describe("DelayLine (#208)", () => {
     expect(shown[49]).toBeCloseTo(1.19, 2);
     expect(shown.slice(50, 81).every((t) => t === 6)).toBe(true);
     expect(shown[100]).toBeCloseTo(6.2, 2);
+  });
+
+  /** Never a step back from frame `from` on. */
+  function forward(shown: number[], from: number) {
+    for (let i = from + 1; i < shown.length; i++) expect(shown[i]!).toBeGreaterThanOrEqual(shown[i - 1]! - 1e-9);
+  }
+
+  it("a small seek back, with the player still reporting its old place, never shows the old place", () => {
+    // Playing from 5 s; at 500 ms the singer moves back 0.15 s, to 5.35 s. The player reports
+    // the old place on for three frames (the piano's clock, midi.ts), then the new one.
+    const clock = (ms: number) => (ms < 530 ? 5 + ms / 1000 : 5.35 + (ms - 500) / 1000);
+    const shown = run(300, 150, clock, () => true, { 500: 5.35 });
+    expect(shown.slice(50, 81).every((t) => t === 5.35)).toBe(true);
+    forward(shown, 50);
+    expect(shown[150]).toBeCloseTo(6.05, 2);
+  });
+
+  it("a small seek forward does not step back after the wait", () => {
+    const clock = (ms: number) => (ms < 500 ? 5 + ms / 1000 : 5.65 + (ms - 500) / 1000);
+    const shown = run(300, 150, clock, () => true, { 500: 5.65 });
+    expect(shown.slice(50, 81).every((t) => t === 5.65)).toBe(true);
+    forward(shown, 50);
+    expect(shown[150]).toBeCloseTo(6.35, 2);
+  });
+
+  it("a big seek whose new place is reported late shows no flash of the old place", () => {
+    // From 1 s to 6 s at 500 ms; the player reports 1.5 s until 560 ms.
+    const clock = (ms: number) => (ms < 560 ? 1 + Math.min(ms, 500) / 1000 : 6 + (ms - 500) / 1000);
+    const shown = run(300, 150, clock, () => true, { 500: 6 });
+    forward(shown, 50);
+    expect(shown[150]).toBeCloseTo(6.7, 2);
+  });
+
+  it("a newer seek replaces the hold of the one before", () => {
+    // 2 s at 500 ms, then 8 s at 600 ms; the player reports its old place until 650 ms.
+    const clock = (ms: number) => (ms < 650 ? 1 + Math.min(ms, 500) / 1000 : 8 + (ms - 600) / 1000);
+    const shown = run(300, 150, clock, () => true, { 500: 2, 600: 8 });
+    expect(shown.slice(60, 91).every((t) => t === 8)).toBe(true);
+    forward(shown, 60);
+    expect(shown[150]).toBeCloseTo(8.6, 2);
+  });
+
+  it("a loop's wrap during the hold follows the player again, the round's end shown first", () => {
+    // The singer moves to 9.95 s at 500 ms; the loop ends at 10 s and wraps to 2 s at 550 ms.
+    const clock = (ms: number) => (ms < 500 ? 9 + ms / 1000 : ms < 550 ? 9.95 + (ms - 500) / 1000 : 2 + (ms - 550) / 1000);
+    const shown = run(300, 150, clock, () => true, { 500: 9.95 }, [550]);
+    expect(Math.max(...shown.slice(50, 85))).toBeLessThanOrEqual(10);
+    expect(shown[90]).toBeLessThan(2.1); // the wrap is heard 300 ms after it was made
+    expect(shown[150]).toBeCloseTo(2.65, 2);
+  });
+
+  it("a pause during the hold shows where play starts again", () => {
+    // Moved to 6 s at 500 ms, paused at 550 ms; the player keeps the place it stopped at.
+    const clock = (ms: number) => (ms < 500 ? 1 + ms / 1000 : ms < 550 ? 6 + (ms - 500) / 1000 : 6.05);
+    const shown = run(300, 100, clock, (ms) => ms < 550, { 500: 6 });
+    expect(shown.slice(55).every((t) => t === 6.05)).toBe(true);
   });
 
   it("forgets places older than it needs", () => {
