@@ -321,6 +321,17 @@ describe("DelayLine (#208)", () => {
     anchor.arm(6, 0);
     anchor.clear();
     expect(anchor.frame(6.5, true, 50)).toEqual({ kind: "none" });
+    // A held place close to the player's (under the 0.25 s snap): still the player's place, not eased toward.
+    const near = new SmoothClock();
+    near.read(6, false, 1, 0);
+    near.read(6.01, true, 1, 10);
+    near.hold(6.18, 20);
+    expect(near.read(6.03, true, 1, 40)).toBeCloseTo(6.2, 5); // held
+    near.release();
+    expect(near.read(6.04, true, 1, 40)).toBe(6.04);
+    // A loop's wrap or a fresh start releases the same way: a near report is taken as it is too.
+    near.release(true);
+    expect(near.read(6.1, true, 1, 100)).toBe(6.1);
   });
 
   it("forgets places older than it needs", () => {

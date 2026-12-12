@@ -206,6 +206,8 @@ export class SmoothClock {
   private at = 0;
   private seen = -1;
   private holdUntil = 0;
+  /** Set by `release`: the next report is taken as it is, not eased toward. */
+  private snap = false;
 
   /**
    * The singer moved the music to `t` (with an audio delay, #208): run on from `t` by
@@ -224,11 +226,13 @@ export class SmoothClock {
     if (!this.holdUntil && !force) return;
     this.holdUntil = 0;
     this.seen = -1;
+    this.snap = true;
   }
 
   read(audioTime: number, playing: boolean, rate: number, now: number): number {
     if (!playing) {
       this.holdUntil = 0;
+      this.snap = false;
       this.base = audioTime;
       this.at = now;
       this.seen = audioTime;
@@ -244,7 +248,8 @@ export class SmoothClock {
     if (audioTime !== this.seen) {
       this.seen = audioTime;
       const error = audioTime - estimate;
-      this.base = Math.abs(error) > 0.25 ? audioTime : estimate + error * 0.15;
+      this.base = this.snap || Math.abs(error) > 0.25 ? audioTime : estimate + error * 0.15;
+      this.snap = false;
       this.at = now;
       return this.base;
     }
