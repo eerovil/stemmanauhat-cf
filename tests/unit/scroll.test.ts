@@ -309,6 +309,20 @@ describe("DelayLine (#208)", () => {
     expect(anchor.frame(3, true, 3016)).toEqual({ kind: "none" });
   });
 
+  it("the delay turned off during a hold: the clock follows the player at once (Player.vue's setAudioDelay)", () => {
+    const smooth = new SmoothClock();
+    smooth.read(1, false, 1, 0);
+    smooth.read(1.01, true, 1, 10);
+    smooth.hold(6, 20);
+    expect(smooth.read(1.03, true, 1, 30)).toBeCloseTo(6.01, 5); // held
+    smooth.release();
+    expect(smooth.read(1.04, true, 1, 40)).toBe(1.04); // the player's place, as with no delay
+    const anchor = new StartAnchor();
+    anchor.arm(6, 0);
+    anchor.clear();
+    expect(anchor.frame(6.5, true, 50)).toEqual({ kind: "none" });
+  });
+
   it("forgets places older than it needs", () => {
     const line = new DelayLine();
     for (let ms = 0; ms <= 10_000; ms += 10) line.push(ms, ms / 1000, 300);

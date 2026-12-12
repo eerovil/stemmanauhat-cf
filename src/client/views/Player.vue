@@ -82,6 +82,12 @@ const audioDelay = ref(remembered.audioDelay());
 function setAudioDelay(ms: number) {
   audioDelay.value = ms;
   remembered.setAudioDelay(ms);
+  // Turned off: nothing of the delay's own waits on, for now or for when it is turned on again.
+  if (!ms) {
+    startAnchor.clear();
+    smoothClock.release();
+    tailUntil = 0;
+  }
 }
 
 const sheetOpen = ref(false);
