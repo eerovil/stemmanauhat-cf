@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from "vue";
 import {
-  carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered,
+  carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered, MAX_AUDIO_DELAY,
   rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Recording, type Song, type CarriedSettings, type SongMemory } from "../api";
 import Icon from "../components/Icon.vue";
 import { lang, t, words } from "../i18n";
@@ -18,7 +18,7 @@ import { DEFAULT_OTHERS, gainOf } from "../player/mix";
 import type { Score } from "../player/score";
 import { playheadAt } from "../player/signature";
 import { hiddenDockOffset, lineOffset } from "../player/vertical";
-import { buildCurve, curveAt, JUMP_FRACTION, SmoothClock, timeAfter, type ScrollCurve } from "../player/scroll";
+import { buildCurve, curveAt, DelayLine, JUMP_FRACTION, SmoothClock, StartAnchor, timeAfter, type ScrollCurve } from "../player/scroll";
 import { barLengths, nearest, parseTiming, passesOf, positionAt, startsOf, timeOf, type Pass, type Timing } from "../player/timing";
 import { AREA_PAD, barNear, dragTo, edgeSpeed, handleSpots, measuresOf, passOfMeasure, type Handle } from "../player/loop-handles";
 import { checkWait, FIRST_LOOP_BARS, LOOP_CHECK_MAX, LoopGuard, loopFrom, moveEnd, spanOf, validLoop, wakeAfter, type Loop } from "../player/loop";
@@ -77,6 +77,18 @@ const singleLine = computed(() => staffMode.value === "all");
  * staves the song has and whichever view shows it (Eero, eerovil/stemmanauhat-cf#24).
  */
 const zoom = ref(remembered.zoom());
+/** Säädöt › Lisäasetukset › Äänen viive (#208): how late this device's sound is heard, in ms. */
+const audioDelay = ref(remembered.audioDelay());
+function setAudioDelay(ms: number) {
+  audioDelay.value = ms;
+  remembered.setAudioDelay(ms);
+  // Turned off: nothing of the delay's own waits on, for now or for when it is turned on again.
+  if (!ms) {
+    startAnchor.clear();
+    smoothClock.release();
+    tailUntil = 0;
+  }
+}
 
 const sheetOpen = ref(false);
 const askPart = ref(false);
@@ -129,6 +141,23 @@ function playheadX(width: number): number {
   return at.x;
 }
 const smoothClock = new SmoothClock();
+const startAnchor = new StartAnchor();
+/** The places the music was at, for the audio delay (#208). */
+const delayLine = new DelayLine();
+let lastHeard = -1;
+/** Until when (ms) the score plays out the delayed end of a song that ended by itself. */
+let tailUntil = 0;
+/** Whether the score moves on with the music this frame: not while it waits for the delay. */
+let scoreMoving = false;
+/**
+ * The time the singer sees: taps, drags, swipes and the loop's "here" go by it, so with an
+ * audio delay they act on the bar on screen, not the one the sound has reached (#208).
+ */
+function seenTime(): number {
+  if (!mixer) return 0;
+  if (!mixer.running || !audioDelay.value) return mixer.time();
+  return delayLine.read(performance.now() - audioDelay.value) ?? mixer.time();
+}
 let curve: ScrollCurve | null = null;
 let curveVersion = -1;
 /** Counts timeline switches, so the scrolling score's animation is made again for the new timing. */
@@ -349,7 +378,7 @@ function scrollUnderHandle(frameTime: number) {
   const speed = edgeSpeed(h.x, r.left, r.right);
   if (!speed) return;
   // Never past the line's start or its end.
-  const base = Math.max(0, curveAt(curve, mixer.time()) - playheadX(box.clientWidth));
+  const base = Math.max(0, curveAt(curve, seenTime()) - playheadX(box.clientWidth));
   const wrap = box.firstElementChild as HTMLElement | null;
   const width = score?.barBoxes().reduce((w, b) => Math.max(w, b.x1), 0) ?? wrap?.scrollWidth ?? 0;
   const most = Math.max(0, width - box.clientWidth + 16 - base);
@@ -515,6 +544,8 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer | ConcertPlay
   mixer.setRate(rate.value);
   lockScreen?.setRate(playRate.value);
   seek(t);
+  // A handover is no start of the singer's: the new player's clock is followed as it comes.
+  startAnchor.clear();
   if (resume) await mixer.play();
   playing.value = mixer.playing;
   levels.value = mixer.effectiveLevels();
@@ -529,10 +560,12 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer | ConcertPlay
 function onEnded() {
   const span = loopSpan.value;
   if (span && mixer) {
-    seek(span[0]);
+    seek(span[0], true);
     void mixer.play();
     return;
   }
+  // The last of the music is still on its way to the headphones: the score plays it out (#208).
+  tailUntil = performance.now() + audioDelay.value;
   playing.value = false;
 }
 
@@ -544,7 +577,7 @@ function checkLoop() {
   const span = loopSpan.value;
   if (!span || !mixer?.running || drag?.moved) return;
   if (loopGuard.reached(mixer.time(), span[1], performance.now(), playRate.value)) {
-    seek(span[0]);
+    seek(span[0], true);
     loopStarts.value++;
   }
 }
@@ -858,8 +891,26 @@ function tick(frameTime: number) {
   checkLoop();
   if (score.version !== layoutVersion.value) layoutVersion.value = score.version;
   scrollUnderHandle(frameTime);
-  const t = drag?.moved ? drag.t
-    : mixer ? smoothClock.read(mixer.time() - late, running, playRate.value, frameTime) : handoff?.t ?? 0;
+  // With an audio delay, the singer's last start decides where the score's clock begins (#208).
+  if (!mixer?.playing) startAnchor.clear();
+  const step = mixer && audioDelay.value && mixer.playing ? startAnchor.frame(mixer.time(), running, frameTime) : null;
+  if (step?.kind === "wait" || step?.kind === "start") {
+    smoothClock.hold(step.t, frameTime);
+    delayLine.jumpTo(frameTime, step.t);
+  } else if (step?.kind === "fresh") smoothClock.release(true);
+  const played = mixer ? smoothClock.read(mixer.time() - late, running, playRate.value, frameTime) : handoff?.t ?? 0;
+  if (step?.kind === "fresh") delayLine.jumpTo(frameTime, played);
+  // With an audio delay the score shows where the music was that long ago (#208); stopped, where it starts again.
+  let heard = played;
+  const tail = !running && frameTime < tailUntil;
+  if ((running || tail) && audioDelay.value) {
+    delayLine.push(frameTime, played, audioDelay.value);
+    heard = delayLine.read(frameTime - audioDelay.value) ?? played;
+  } else delayLine.jumpTo(frameTime, played);
+  // Waiting for the delay (a start or a seek): the sliding pieces stand still too.
+  scoreMoving = (running || tail) && (!audioDelay.value || heard !== lastHeard);
+  lastHeard = heard;
+  const t = drag?.moved ? drag.t : heard;
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
@@ -992,7 +1043,7 @@ function scrollTo(t: number) {
       wrap.style.willChange = "auto";
       pieces.nudge(peek);
       pieces.follow(curve, `${curveVersion}:${timelineGen}:${shift}:${vertical}`, shift, vertical, box.clientWidth * JUMP_FRACTION,
-        t, mixer.running && !drag?.moved, playRate.value);
+        t, scoreMoving && !drag?.moved, playRate.value);
       return;
     }
   }
@@ -1066,7 +1117,7 @@ function onTouchStart(event: TouchEvent) {
   cancelPress();
   // A drag the first finger began gives way to the pinch.
   if (drag) {
-    if (drag.resume && mixer) { lockScreen?.playing(true); void mixer.play(); }
+    if (drag.resume && mixer) { lockScreen?.playing(true); armStart(); void mixer.play(); }
     drag = null;
     scrubPlays.value = null;
   }
@@ -1115,7 +1166,7 @@ let swipe: { px: number; timer: number } | null = null;
 const SWIPE_SEEK_MS = 100;
 function swipeBy(px: number) {
   if (!mixer || !curve) return;
-  const from = mixer.time();
+  const from = seenTime();
   seek(Math.max(0, Math.min(duration.value, timeAfter(curve, from, px))));
 }
 function onWheel(event: WheelEvent) {
@@ -1388,7 +1439,7 @@ function stepTempo(delta: number) {
 /** Turns the loop on (at the remembered section, else four bars from here) or off. */
 function setLoopOn(on: boolean) {
   if (!mixer || !passes.value.length || on === loopOn.value) return;
-  if (on && !loop.value) saveLoop(loopFrom(passes.value, mixer.time()));
+  if (on && !loop.value) saveLoop(loopFrom(passes.value, seenTime()));
   loopOn.value = on;
   noteSetting("loop", () => (on ? "on" : "off"));
   if (on) intoLoop();
@@ -1404,7 +1455,7 @@ function stepLoop(which: "from" | "to", delta: number) {
 /** Puts the loop's first or last bar at the bar playing now. */
 function loopHere(which: "from" | "to") {
   if (!loop.value || !mixer) return;
-  const here = loopFrom(passes.value, mixer.time()).from;
+  const here = loopFrom(passes.value, seenTime()).from;
   saveLoop(moveEnd(loop.value, which, here - loop.value[which], passes.value.length));
   intoLoop();
 }
@@ -1478,6 +1529,7 @@ async function togglePlay() {
     else if (duration.value && mixer.time() >= duration.value - 0.05) seek(0);
     // Before anything is awaited: an iPhone starts the silent element only from the tap.
     lockScreen?.playing(true);
+    armStart();
     await mixer.play();
   }
   playing.value = mixer.playing;
@@ -1487,7 +1539,7 @@ async function togglePlay() {
 /** Jumps to a bar's play-through nearest where we are now (a repeat has several). */
 function jumpTo(barIndex: number) {
   if (!timing || !mixer) return;
-  const t = nearest(startsOf(timing, barIndex), mixer.time());
+  const t = nearest(startsOf(timing, barIndex), seenTime());
   if (t !== null) seek(t);
 }
 
@@ -1497,9 +1549,24 @@ function seekTo(event: Event) {
   else if (handoff) handoff.t = t;
 }
 
+/** The singer starts the music: with an audio delay the score starts from where it stands now (#208). */
+function armStart() {
+  if (audioDelay.value && mixer) startAnchor.arm(mixer.time(), performance.now());
+}
+
 /** Moves the music: a move past the loop's end is not the loop reaching it. */
-function seek(t: number) {
+function seek(t: number, auto = false) {
   mixer?.seek(t);
+  // The singer's own seek shows at once; the loop's wrap reaches the score when it is heard (#208).
+  if (!auto) {
+    // The score's clock starts at `t` once the music runs, not from the player's report, which may still be the old place.
+    if (audioDelay.value) startAnchor.arm(t, performance.now());
+    delayLine.jumpTo(performance.now(), t);
+    tailUntil = 0;
+  } else {
+    smoothClock.release();
+    startAnchor.clear();
+  }
   loopGuard.moved(t, performance.now());
   // The lock screen's bar moves on by itself: tell it of the jump (with no frames, nothing else will).
   // `t`, not the player's clock, which may still give the old place (midi.ts).
@@ -1629,7 +1696,7 @@ function seekToNote(event: MouseEvent): boolean {
   if (!box || !score || !timing || !mixer) return false;
   const rect = box.getBoundingClientRect();
   const note = score.noteAt(event.clientX - rect.left, event.clientY - rect.top);
-  const t = note ? timeOf(timing, note.measure, note.beat, mixer.time()) : null;
+  const t = note ? timeOf(timing, note.measure, note.beat, seenTime()) : null;
   if (t === null) return false;
   seek(t);
   return true;
@@ -1649,7 +1716,7 @@ function onPointerDown(event: PointerEvent) {
   if (pinch || !event.isPrimary) { cancelPress(); return; }
   startPress(event);
   if (!singleLine.value || !mixer || !curve) return;
-  const t = mixer.time();
+  const t = seenTime();
   drag = { pointer: event.pointerId, startX: event.clientX, startT: t, t, moved: false, resume: false };
 }
 
@@ -1675,7 +1742,7 @@ function onPointerUp(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return;
   if (drag.moved && mixer) {
     seek(drag.t);
-    if (drag.resume) { lockScreen?.playing(true); void mixer.play(); }
+    if (drag.resume) { lockScreen?.playing(true); armStart(); void mixer.play(); }
     // Swallow the click that may end a drag, but only that one: browsers do not
     // always send it, and a stale flag would eat the next real tap.
     dragJustEnded = true;
@@ -1732,7 +1799,7 @@ function openPress(x: number, y: number, held: boolean) {
   if (!soundReady.value) return; // Its choices play or loop: nothing to do before the piano is in.
   press = null;
   if (pinch || handleDrag.value || !mixer || !passes.value.length) return;
-  const at = passAtPoint(x, y, loopFrom(passes.value, mixer.time()).from);
+  const at = passAtPoint(x, y, loopFrom(passes.value, seenTime()).from);
   if (at === null) return;
   if (held) {
     // A one-line drag that never moved is now the press: letting go neither taps nor seeks.
@@ -2031,6 +2098,13 @@ const pressBubbleStyle = computed(() => {
               @input="onOthersSlider(Number(($event.target as HTMLInputElement).value))" />
             <span class="others-value">{{ Math.round(gainOf(others) * 100) }} %</span>
           </div>
+          <div class="others-row">
+            <span class="row-label">{{ t.audioDelay }}</span>
+            <input type="range" min="0" :max="MAX_AUDIO_DELAY" step="10" :value="audioDelay" :aria-label="t.audioDelay"
+              data-testid="audio-delay" @input="setAudioDelay(Number(($event.target as HTMLInputElement).value))" />
+            <span class="others-value">{{ audioDelay }} ms</span>
+          </div>
+          <div class="mode-hint">{{ t.audioDelayHint }}</div>
           <template v-if="hasSung">
             <div class="mode-hint">{{ t.advancedSungOnly }}</div>
             <div class="others-row">

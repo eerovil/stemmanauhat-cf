@@ -100,6 +100,102 @@ export function timeAfter(curve: ScrollCurve, from: number, distance: number): n
 }
 
 /**
+ * The audio delay setting's timeline (#208): the place the music was `delayMs` ago, as
+ * the headphones play it now. Each frame adds where the player is; reading looks back
+ * along those places, so a start, a seek and a loop's wrap all reach the score the delay
+ * after they reach the player, with the same smoothness. A seek the singer makes
+ * (`jumpTo`) shows at once and waits there for the sound, rather than showing the old
+ * place on: what is picked on screen is where the score goes.
+ */
+export class DelayLine {
+  private samples: { at: number; t: number }[] = [];
+
+  /** The player is at `t` at frame time `at` (ms). Keeps a second more than `keepMs`. */
+  push(at: number, t: number, keepMs: number): void {
+    this.samples.push({ at, t });
+    const cutoff = at - keepMs - 1000;
+    let drop = 0;
+    while (drop < this.samples.length - 1 && this.samples[drop + 1]!.at <= cutoff) drop++;
+    if (drop) this.samples.splice(0, drop);
+  }
+
+  /** Forget the way here: the score shows `t` from now on, until the music after it is heard. */
+  jumpTo(at: number, t: number): void {
+    this.samples = [{ at, t }];
+  }
+
+  /** Where the music was at `at` (ms): between two frames along the line, across a jump the near side. */
+  read(at: number): number | null {
+    const s = this.samples;
+    if (!s.length) return null;
+    if (at <= s[0]!.at) return s[0]!.t;
+    let i = s.length - 1;
+    while (i > 0 && s[i]!.at > at) i--;
+    const a = s[i]!;
+    const b = s[i + 1];
+    if (!b) return a.t;
+    const f = (at - a.at) / (b.at - a.at);
+    // A step back, or one far bigger than the frame's own time: a seek or a wrap, not playing on.
+    if (b.t < a.t || b.t - a.t > (b.at - a.at) / 1000 * 4 + 0.05) return a.t;
+    return a.t + (b.t - a.t) * f;
+  }
+}
+
+/** How long the score's clock runs on by itself after a singer's seek, with an audio delay (#208). */
+export const SEEK_HOLD_MS = 300;
+/** A first running frame this long after the one before (the screen was off): the player's report is fresh by then. */
+const START_GAP_MS = 1000;
+
+/** What the frame does with the singer's start (`StartAnchor.frame`). */
+export type StartStep = { kind: "none" } | { kind: "wait"; t: number } | { kind: "start"; t: number } | { kind: "fresh" };
+
+/**
+ * The singer's last start, with an audio delay (#208): a seek, or play after a stop. The
+ * singer arms it with the place they chose; the frame loop uses it up once the music is seen
+ * really running, which a player may reach well after being asked (an audio context resuming,
+ * a recording still buffering: `running` says only that play was asked for). Until the
+ * player's clock moves, the score stands at the place chosen; when it moves, the hold
+ * (`SmoothClock.hold`) starts there. One anchor at a time: a newer start replaces it.
+ */
+export class StartAnchor {
+  private t: number | null = null;
+  private baseline: number | null = null;
+  private lastFrame = 0;
+
+  arm(t: number, now: number): void {
+    this.t = t;
+    this.baseline = null;
+    this.lastFrame = now;
+  }
+
+  clear(): void {
+    this.t = null;
+    this.baseline = null;
+  }
+
+  /** A frame while play is asked for. `report` is the player's own clock, `running` its word. */
+  frame(report: number, running: boolean, now: number): StartStep {
+    const gap = now - this.lastFrame;
+    this.lastFrame = now;
+    if (this.t === null || !running) return { kind: "none" };
+    const t = this.t;
+    if (this.baseline === null) {
+      // No frame ran for a while (the screen was off): the music has long started, follow it.
+      if (gap > START_GAP_MS) {
+        this.clear();
+        return { kind: "fresh" };
+      }
+      this.baseline = report;
+      return { kind: "wait", t };
+    }
+    // A clock that has not moved since: still starting (buffering, or not reported yet).
+    if (report === this.baseline) return { kind: "wait", t };
+    this.clear();
+    return { kind: "start", t };
+  }
+}
+
+/**
  * A clock that moves every frame. Browsers update an audio element's time in
  * coarse steps (a few times a second on some), which makes a scroll read from it
  * stutter. This runs on the frame clock and is pulled gently toward the audio,
@@ -109,19 +205,51 @@ export class SmoothClock {
   private base = 0;
   private at = 0;
   private seen = -1;
+  private holdUntil = 0;
+  /** Set by `release`: the next report is taken as it is, not eased toward. */
+  private snap = false;
+
+  /**
+   * The singer moved the music to `t` (with an audio delay, #208): run on from `t` by
+   * itself for `SEEK_HOLD_MS`, whatever the player reports. A player may report its old
+   * place for a moment after a seek (midi.ts), and an old place can lie close to the new
+   * one, so no report proves the seek done. A newer seek starts a new hold.
+   */
+  hold(t: number, now: number): void {
+    this.base = t;
+    this.at = now;
+    this.holdUntil = now + SEEK_HOLD_MS;
+  }
+
+  /** The music jumped by itself (a loop's wrap), or `force`: follow the player's report again at once. */
+  release(force = false): void {
+    if (!this.holdUntil && !force) return;
+    this.holdUntil = 0;
+    this.seen = -1;
+    this.snap = true;
+  }
 
   read(audioTime: number, playing: boolean, rate: number, now: number): number {
     if (!playing) {
+      this.holdUntil = 0;
+      this.snap = false;
       this.base = audioTime;
       this.at = now;
       this.seen = audioTime;
       return audioTime;
     }
+    if (this.holdUntil) {
+      if (now < this.holdUntil) return this.base + (Math.max(0, now - this.at) / 1000) * rate;
+      // The hold is over: the player's report now, old or not, is taken as new.
+      this.holdUntil = 0;
+      this.seen = -1;
+    }
     const estimate = this.base + ((now - this.at) / 1000) * rate;
     if (audioTime !== this.seen) {
       this.seen = audioTime;
       const error = audioTime - estimate;
-      this.base = Math.abs(error) > 0.25 ? audioTime : estimate + error * 0.15;
+      this.base = this.snap || Math.abs(error) > 0.25 ? audioTime : estimate + error * 0.15;
+      this.snap = false;
       this.at = now;
       return this.base;
     }

@@ -219,6 +219,9 @@ export async function postForm<T>(url: string, form: FormData): Promise<T> {
   return data;
 }
 
+/** The most the audio delay setting goes to, in milliseconds (#208). */
+export const MAX_AUDIO_DELAY = 500;
+
 /** Per choir, in this browser: the part you sing and the song you played last. */
 export const remembered = {
   part: (choir: string) => localStorage.getItem(`stemmanauhat:${choir}:part`),
@@ -231,6 +234,15 @@ export const remembered = {
     return value >= ZOOMS[0]! && value <= ZOOMS[ZOOMS.length - 1]! ? value : 1;
   },
   setZoom: (zoom: number) => localStorage.setItem("stemmanauhat:zoom", String(zoom)),
+  /**
+   * How late this device's sound is heard (ms, #208): Bluetooth headphones play it a steady
+   * amount late, and the score then shows that much earlier music. For every song.
+   */
+  audioDelay: () => {
+    const value = Number(localStorage.getItem("stemmanauhat:audio-delay"));
+    return Number.isFinite(value) && value > 0 ? Math.round(Math.min(value, MAX_AUDIO_DELAY) / 10) * 10 : 0;
+  },
+  setAudioDelay: (ms: number) => localStorage.setItem("stemmanauhat:audio-delay", String(ms)),
   /** How the song lists are sorted on this device: popular lately (the default, #89), by name or newest first. */
   order: (): SongOrder => {
     const value = localStorage.getItem("stemmanauhat:order");

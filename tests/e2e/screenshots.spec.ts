@@ -569,3 +569,16 @@ test("the words of the verse being sung, on a phone and a computer (#206)", asyn
     }
   }
 });
+
+test("Säädöt › Lisäasetukset: the audio delay slider (#208)", async ({ page }) => {
+  await page.goto("/c/public/esittely");
+  await choosePartIfAsked(page, "Tenori");
+  const selva = page.getByRole("button", { name: "Selvä" });
+  if (await selva.count()) await selva.click();
+  await page.getByRole("button", { name: "Säädöt" }).click();
+  await page.locator("details.advanced summary").click();
+  const delay = page.getByRole("slider", { name: "Äänen viive" });
+  await delay.fill("200");
+  await delay.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${dir}/audio-delay-phone.png` });
+});
