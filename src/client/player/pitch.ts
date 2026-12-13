@@ -1,6 +1,6 @@
 /** Pick the strongest family of harmonics, so two different notes do not
  * create a third, lower pitch at their common period. Input is Web Audio dB. */
-export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: number, level: number) => boolean): number | null {
+export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: number, level: number) => boolean, written?: () => number | null): number | null {
   const peaks: { hz: number; power: number }[] = [];
   let total = 0;
   for (let i = 1; i < db.length - 1 && i * binHz <= 4200; i++) {
@@ -18,40 +18,60 @@ export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: 
 
   // A phone can attenuate the fundamental so much that only its overtones
   // survive. Test candidate roots below the strongest peaks as well.
-  let best = 0, frequency = 0;
   peaks.sort((a, b) => b.power - a.power);
+  const cutoff = (peaks[0]?.power ?? 0) * .008;
+  function family(hz: number) {
+    if (hz < 64 || hz > 1050) return null;
+    let energy = 0, weighted = 0, mask = 0, fundamental = 0, strongest = 0;
+    let second = 0, third = 0;
+    for (const p of peaks) {
+      if (p.power < cutoff) break;
+      const n = Math.round(p.hz / hz);
+      if (n < 1 || n > 8 || mask & (1 << n)) continue;
+      if (Math.abs(p.hz - n * hz) > Math.max(binHz * .55, p.hz * .016)) continue;
+      mask |= 1 << n;
+      if (n === 1) fundamental = p.power;
+      if (n === 2) second = p.hz;
+      if (n === 3) third = p.hz;
+      strongest = Math.max(strongest, p.power);
+      energy += p.power;
+      weighted += p.power * p.hz / n;
+    }
+    const missing = fundamental < strongest * .015;
+    const overtones = mask & ~(1 << 1);
+    if (!energy || (missing && !(overtones & (overtones >> 1) & (overtones >> 2)))) return null;
+    // Harmonics 2,3,4,6,8 can all come from two voices a fifth apart.
+    const ambiguous = missing && second > 0 && third > 0 && !!(mask & (1 << 4))
+      && !(mask & ((1 << 5) | (1 << 7)));
+    const frequency = weighted / energy;
+    return { energy, frequency, key: 69 + 12 * Math.log2(frequency / 440), ambiguous, second, third };
+  }
+
+  let best = 0, winner: ReturnType<typeof family> = null;
   for (const peak of peaks.slice(0, 8)) {
     for (let divisor = 1; divisor <= 5; divisor++) {
-      const hz = peak.hz / divisor;
-      if (hz < 64 || hz > 1050) continue;
-      let energy = 0, weighted = 0, mask = 0, fundamental = 0, strongest = 0;
-      for (const p of peaks) {
-        if (p.power < peak.power * .008) break;
-        const n = Math.round(p.hz / hz);
-        if (n < 1 || n > 8 || mask & (1 << n)) continue;
-        if (Math.abs(p.hz - n * hz) > Math.max(binHz * .55, p.hz * .016)) continue;
-        mask |= 1 << n;
-        if (n === 1) fundamental = p.power;
-        strongest = Math.max(strongest, p.power);
-        energy += p.power;
-        weighted += p.power * p.hz / n;
-      }
-      if (fundamental < strongest * .015) {
-        // Require three consecutive overtones to infer a missing bass.
-        const overtones = mask & ~(1 << 1);
-        if (!(overtones & (overtones >> 1) & (overtones >> 2))) continue;
-        // A fifth and each note's octave explain 2, 3, 4 and 6. Only
-        // harmonics outside both families support a separate lower root.
-        const fifth = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 6);
-        if ((mask & fifth) === fifth && !(mask & ((1 << 5) | (1 << 7)))) continue;
-      }
-      const score = energy * (divisor === 1 ? 1 : .94);
-      if (score > best) { best = score; frequency = weighted / energy; }
+      const candidate = family(peak.hz / divisor);
+      if (!candidate) continue;
+      const score = candidate.energy * (divisor === 1 ? 1 : .94);
+      if (score > best) { best = score; winner = candidate; }
     }
   }
-  // Reject diffuse noise and quiet rooms. A single tone spreads across several bins.
-  if (!frequency || best < total * .12 || best < 10 ** (floor / 10)) return null;
-  return 69 + 12 * Math.log2(frequency / 440);
+  const threshold = Math.max(total * .12, 10 ** (floor / 10));
+  const passes = (f: NonNullable<typeof winner>, score: number) =>
+    f.frequency >= 64 && f.frequency <= 1050 && score >= threshold;
+  if (!winner || !passes(winner, best)) return null;
+  if (!winner.ambiguous) return winner.key;
+
+  // A written note can break a tie, but cannot lend power to a weak voice.
+  const audible = [family(winner.second), family(winner.third)]
+    .filter((f): f is NonNullable<typeof f> => !!f && passes(f, f.energy))
+    .sort((a, b) => b.energy - a.energy);
+  const hint = written?.();
+  if (hint != null) {
+    const matches = [winner, ...audible].filter(f => Math.abs(f.key - hint) <= .5);
+    if (matches.length === 1) return matches[0]!.key;
+  }
+  return audible[0]?.key ?? null;
 }
 
 /** Let a nearby singer set the level. During short rests, reject much quieter
@@ -62,11 +82,11 @@ export class VoiceLevel {
   private last: number | null = null;
   private pending: number | null = null;
 
-  read(db: Float32Array, binHz: number, now: number, echo?: (hz: number, level: number) => boolean) {
+  read(db: Float32Array, binHz: number, now: number, echo?: (hz: number, level: number) => boolean, written?: () => number | null) {
     if (now - this.time > .15) this.last = this.pending = null;
     this.peak -= 12 * (now - this.time);
     this.time = now;
-    const key = pitch(db, binHz, Math.max(-60, this.peak - 16), echo);
+    const key = pitch(db, binHz, Math.max(-60, this.peak - 16), echo, written);
     if (key !== null) {
       for (let i = Math.ceil(64 / binHz); i * binHz <= 1050 && i < db.length; i++) {
         this.peak = Math.max(this.peak, db[i]!);

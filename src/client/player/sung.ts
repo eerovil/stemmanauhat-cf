@@ -5,7 +5,7 @@ import { DEFAULT_OTHERS, mixLevels } from "./mix";
 import { allowSilentMode } from "./session";
 import { DEFAULT_PIVOT, OCTAVE_DB, pitchCurves, type Pivot } from "./balance";
 import type { FromWorklet, ToWorklet } from "./sung-worklet";
-import { boosts, findNotes, gainSpans, sameWords, silenced, type Notes, type Words } from "./unison";
+import { boosts, findNotes, pitchNotes, gainSpans, sameWords, silenced, type Notes, type Words } from "./unison";
 import workletUrl from "./sung-worklet?worker&url";
 
 /**
@@ -243,11 +243,12 @@ export class SungPlayer {
  * song's words.json (`wordsUrl`), only the unisons sung on the same syllable
  * (sameWords, #110); a song published before it has none and merges as before.
  */
-export async function loadNotes(midiUrl: string, partNames: string[], wordsUrl?: string): Promise<Notes | null> {
+export async function loadNotes(midiUrl: string, partNames: string[], wordsUrl?: string, forPitch = false): Promise<Notes | null> {
   try {
     const [r, words] = await Promise.all([fetch(midiUrl), wordsUrl ? loadWords(wordsUrl, partNames.length) : null]);
     if (!r.ok) throw new Error(`MIDI: HTTP ${r.status}`);
     const midi = BasicMIDI.fromArrayBuffer(await r.arrayBuffer());
+    if (forPitch) return pitchNotes(midi, partNames);
     const notes = findNotes(midi, partChannels(midi, partNames));
     return words ? sameWords(notes, words) : notes;
   } catch (error) {

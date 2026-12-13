@@ -29,6 +29,45 @@ function passIndexAt(passes: Pass[], t: number): number {
   return found;
 }
 
+function passStart(points: Timing["points"], pass: Pass) {
+  let i = -1;
+  for (let k = 0; k < points.length; k++) {
+    if (points[k]![0] === pass.start && points[k]![1] === pass.measure && startsPass(points, k)) i = k;
+  }
+  return i;
+}
+
+/** A score hint needs actual coverage on both sides. Seeking may clamp
+ * a missing beat to a bar end, which could give us the next bar's note. */
+export function hintTime(from: Timing, passes: Pass[], to: Timing, targets: Pass[], time: number): number | null {
+  if (!(time >= 0 && time < from.duration)) return null;
+  if (from === to) return time;
+  let index = passes.length - 1;
+  while (index >= 0 && passes[index]!.start > time) index--;
+  const target = samePass(passes, index, targets);
+  if (target === null) return null;
+  const beat = interpolatePass(from, passes[index]!, time, 0);
+  if (beat === null) return null;
+  const result = interpolatePass(to, targets[target]!, beat, 2);
+  return result !== null && result >= 0 && result < to.duration ? result : null;
+}
+
+function interpolatePass({ points }: Timing, pass: Pass, value: number, axis: 0 | 2): number | null {
+  const start = passStart(points, pass);
+  if (start < 0) return null;
+  const other = axis === 0 ? 2 : 0;
+  let result: number | null = null;
+  for (let i = start + 1; i < points.length && !startsPass(points, i); i++) {
+    const a = points[i - 1]!, b = points[i]!;
+    if (!(a[0] < b[0] && a[2] < b[2]) || !a.every(Number.isFinite) || !b.every(Number.isFinite)) continue;
+    if (value >= a[axis] && value < b[axis]) {
+      if (result !== null) return null;
+      result = a[other] + (b[other] - a[other]) * (value - a[axis]) / (b[axis] - a[axis]);
+    }
+  }
+  return result;
+}
+
 /** The second in `to` that plays the same note as second `t` in `from`. */
 export function mapTime(from: Timing, fromPasses: Pass[], to: Timing, toPasses: Pass[], t: number): number {
   const first = from.points[0]?.[0] ?? 0;
@@ -48,10 +87,7 @@ export function mapTime(from: Timing, fromPasses: Pass[], to: Timing, toPasses: 
  */
 function timeInPass(timing: Timing, pass: Pass, beat: number): number | null {
   const { points } = timing;
-  let i = -1;
-  for (let k = 0; k < points.length; k++) {
-    if (points[k]![0] === pass.start && points[k]![1] === pass.measure && startsPass(points, k)) i = k;
-  }
+  const i = passStart(points, pass);
   if (i < 0) return null;
   let j = i;
   while (j + 1 < points.length && points[j + 1]![1] === pass.measure && !startsPass(points, j + 1)) j++;

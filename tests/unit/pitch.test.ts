@@ -59,7 +59,7 @@ it("places key signature notes on the same step, including across octaves", () =
 
 it("finds a bass fundamental behind stronger overtones even when playback hides the root", () => {
   const bass = spectrum([110, -48], [220, -20], [330, -25], [440, -26]);
-  expect(pitch(bass, 2, -60, hz => hz < 150)).toBeCloseTo(45, 1);
+  expect(pitch(bass, 2, -60, hz => hz < 150, () => 45)).toBeCloseTo(45, 1);
   expect(pitch(bass, 2, -60, () => true)).toBeNull();
   expect(pitch(spectrum([220, -20], [330, -26]), 2)).toBeCloseTo(57, 1);
 });
@@ -73,4 +73,44 @@ it("drops a brief octave spike but follows a sustained leap and a fresh start", 
   expect(voice.read(high, 2, .12)).toBeNull();
   expect(voice.read(high, 2, .16)).toBeCloseTo(57, 1);
   expect(voice.read(low, 2, 2)).toBeCloseTo(45, 1);
+});
+
+it("uses the part only to break a supported fifth tie, whatever the upper octave level", () => {
+  for (const volume of [-32, -44, -Infinity]) {
+    const db = spectrum([196, -20], [294, -26], [392, -26], [588, volume]);
+    for (const [hint, key] of [[43, 43], [55, 55], [62, 62], [68, 55]] as const) {
+      expect(pitch(db, 2, -60, undefined, () => hint)).toBeCloseTo(key, 1);
+    }
+    expect(pitch(db, 2)).toBeCloseTo(55, 1);
+    expect(pitch(db, 2, -60, hz => hz === 294, () => 62)).toBeCloseTo(55, 1);
+  }
+  const sharp = spectrum([198, -20], [298, -26], [396, -26]);
+  expect(pitch(sharp, 2, -60, undefined, () => 55)).toBeCloseTo(69 + 12 * Math.log2(198 / 440), 3);
+  const clear = spectrum([196, -20], [294, -26], [392, -26], [490, -26]);
+  expect(pitch(clear, 2, -60, undefined, () => 55)).toBeCloseTo(43, 1);
+  expect(pitch(spectrum([196, -20]), 2, -60, undefined, () => 43)).toBeCloseTo(55, 1);
+  expect(pitch(spectrum(), 2, -60, undefined, () => 43)).toBeNull();
+});
+
+it("requires the acoustic winner and the chosen family to pass independently", () => {
+  const weak = spectrum([196, -20], [294, -30], [392, -26]);
+  expect(pitch(weak, 2, -60, undefined, () => 62)).toBeCloseTo(55, 1);
+  const db = spectrum([196, -20], [294, -26], [392, -26]);
+  expect(pitch(db, 2, -24, undefined, () => 62)).toBeCloseTo(55, 1);
+  expect(pitch(db, 2, -19, undefined, () => 62)).toBeNull();
+  expect(pitch(db, 2, -18, undefined, () => 43)).toBeNull();
+});
+
+it("keeps raw playback in both level gates and never lets one burst confirm a false bass", () => {
+  const reject = (hz: number) => hz === 600;
+  const level = new VoiceLevel();
+  expect(level.read(spectrum([600, -10], [196, -25]), 2, 0, reject)).toBeNull();
+  expect(level.read(spectrum([600, -10], [196, -15]), 2, .04, reject)).toBeCloseTo(55, 1);
+  expect(level.read(spectrum([196, -29]), 2, .08)).toBeNull();
+  expect(level.read(spectrum([196, -20]), 2, 1)).toBeCloseTo(55, 1);
+  expect(level.read(spectrum([98, -20]), 2, 1.04)).toBeNull();
+  const db = spectrum([196, -20], [294, -26], [392, -26]);
+  expect(level.read(db, 2, 1.08)).toBeCloseTo(55, 1);
+  expect(level.read(db, 2, 1.12, undefined, () => 43)).toBeNull();
+  expect(level.read(db, 2, 1.16, undefined, () => 43)).toBeCloseTo(43, 1);
 });

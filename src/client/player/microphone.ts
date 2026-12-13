@@ -81,8 +81,9 @@ export function useMicrophone(context: () => AudioContext | null, playback: () =
     }
   }
 
-  function read() {
+  function read(fresh: boolean, written: () => number | null) {
     if (!meter) return null;
+    if (fresh) level = new VoiceLevel();
     meter.getFloatFrequencyData(data);
     const now = meter.context.currentTime;
     const player = playback();
@@ -104,7 +105,7 @@ export function useMicrophone(context: () => AudioContext | null, playback: () =
       } catch { reference = undefined; }
     }
     const bin = meter.context.sampleRate / meter.fftSize;
-    if (!reference) return level.read(data, bin, now);
+    if (!reference) return level.read(data, bin, now, undefined, written);
     const step = reference.context.sampleRate / reference.fftSize;
     const db = new Float32Array(Math.ceil(4200 / step) + 2);
     reference.getFloatFrequencyData(db);
@@ -113,7 +114,7 @@ export function useMicrophone(context: () => AudioContext | null, playback: () =
     return level.read(data, bin, now, (hz, volume) => {
       const i = Math.round(hz / step);
       return history.some(({ db }) => volume < Math.max(db[i-1]!, db[i]!, db[i+1]!) - 18);
-    });
+    }, written);
   }
   return { active, error, toggle, read };
 }

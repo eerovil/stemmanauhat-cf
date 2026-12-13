@@ -281,3 +281,67 @@ test("concert leakage stays hidden until a louder singer joins on the same note"
   });
   await expect(page.locator("body")).toHaveAttribute("data-reference", "ended");
 });
+
+test("a missing hint file leaves the live microphone working and is requested only once on activation", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext();
+      const output = audio.createMediaStreamDestination();
+      const tone = audio.createOscillator();
+      tone.frequency.value = 196;
+      tone.connect(output);
+      tone.start();
+      await audio.resume();
+      return output.stream;
+    };
+  });
+  await open(page);
+  await expect(gains(page)).toHaveAttribute("data-player", "midi");
+  let loads = 0;
+  await page.route("**/score.mid*", route => {
+    loads++;
+    return route.fulfill({ status: 404 });
+  });
+  await page.locator("button.play").click();
+  const mic = page.locator("button.mic");
+  expect(loads).toBe(0);
+  await mic.click();
+  await expect.poll(() => loads).toBe(1);
+  const head = page.locator(".pitch-trace circle");
+  await expect(head).toHaveAttribute("visibility", "visible");
+  await mic.click();
+  await expect(head).toHaveAttribute("visibility", "hidden");
+  await mic.click();
+  await expect(head).toHaveAttribute("visibility", "visible");
+  expect(loads).toBe(1);
+});
+
+test("the written tenor breaks a fifth tie but a clear higher note still moves the line", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext();
+      const output = audio.createMediaStreamDestination();
+      const low = audio.createGain();
+      low.connect(output);
+      for (const [hz, volume] of [[330, .22], [495, .4], [660, .16]] as const) {
+        const tone = audio.createOscillator(), gain = audio.createGain();
+        tone.frequency.value = hz;
+        gain.gain.value = volume;
+        tone.connect(gain).connect(hz === 495 ? output : low);
+        tone.start();
+      }
+      window.addEventListener("clear-note", () => { low.gain.value = 0; });
+      await audio.resume();
+      return output.stream;
+    };
+  });
+  await open(page);
+  await page.locator("button.play").click();
+  await page.locator("button.mic").click();
+  await page.locator("button.settings").click();
+  const head = page.locator(".pitch-trace circle");
+  await expect(head).toHaveAttribute("visibility", "visible");
+  const y = Number(await head.getAttribute("cy"));
+  await page.evaluate(() => window.dispatchEvent(new Event("clear-note")));
+  await expect.poll(async () => Number(await head.getAttribute("cy"))).toBeLessThan(y - 5);
+});

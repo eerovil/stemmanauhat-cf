@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mapLoop, mapTime, samePass } from "../../src/client/player/timeline";
+import { hintTime, mapLoop, mapTime, samePass } from "../../src/client/player/timeline";
 import { parseTiming, passesOf } from "../../src/client/player/timing";
 
 // The piano: bars 0 and 1, 2 s a bar, then bar 1 repeated.
@@ -62,4 +62,20 @@ describe("mapLoop", () => {
     // Concert verse 1 bar 1 (2nd time) to verse 2 bar 0: on the piano bar 1 to bar 0.
     expect(mapLoop({ from: 2, to: 3 }, cp, pp)).toBeNull();
   });
+});
+
+it("maps hints only inside covered concert and score segments, including repeated rounds", () => {
+  const at = (t: number, target = piano) => hintTime(concert, cp, target, passesOf(target), t);
+  expect(at(.9)).toBeNull();
+  expect(at(1)).toBe(0);
+  expect(at(4)).toBe(2);
+  expect(at(9.25)).toBeCloseTo(5.5);
+  expect(at(11.5)).toBeCloseTo(1);
+  expect(at(19)).toBeNull();
+  const partial = parseTiming({ ...piano, points: [[0, 0, 0], [2, 0, 2], [2, 1, 0]] });
+  expect(at(2.5, partial)).toBeNull();
+  expect(at(3.25, partial)).toBeNull();
+  expect(at(4, partial)).toBeNull();
+  expect(hintTime(partial, passesOf(partial), piano, pp, 2.1)).toBeNull();
+  expect(hintTime(piano, pp, piano, pp, 2.3)).toBe(2.3);
 });

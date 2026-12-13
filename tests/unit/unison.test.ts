@@ -1,7 +1,7 @@
 import { BasicMIDI } from "spessasynth_core";
 import { describe, expect, it } from "vitest";
 import { partChannels } from "../../src/client/player/midi";
-import { boostDb, boosts, findNotes, gainSpans, sameWords, silenced, unisonSteps, withoutNotes } from "../../src/client/player/unison";
+import { boostDb, boosts, findNotes, pitchNotes, writtenKey, gainSpans, sameWords, silenced, unisonSteps, withoutNotes } from "../../src/client/player/unison";
 import { smf } from "./smf";
 
 // S1 and S1b start together on C4, part, and meet again on E4, which S1b holds longer.
@@ -194,4 +194,28 @@ describe("sung unisons", () => {
     const words = sameWords(notes, [[[0, 52, "dum"], [0.5, 53, "dum"]], [[0.5, 52, "dum"]], [[0.2, 52, "dum"]]]);
     expect(at(words)).toEqual([]);
   });
+});
+
+it("never guesses written keys from track order, a shared channel or ambiguous names", () => {
+  const midi = BasicMIDI.fromArrayBuffer(smf([
+    ["T", [[0, 55, 0, 480]]], ["B", [[0, 43, 480, 960]]],
+    ["A", [[1, 57, 0, 480]]], ["A", [[2, 60, 0, 480]]],
+    ["S", [[3, 62, 0, 480]]],
+  ]));
+  const parts = pitchNotes(midi, ["T", "B", "A", "other", " s "]);
+  expect(parts.parts.map((_, i) => writtenKey(parts, i, 0))).toEqual([null, null, null, null, 62]);
+  expect(writtenKey(pitchNotes(midi, ["B"]), 0, .6)).toBeNull();
+  expect(writtenKey(pitchNotes(midi, ["S", "s"]), 0, 0)).toBeNull();
+});
+
+it("follows part changes, rests, overlap and half-open note boundaries", () => {
+  const notes = pitchNotes(BasicMIDI.fromArrayBuffer(smf([
+    ["T", [[0, 55, 0, 480], [0, 57, 480, 960], [0, 59, 720, 960]]],
+    ["B", [[1, 43, 0, 480]]],
+  ])), ["B", "T"]);
+  expect(writtenKey(notes, 0, .4)).toBe(43);
+  expect(writtenKey(notes, 1, .4)).toBe(55);
+  expect(writtenKey(notes, 0, .5)).toBeNull();
+  expect(writtenKey(notes, 1, .5)).toBe(57);
+  expect(writtenKey(notes, 1, .75)).toBeNull();
 });
