@@ -382,6 +382,15 @@ export class Score {
     return { x0: centre - this.noteWidth, x1: centre + this.noteWidth, top: bar.top, bottom: bar.bottom };
   }
 
+  singingStaff(measure: number, beat: number, part: number) {
+    const { piece } = this.pieces.toPiece(measure, beat);
+    const instrument = this.osmd.Sheet.Instruments[part];
+    const staff = this.osmd.GraphicSheet.MeasureList[piece]?.find(m => m?.ParentStaff.ParentInstrument === instrument);
+    if (!instrument?.Visible || !staff?.PositionAndShape) return null;
+    const gap = this.noteWidth / NOTEHEAD;
+    return { top: staff.PositionAndShape.AbsolutePosition.y * gap + this.units.dy, gap };
+  }
+
   /** Where a staff is, with the lyrics under it, by MusicXML part, in container pixels (meaningful in the one-line view). */
   partSpan(part: number): { top: number; bottom: number } | null {
     return this.spans.get(part) ?? null;

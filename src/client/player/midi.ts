@@ -4,7 +4,7 @@ import processorUrl from "spessasynth_lib/dist/spessasynth_processor.min.js?url"
 import { words } from "../i18n";
 import { DEFAULT_OTHERS, mixLevels } from "./mix";
 import { allowSilentMode } from "./session";
-import { boosts, findNotes, silenced, withoutNotes, type Notes, type UnisonNote } from "./unison";
+import { boosts, findNotes, openings, silenced, withoutNotes, type Notes, type UnisonNote } from "./unison";
 
 /**
  * The song's MIDI, played in the browser with MuseScore's own grand piano
@@ -80,6 +80,11 @@ export class MidiPlayer {
     private readonly midi: BasicMIDI,
     private readonly notes: Notes,
   ) {
+    // A rapid pause → seek → play (interrupting the mic cue) can deliver the
+    // old pause after play(). Reconcile it when the audio thread confirms the seek.
+    seq.eventHandler.addEvent("timeChange", "resumeAfterSeek", () => {
+      if (this.wanted && seq.paused && !this.reloading) seq.play();
+    });
     seq.eventHandler.addEvent("songEnded", "stemmanauhat", () => {
       this.wanted = false;
       this.position = seq.duration;
@@ -136,6 +141,8 @@ export class MidiPlayer {
     seq.currentTime = 0;
     return new MidiPlayer(context, synth, seq, channels, midi, findNotes(midi, channels));
   }
+
+  get entrances() { return openings(this.notes); }
 
   levels(): number[] {
     return mixLevels(this.channels.length, this.master, this.others, this.own);
