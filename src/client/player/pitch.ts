@@ -1,26 +1,56 @@
-/** Fractional MIDI key. Prefer the shortest strong period over its multiples. */
-export function pitch(x: Float32Array, sr: number): number | null {
-  const max = Math.ceil(sr / 65);
-  const size = x.length - max;
-  let energy = 0;
-  for (let i = 0; i < size; i++) energy += x[i]! ** 2;
-  if (size <= 0 || energy / size < .000025) return null;
-  let last = 0, best = 0, lag = 0;
-  for (let k = Math.floor(sr / 1050); k <= max; k++) {
-    let cross = 0, power = 0;
-    for (let i = 0; i < size; i++) {
-      const y = x[i + k]!;
-      cross += x[i]! * y;
-      power += y * y;
-    }
-    const r = 2 * cross / (energy + power);
-    if (last > .78 && last > r && last > best + .055) {
-      best = last;
-      lag = k - 1;
-    }
-    last = r;
+/** Pick the strongest family of harmonics, so two different notes do not
+ * create a third, lower pitch at their common period. Input is Web Audio dB. */
+export function pitch(db: Float32Array, binHz: number, floor = -60): number | null {
+  const peaks: { hz: number; power: number }[] = [];
+  let total = 0;
+  for (let i = 1; i < db.length - 1 && i * binHz <= 4200; i++) {
+    const level = db[i]!;
+    if (level < floor - 20 || !Number.isFinite(level)) continue;
+    const power = 10 ** (level / 10);
+    total += power;
+    const left = db[i - 1]!, right = db[i + 1]!;
+    if (level <= left || level < right) continue;
+    // Interpolate the top of a Blackman-windowed peak between FFT bins.
+    const delta = .5 * (left - right) / (left + right - 2 * level);
+    const hz = (i + (Number.isFinite(delta) ? delta : 0)) * binHz;
+    if (hz >= 64) peaks.push({ hz, power });
   }
-  return lag ? 69 + 12 * Math.log2(sr / lag / 440) : null;
+
+  let best = 0, frequency = 0;
+  for (const root of peaks) {
+    if (root.hz > 1050) break;
+    let score = root.power;
+    for (const peak of peaks) {
+      const n = Math.round(peak.hz / root.hz);
+      if (n < 2 || n > 6) continue;
+      if (Math.abs(peak.hz - n * root.hz) > Math.max(binHz * .6, peak.hz * .015)) continue;
+      // A faint subharmonic should not steal a louder note an octave above.
+      score += Math.min(peak.power, root.power * 5) * .8;
+    }
+    if (score > best) { best = score; frequency = root.hz; }
+  }
+  // Reject diffuse noise and quiet rooms. A single tone spreads across several bins.
+  if (!frequency || best < total * .12 || best < 10 ** (floor / 10)) return null;
+  return 69 + 12 * Math.log2(frequency / 440);
+}
+
+/** Let a nearby singer set the level. During short rests, reject much quieter
+ * sounds. Decay in wall time so a pause cannot lock out a quieter next phrase. */
+export class VoiceLevel {
+  private peak = -Infinity;
+  private time = 0;
+
+  read(db: Float32Array, binHz: number, now: number) {
+    this.peak -= 12 * (now - this.time);
+    this.time = now;
+    const key = pitch(db, binHz, Math.max(-60, this.peak - 16));
+    if (key !== null) {
+      for (let i = Math.ceil(64 / binHz); i * binHz <= 1050 && i < db.length; i++) {
+        this.peak = Math.max(this.peak, db[i]!);
+      }
+    }
+    return key;
+  }
 }
 
 export function scaleOf(fifths: number) {

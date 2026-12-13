@@ -186,3 +186,51 @@ test.describe("Firefox on Android with a moving score", () => {
     await expect(page.locator(".movers > .pitch-trace path").first()).toHaveAttribute("d", /L/);
   });
 });
+
+test("the louder of two simultaneous tones drives the line with local playback cancellation", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async options => {
+      const constraints = options?.audio as MediaTrackConstraints;
+      if (constraints?.echoCancellation !== true || !constraints.noiseSuppression || constraints.autoGainControl) throw Error();
+      const audio = new AudioContext();
+      const output = audio.createMediaStreamDestination();
+      const add = (frequency: number, volume: number) => {
+        const tone = audio.createOscillator(), gain = audio.createGain();
+        tone.frequency.value = frequency;
+        gain.gain.value = volume;
+        tone.connect(gain).connect(output);
+        tone.start();
+        return gain.gain;
+      };
+      const low = add(196, .2), high = add(294, 0);
+      window.addEventListener("piano", () => { high.value = .1; });
+      window.addEventListener("swap", () => { high.value = .2; low.value = .1; });
+      window.addEventListener("rest", () => { high.value = 0; low.value = .007; });
+      await audio.resume();
+      const track = output.stream.getAudioTracks()[0]!;
+      Object.defineProperty(track, "getCapabilities", { value: () => ({ echoCancellation: [false, true, "all"] }) });
+      track.applyConstraints = async value => {
+        document.body.dataset.cancel = String(value?.echoCancellation);
+        // Even a device that advertises the mode can fail to apply it.
+        throw new DOMException("Unsupported");
+      };
+      return output.stream;
+    };
+  });
+  await open(page);
+  await page.locator("button.play").click();
+  await page.locator("button.mic").click();
+  await expect(page.locator("body")).toHaveAttribute("data-cancel", "all");
+  await page.locator("button.settings").click();
+  const head = page.locator(".pitch-trace circle");
+  await expect(head).toHaveAttribute("visibility", "visible");
+  const y = Number(await head.getAttribute("cy"));
+  const x = Number(await head.getAttribute("cx"));
+  await page.evaluate(() => window.dispatchEvent(new Event("piano")));
+  await expect.poll(async () => Number(await head.getAttribute("cx"))).toBeGreaterThan(x + 16);
+  expect(Math.abs(Number(await head.getAttribute("cy")) - y)).toBeLessThan(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("swap")));
+  await expect.poll(async () => Number(await head.getAttribute("cy"))).toBeLessThan(y - 5);
+  await page.evaluate(() => window.dispatchEvent(new Event("rest")));
+  await expect(head).toHaveAttribute("visibility", "hidden", { timeout: 1000 });
+});

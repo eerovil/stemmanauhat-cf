@@ -1,11 +1,12 @@
 import { onBeforeUnmount, ref } from "vue";
 import { t } from "../i18n";
-import { pitch } from "./pitch";
+import { VoiceLevel } from "./pitch";
 
 /** Local analysis only. A pending permission request can outlive the page or a second tap. */
 export function useMicrophone(context: () => AudioContext | null, enabled: () => void, disabled: () => void) {
   const active = ref(false), error = ref("");
   let audio: AudioContext | undefined, stream: MediaStream | undefined;
+  let level: VoiceLevel;
   let meter: AnalyserNode | undefined, data: Float32Array<ArrayBuffer>;
 
   function stop() {
@@ -35,20 +36,31 @@ export function useMicrophone(context: () => AudioContext | null, enabled: () =>
       request = audio = new AudioContext();
       await request.resume();
       if (request !== audio) return;
-      const input = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
-      });
+      const capture = { echoCancellation: true, noiseSuppression: true, autoGainControl: false };
+      const input = await navigator.mediaDevices.getUserMedia({ audio: capture });
       if (request !== audio) {
         input.getTracks().forEach(track => track.stop());
         return;
       }
       stream = input;
-      input.getAudioTracks()[0]!.onended = () => {
+      const track = input.getAudioTracks()[0]!;
+      track.onended = () => {
         if (request === audio) { stop(); error.value = t.value.micEnded; }
       };
+      // Prefer cancelling all local playback where advertised. Older browsers
+      // expose only boolean cancellation, which is already enabled above.
+      const modes: readonly (boolean | string)[] = track.getCapabilities?.().echoCancellation ?? [];
+      if (modes.includes("all")) {
+        const constraints = { ...capture, echoCancellation: "all" };
+        // lib.dom still types this newer mode as a boolean.
+        await track.applyConstraints(constraints as unknown as MediaTrackConstraints).catch(() => {});
+        if (request !== audio) return;
+      }
+      level = new VoiceLevel();
       meter = audio.createAnalyser();
-      meter.fftSize = audio.sampleRate > 55000 ? 4096 : 2048;
-      data = new Float32Array(meter.fftSize);
+      meter.smoothingTimeConstant = 0;
+      meter.fftSize = audio.sampleRate > 55000 ? 8192 : 4096;
+      data = new Float32Array(meter.frequencyBinCount);
       audio.createMediaStreamSource(input).connect(meter);
       enabled();
     } catch {
@@ -58,8 +70,8 @@ export function useMicrophone(context: () => AudioContext | null, enabled: () =>
 
   function read() {
     if (!meter) return null;
-    meter.getFloatTimeDomainData(data);
-    return pitch(data, meter.context.sampleRate);
+    meter.getFloatFrequencyData(data);
+    return level.read(data, meter.context.sampleRate / meter.fftSize, meter.context.currentTime);
   }
   return { active, error, toggle, read };
 }

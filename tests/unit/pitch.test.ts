@@ -1,15 +1,39 @@
 import { expect, it } from "vitest";
-import { degree, pitch, scaleOf } from "../../src/client/player/pitch";
+import { degree, pitch, scaleOf, VoiceLevel } from "../../src/client/player/pitch";
 
-it("returns silence or a fractional MIDI key across the choir's range", () => {
-  expect(pitch(new Float32Array(2048), 48000)).toBeNull();
-  for (const rate of [44100, 48000]) {
+// Web Audio spectra in dB. The browser test also exercises the FFT with real oscillators.
+function spectrum(...peaks: [number, number][]) {
+  const db = new Float32Array(2100).fill(-Infinity);
+  for (const [hz, level] of peaks) db[hz / 2] = level;
+  return db;
+}
+
+it("interpolates fractional pitches across the choir range at common sample rates", () => {
+  for (const rate of [44100, 48000, 96000]) {
+    const bin = rate / (rate > 55000 ? 8192 : 4096);
     for (const key of [40, 55, 60.5, 69, 84]) {
       const hz = 440 * 2 ** ((key - 69) / 12);
-      const samples = Float32Array.from({ length: 2048 }, (_, i) => .2 * Math.sin(i * 2 * Math.PI * hz / rate));
-      expect(Math.abs(pitch(samples, rate)! - key)).toBeLessThan(.2);
+      const db = Float32Array.from({ length: 512 }, (_, i) => -20 - 5 * (i - hz / bin) ** 2);
+      expect(pitch(db, bin)).toBeCloseTo(key, 1);
     }
   }
+});
+
+it("tracks the stronger tone even when the pair has a lower common period", () => {
+  expect(pitch(spectrum([196, -20], [294, -26]), 2)).toBeCloseTo(55, 1);
+  expect(pitch(spectrum([196, -26], [294, -20]), 2)).toBeCloseTo(62, 1);
+  expect(pitch(spectrum([110, -22], [220, -18], [330, -21], [392, -20]), 2)).toBeCloseTo(45, 1);
+  expect(pitch(spectrum([110, -40], [220, -18]), 2)).toBeCloseTo(57, 1);
+});
+
+it("rejects silence, broadband noise and faint playing during a rest, then accepts a softer phrase", () => {
+  const level = new VoiceLevel();
+  expect(level.read(spectrum(), 2, 0)).toBeNull();
+  expect(level.read(Float32Array.from({ length: 2048 }, (_, i) => -50 + i % 4), 2, .1)).toBeNull();
+  expect(level.read(spectrum([294, -64]), 2, .2)).toBeNull();
+  expect(level.read(spectrum([196, -20]), 2, .3)).toBeCloseTo(55, 1);
+  expect(level.read(spectrum([294, -46]), 2, .4)).toBeNull();
+  expect(level.read(spectrum([294, -46]), 2, 2)).toBeCloseTo(62, 1);
 });
 
 it("places key signature notes on the same step, including across octaves", () => {
