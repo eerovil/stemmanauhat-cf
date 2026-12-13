@@ -26,6 +26,18 @@ it("tracks the stronger tone even when the pair has a lower common period", () =
   expect(pitch(spectrum([110, -40], [220, -18]), 2)).toBeCloseTo(57, 1);
 });
 
+it("keeps the louder note of a fifth when both notes have overtones", () => {
+  const voice = new VoiceLevel();
+  const lower = spectrum([196, -20], [294, -26], [392, -26], [588, -32]);
+  const higher = spectrum([196, -26], [294, -20], [392, -32], [588, -26]);
+  expect(voice.read(lower, 2, 0)).toBeCloseTo(55, 1);
+  expect(voice.read(lower, 2, .04)).toBeCloseTo(55, 1);
+  expect(voice.read(higher, 2, .08)).toBeCloseTo(62, 1);
+  expect(pitch(spectrum([220, -20], [330, -26], [440, -26], [660, -32]), 2)).toBeCloseTo(57, 1);
+  // A fifth harmonic supplies independent evidence for the missing bass.
+  expect(pitch(spectrum([220, -20], [330, -26], [440, -26], [550, -29], [660, -32]), 2)).toBeCloseTo(45, 1);
+});
+
 it("rejects silence, broadband noise and faint playing during a rest, then accepts a softer phrase", () => {
   const level = new VoiceLevel();
   expect(level.read(spectrum(), 2, 0)).toBeNull();

@@ -36,9 +36,15 @@ export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: 
         energy += p.power;
         weighted += p.power * p.hz / n;
       }
-      // Require consecutive harmonics for an inferred bass note. Two
-      // independent notes a fifth apart also fit harmonics 2 and 3.
-      if (fundamental < strongest * .015 && !(mask & (mask >> 1) & (mask >> 2))) continue;
+      if (fundamental < strongest * .015) {
+        // Require three consecutive overtones to infer a missing bass.
+        const overtones = mask & ~(1 << 1);
+        if (!(overtones & (overtones >> 1) & (overtones >> 2))) continue;
+        // A fifth and each note's octave explain 2, 3, 4 and 6. Only
+        // harmonics outside both families support a separate lower root.
+        const fifth = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 6);
+        if ((mask & fifth) === fifth && !(mask & ((1 << 5) | (1 << 7)))) continue;
+      }
       const score = energy * (divisor === 1 ? 1 : .94);
       if (score > best) { best = score; frequency = weighted / energy; }
     }
