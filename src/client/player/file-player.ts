@@ -24,6 +24,7 @@ const SAMPLE_RATE = 22050;
 const CEILING = 10 ** (CEILING_DB / 20);
 
 export class FilePlayer {
+  entrances: ({ start: number; end: number } | null)[] = [];
   onEnded: () => void = () => {};
   private master = 0;
   private others = DEFAULT_OTHERS;
@@ -37,6 +38,14 @@ export class FilePlayer {
   private swapping = false;
   private url: string | null = null;
   private requested = 0;
+  private waitForMix = false;
+
+  /** Opening cue and return to normal playback both need the new mix from the first note. */
+  prepareMix() {
+    this.waitForMix = true;
+    window.clearTimeout(this.remix);
+    this.request();
+  }
   private remix: number | undefined;
   private readonly audio = new Audio();
 
@@ -117,7 +126,7 @@ export class FilePlayer {
       this.clock ??= new AudioContext();
       void this.clock.resume().catch(() => {});
     } catch { /* no Web Audio: a loop then wakes on a timer */ }
-    if (this.swapping || !this.url) return;
+    if (this.waitForMix || this.swapping || !this.url) return;
     this.moveTo(this.position);
     await this.audio.play();
   }
@@ -178,10 +187,11 @@ export class FilePlayer {
 
   private receive(m: FromWorker): void {
     if (m.type === "progress") { this.progress(m.fraction); return; }
-    if (m.type === "rendered") { this.onRendered?.(); this.onRendered = null; return; }
+    if (m.type === "rendered") { this.entrances = m.entrances; this.onRendered?.(); this.onRendered = null; return; }
     if (m.type === "error") throw new Error(m.message);
     // Only the newest request counts; an older file would undo a later change.
     if (m.id !== this.requested) return;
+    this.waitForMix = false;
     void this.swap(m.wav, m.rate);
   }
 
@@ -197,6 +207,6 @@ export class FilePlayer {
     this.audio.currentTime = this.position / rate;
     this.swapping = false;
     if (old) URL.revokeObjectURL(old);
-    if (this.wanted) await this.audio.play();
+    if (this.wanted && !this.waitForMix) await this.audio.play();
   }
 }

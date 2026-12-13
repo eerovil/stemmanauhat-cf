@@ -6,7 +6,7 @@
  */
 import { BasicMIDI } from "spessasynth_core";
 import { renderParts } from "./render";
-import { boosts, findNotes, silenced, unisonSteps, type Notes } from "./unison";
+import { boosts, findNotes, openings, silenced, unisonSteps, type Notes } from "./unison";
 import { mixToWav, type RenderedParts } from "./wav";
 
 export type ToWorker =
@@ -16,7 +16,7 @@ export type ToWorker =
 
 export type FromWorker =
   | { type: "progress"; fraction: number }
-  | { type: "rendered" }
+  | { type: "rendered"; entrances: ReturnType<typeof openings> }
   | { type: "wav"; id: number; wav: ArrayBuffer; rate: number }
   | { type: "error"; message: string };
 
@@ -36,7 +36,7 @@ scope.onmessage = async (event: MessageEvent<ToWorker>) => {
       const progress = (fraction: number) => post({ type: "progress", fraction });
       rendered = { rate: m.rate, parts: await renderParts(setup!, song, notes, m.rate, progress) };
     }
-    if (m.type === "render") { post({ type: "rendered" }); return; }
+    if (m.type === "render") { post({ type: "rendered", entrances: openings(notes!) }); return; }
     const steps = unisonSteps(notes!, silenced(notes!, m.master, m.own), rendered.parts.sampleRate, m.rate,
       boosts(notes!, m.master, m.own));
     const wav = mixToWav(rendered.parts, m.gains, m.outputGain, m.ceiling, steps);

@@ -262,3 +262,13 @@ export function unisonSteps(notes: Notes, gone: Map<UnisonNote, UnisonNote>, sam
     return steps;
   });
 }
+
+/** A short example from the first entrance, skipping any opening rests. */
+export function openings(notes: Notes) {
+  return notes.parts.map(part => {
+    if (!part.length) return null;
+    const start = part[0]!.start;
+    const end = part.find(n => n.end >= start + 1.8)?.end ?? part[part.length - 1]!.end;
+    return { start: Math.max(0, start - .12), end: Math.min(start + 3, end) };
+  });
+}

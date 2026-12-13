@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } fro
 import {
   carriedSettings, hasSungParts, sungCredit, carrySettings, credits, getJson, loadMe, postJson, problemLabels, Refused, remembered, MAX_AUDIO_DELAY,
   rememberSong, songMemory, validRate, type FlagProblem, type Me, type MixMode, type Recording, type Song, type CarriedSettings, type SongMemory } from "../api";
+import { useMicrophone } from "../player/microphone";
+import { PitchTrace } from "../player/trace";
 import Icon from "../components/Icon.vue";
 import { lang, t, words } from "../i18n";
 import { FilePlayer, wantsFilePlayback } from "../player/file-player";
@@ -255,6 +257,58 @@ const loopGuard = new LoopGuard();
 /** How many times the loop has started over (on the dock for tests: it changes with no frames drawn). */
 const loopStarts = ref(0);
 
+const traceLayer = ref<SVGGElement | null>(null);
+const traceHead = ref<SVGCircleElement | null>(null);
+let scoreXml = "";
+let trace: PitchTrace | undefined;
+const ownStaff = computed(() => staffOf(song.value!.parts, myPart.value));
+watch([myPart, passes], () => trace?.reset(passes.value));
+
+let entrances: MidiPlayer["entrances"] = [];
+let cue: { position: number; end: number; deadline: number } | null = null;
+const mic = useMicrophone(() => mixer?.audioContext ?? null, enableMic, () => {
+  finishCue();
+  trace?.pause();
+});
+const { active: micOn, error: micError } = mic;
+
+function enableMic() {
+  if (!trace && traceLayer.value && traceHead.value) {
+    trace = new PitchTrace(scoreXml, traceLayer.value, traceHead.value);
+    scoreXml = "";
+    trace.reset(passes.value);
+  }
+  // Hear just the chosen part through the current sound, without changing saved settings.
+  const entrance = entrances[myPart.value];
+  if (!entrance || !mixer || mixer.playing || drag || switching.value || playerKind.value === "concert") return;
+  const preview = cue = { position: mixer.time(), end: entrance.end, deadline: performance.now() + 8000 };
+  mixer.setOwn(true);
+  mixer.setOthers(0);
+  if (playerKind.value === "sung") (mixer as SungPlayer).setVolumes([]);
+  if (mixer instanceof FilePlayer) mixer.prepareMix();
+  mixer.seek(entrance.start);
+  void mixer.play().catch(() => { if (cue === preview) finishCue(); });
+}
+
+function interruptCue(event: Event) {
+  if (!cue || (event.target as Element).closest(".settings, .backdrop, summary")) return;
+  finishCue();
+}
+
+function finishCue() {
+  if (!cue || !mixer) return;
+  const { position } = cue;
+  cue = null;
+  sounding.value = false;
+  mixer.pause();
+  mixer.setOwn(mode.value !== "minus");
+  mixer.setOthers(others.value);
+  if (mixer instanceof FilePlayer) mixer.prepareMix();
+  if (playerKind.value === "sung") (mixer as SungPlayer).setVolumes(volumes.value);
+  levels.value = mixer.effectiveLevels();
+  seek(position);
+}
+
 /*
  * The loop on the score (#152): its bars shaded, with handles to drag. The start's handle
  * moves its first bar, the end's its last, and the one on the bottom edge the whole loop.
@@ -263,6 +317,9 @@ const loopStarts = ref(0);
 const loopLayer = ref<HTMLElement | null>(null);
 /** The score's layout (`Score.version`), so the shaded bars follow a new one. */
 const layoutVersion = ref(-1);
+watch(layoutVersion, () => {
+  if (score && timing) trace?.redraw(score, timing, ownStaff.value);
+});
 /**
  * A handle being dragged. `draft` is the loop it shows; the playing loop (`loop`, `loopSpan`)
  * stays as it was until the handle is let go, so the music never jumps mid-drag.
@@ -479,6 +536,7 @@ async function showScore(xml: string, scoreCode: Promise<typeof import("../playe
   if (dock.value) dockObserver.observe(dock.value);
   score.singleLine = singleLine.value;
   score.zoom = zoom.value;
+  scoreXml = xml;
   await score.load(xml, visibleParts());
   // The piano failed while the score was drawn: the page shows the error, nothing to move.
   if (gone || failure.value) return;
@@ -494,6 +552,7 @@ async function startSound(pianoLoad: Promise<MidiPlayer | FilePlayer>, carried: 
   // Left, or the score failed and the page says so: no lock screen, no recording, no song_open.
   if (gone || failure.value) { piano.destroy(); return; }
   playerKind.value = pianoKind();
+  entrances = piano.entrances;
   mixer = piano;
   mixer.setMaster(myPart.value);
   mixer.onEnded = onEnded;
@@ -558,6 +617,7 @@ async function takeOver(next: MidiPlayer | FilePlayer | SungPlayer | ConcertPlay
 
 /** The song played to its end: a loop that reaches the end (or was left behind) starts over. */
 function onEnded() {
+  if (cue) { finishCue(); return; }
   const span = loopSpan.value;
   if (span && mixer) {
     seek(span[0], true);
@@ -574,6 +634,7 @@ function onEnded() {
  * clock just before the end (`wakeAfter`), since with the screen off no frames are drawn (#148).
  */
 function checkLoop() {
+  if (cue) return;
   const span = loopSpan.value;
   if (!span || !mixer?.running || drag?.moved) return;
   if (loopGuard.reached(mixer.time(), span[1], performance.now(), playRate.value)) {
@@ -745,6 +806,7 @@ function rememberLoop(next: Loop) {
 }
 
 onBeforeUnmount(() => {
+  finishCue();
   gone = true;
   endHandleDrag();
   leaving();
@@ -884,6 +946,11 @@ function onResize() {
 function tick(frameTime: number) {
   frame = requestAnimationFrame(tick);
   if (!timing || !score) return;
+  if (cue) {
+    sounding.value = mixer?.sounding() ?? false;
+    if (!mixer?.playing || mixer.time() >= cue.end || frameTime > cue.deadline) finishCue();
+    return;
+  }
   // No player yet: the piano is still loading (#187), or one sound hands over to another. The score is
   // placed and marked all the same, standing at the start or where the handover goes on.
   const running = mixer?.running ?? false;
@@ -911,6 +978,7 @@ function tick(frameTime: number) {
   scoreMoving = (running || tail) && (!audioDelay.value || heard !== lastHeard);
   lastHeard = heard;
   const t = drag?.moved ? drag.t : heard;
+  trace?.follow(score, timing, ownStaff.value, t, playRate.value, frameTime, micOn.value && running && !drag?.moved ? mic.read : null);
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;
@@ -1513,6 +1581,7 @@ function onKey(event: KeyboardEvent) {
 }
 
 async function togglePlay() {
+  finishCue();
   if (!mixer) {
     if (handoff) playing.value = handoff.resume = !handoff.resume;
     return;
@@ -1556,6 +1625,8 @@ function armStart() {
 
 /** Moves the music: a move past the loop's end is not the loop reaching it. */
 function seek(t: number, auto = false) {
+  finishCue();
+  trace?.pause();
   mixer?.seek(t);
   // The singer's own seek shows at once; the loop's wrap reaches the score when it is heard (#208).
   if (!auto) {
@@ -1923,7 +1994,7 @@ const pressBubbleStyle = computed(() => {
 
 <template>
   <RefusedView v-if="refused" :status="refused" :email="me?.email" />
-  <main v-else class="player" :class="{ 'one-line': singleLine }"
+  <main v-else class="player" @pointerdown.capture="interruptCue" @keydown.capture="interruptCue" :class="{ 'one-line': singleLine }"
     :style="{ paddingBottom: `${dockRoom + (singleLine ? 0 : 16)}px` }">
     <div ref="smallViewport" class="small-viewport" aria-hidden="true"></div>
     <p v-if="loading" class="hint page">{{ loadingNote || t.loading }}</p>
@@ -1953,6 +2024,10 @@ const pressBubbleStyle = computed(() => {
                 @pointerdown="onHandleDown(w, $event)" @click.stop><span class="grip"></span><span v-if="w === 'mid'" class="arrows">‹ ›</span></div>
             </template>
           </div>
+          <svg class="pitch-trace" width="1" height="1" aria-hidden="true">
+            <g ref="traceLayer" fill="none" stroke="#dc4a08" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle ref="traceHead" visibility="hidden" r="4.3" fill="#dc4a08" stroke="white" stroke-width="1.5"/>
+          </svg>
           <div ref="cursor" class="cursor" data-testid="cursor" aria-hidden="true"></div>
         </div>
         <div ref="signatureBox" class="signature" data-testid="signature" aria-hidden="true" hidden></div>
@@ -2092,6 +2167,18 @@ const pressBubbleStyle = computed(() => {
              also the singing's balance by pitch and each sung part's volume; last, the score download. -->
         <details class="advanced">
           <summary>{{ t.advanced }}</summary>
+          <div class="setting">
+            <span class="row-label">{{ t.mic }}</span>
+            <button type="button" class="mic" :aria-pressed="micOn" :aria-label="t.mic"
+              :disabled="!micOn && (!soundReady || switching)" @click="mic.toggle()">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/>
+              </svg>
+              {{ micOn ? t.loopOn : t.loopOff }}
+            </button>
+          </div>
+          <div class="mode-hint">{{ t.micHint }}</div>
+          <div v-if="micError" class="mode-hint" role="alert">{{ micError }}</div>
           <div v-if="mode !== 'solo' && playerKind !== 'concert'" class="others-row">
             <span class="row-label">{{ t.otherParts }}</span>
             <input type="range" min="0" max="1" step="0.01" :value="others" :aria-label="t.otherPartsVolume"
@@ -2187,7 +2274,7 @@ const pressBubbleStyle = computed(() => {
             :data-sounding="sounding ? '1' : '0'" @click="togglePlay"><Icon :name="buttonPlaying ? 'pause' : 'play'" :size="24" /></button>
           <!-- Säädöt, the loop and the press menu wait for the piano too: what they set goes to the piano,
                and the piano's own start would put the opening settings back over a change (#192 helpers). -->
-          <button type="button" class="settings" :class="{ on: sheetOpen }" :aria-expanded="sheetOpen" :disabled="!soundReady"
+          <button type="button" class="settings" :class="{ on: sheetOpen, listening: micOn }" :aria-expanded="sheetOpen" :disabled="!soundReady"
             :aria-label="sheetOpen ? t.closeSettings : t.settings" @click="sheetOpen = !sheetOpen">
             <Icon :name="sheetOpen ? 'close' : 'more'" :size="22" />
             <span v-if="showSungDot && !sheetOpen" class="sung-dot" data-testid="sung-dot"></span></button>
