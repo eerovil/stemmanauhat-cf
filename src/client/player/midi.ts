@@ -62,7 +62,7 @@ export class MidiPlayer {
    * the old one; while paused the position the singer chose is the truth.
    */
   private position = 0;
-  private readonly meter: AnalyserNode;
+  readonly meter: AnalyserNode;
   private readonly samples = new Float32Array(1024);
   /** The notes left out of the song now playing (unison.ts). */
   private gone = new Map<UnisonNote, UnisonNote>();

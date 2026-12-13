@@ -13,7 +13,8 @@ import { LockScreen } from "../player/lock-screen";
 import { DEFAULT_PIVOT, OCTAVE_DB, type Pivot } from "../player/balance";
 import type { SungPlayer } from "../player/sung";
 import type { ConcertPlayer } from "../player/concert";
-import { mapLoop, mapTime } from "../player/timeline";
+import { writtenKey, type Notes } from "../player/unison";
+import { hintTime, mapLoop, mapTime } from "../player/timeline";
 import { focusOf, keepChoirPart, partLabel, staffOf, startingPart, visibleStaves } from "../player/part";
 import { SlidingPieces } from "../player/slide";
 import { DEFAULT_OTHERS, gainOf } from "../player/mix";
@@ -267,15 +268,29 @@ watch([myPart, passes], () => trace?.reset(passes.value));
 
 let entrances: MidiPlayer["entrances"] = [];
 let cue: { position: number; end: number; deadline: number } | null = null;
-const mic = useMicrophone(() => mixer?.audioContext ?? null, enableMic, () => {
+const mic = useMicrophone(() => mixer?.audioContext ?? null, () => mixer && ("meter" in mixer ? mixer.meter : mixer.audio), enableMic, () => {
   finishCue();
   trace?.pause();
 });
 const { active: micOn, error: micError } = mic;
 
+let hints: Notes | null = null;
+function readPitch(aligned: number, fresh: boolean) {
+  return mic.read(fresh, () => {
+    if (!hints || !timing || !scoreTiming) return null;
+    const time = hintTime(timing, passes.value, scoreTiming, scorePasses, aligned);
+    return time === null ? null : writtenKey(hints, myPart.value, time);
+  });
+}
+
 function enableMic() {
   if (!trace && traceLayer.value && traceHead.value) {
     trace = new PitchTrace(scoreXml, traceLayer.value, traceHead.value);
+    const current = song.value!;
+    void import("../player/sung")
+      .then(({ loadNotes }) => loadNotes(current.base + "score.mid", current.parts.map(p => p.name), undefined, true))
+      .then(notes => { if (!gone && current === song.value) hints = notes; })
+      .catch(() => { /* Keep using the microphone without score hints. */ });
     scoreXml = "";
     trace.reset(passes.value);
   }
@@ -979,7 +994,7 @@ function tick(frameTime: number) {
   scoreMoving = (running || tail) && (!audioDelay.value || heard !== lastHeard);
   lastHeard = heard;
   const t = drag?.moved ? drag.t : heard;
-  trace?.follow(score, timing, ownStaff.value, t, playRate.value, frameTime, micOn.value && running && !drag?.moved ? mic.read : null);
+  trace?.follow(score, timing, ownStaff.value, t, playRate.value, frameTime, micOn.value && running && !drag?.moved ? readPitch : null);
   // The time and the progress bar show tenths at most: updating them every frame
   // re-rendered the controls 60 times a second, which a phone feels.
   const shown = Math.round(t * 10) / 10;

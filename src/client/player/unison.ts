@@ -78,6 +78,51 @@ export function findNotes(midi: BasicMIDI, partChannels: number[][]): Notes {
   return { parts, unisons: [...byStart.values()].filter((u) => u.length > 1) };
 }
 
+/** Unlike playback, a pitch hint cannot guess a part from track order.
+ * findNotes indexes by channel, so even an unnamed track can collide. */
+export function pitchNotes(midi: BasicMIDI, names: string[]): Notes {
+  const normalize = (s: string) => s.trim().toLowerCase();
+  const parts = names.map(normalize);
+  const tracks = midi.tracks.map((track, index) => {
+    const channels = new Set<number>();
+    for (const e of track.events) {
+      const kind = e.statusByte & 0xf0;
+      if (kind === NOTE_ON || kind === NOTE_OFF) channels.add(e.statusByte & 0x0f);
+    }
+    // BasicMIDI leaves track zero unnamed even when it contains notes
+    // and a track-name event. Do not infer its identity from track order.
+    const labels = track.events.filter(e => e.statusByte === 0x03);
+    const name = labels.length === 1 ? new TextDecoder().decode(labels[0]!.data).replace(/\0+$/, "") : "";
+    return { index, name: normalize(name), channels };
+  }).filter(t => t.channels.size);
+  const owners = parts.map(name => {
+    if (!name || parts.indexOf(name) !== parts.lastIndexOf(name)) return;
+    const matches = tracks.filter(t => t.name === name);
+    if (matches.length !== 1) return;
+    const track = matches[0]!;
+    if (tracks.some(t => t !== track && [...track.channels].some(c => t.channels.has(c)))) return;
+    return track;
+  });
+  const notes = findNotes(midi, owners.map(t => t ? [...t.channels] : []));
+  notes.parts.forEach((list, i) => {
+    if (list.some(n => n.track !== owners[i]?.index || !Number.isFinite(n.start)
+      || !Number.isFinite(n.end) || n.start < 0 || n.end <= n.start)) notes.parts[i] = [];
+  });
+  return notes;
+}
+
+export function writtenKey(notes: Notes, part: number, time: number): number | null {
+  let key: number | null = null;
+  for (const n of notes.parts[part] ?? []) {
+    if (n.start > time) break;
+    if (time < n.end) {
+      if (key !== null && n.key !== key) return null;
+      key = n.key;
+    }
+  }
+  return key;
+}
+
 /**
  * What each sung part sings, from the song's words.json (written by sing-song,
  * eerovil/eeron-omat-taskit#110), in the parts' order: for every note it sings,

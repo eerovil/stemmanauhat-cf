@@ -186,3 +186,162 @@ test.describe("Firefox on Android with a moving score", () => {
     await expect(page.locator(".movers > .pitch-trace path").first()).toHaveAttribute("d", /L/);
   });
 });
+
+test("the louder of two simultaneous tones drives the line with local playback cancellation", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async options => {
+      const constraints = options?.audio as MediaTrackConstraints;
+      if (constraints?.echoCancellation !== true || !constraints.noiseSuppression || constraints.autoGainControl) throw Error();
+      const audio = new AudioContext();
+      const output = audio.createMediaStreamDestination();
+      const add = (frequency: number, volume: number) => {
+        const tone = audio.createOscillator(), gain = audio.createGain();
+        tone.frequency.value = frequency;
+        gain.gain.value = volume;
+        tone.connect(gain).connect(output);
+        tone.start();
+        return gain.gain;
+      };
+      const low = add(196, .2), high = add(294, 0);
+      window.addEventListener("piano", () => { high.value = .1; });
+      window.addEventListener("swap", () => { high.value = .2; low.value = .1; });
+      window.addEventListener("rest", () => { high.value = 0; low.value = .007; });
+      await audio.resume();
+      const track = output.stream.getAudioTracks()[0]!;
+      Object.defineProperty(track, "getCapabilities", { value: () => ({ echoCancellation: [false, true, "all"] }) });
+      track.applyConstraints = async value => {
+        document.body.dataset.cancel = String(value?.echoCancellation);
+        // Even a device that advertises the mode can fail to apply it.
+        throw new DOMException("Unsupported");
+      };
+      return output.stream;
+    };
+  });
+  await open(page);
+  await page.locator("button.play").click();
+  await page.locator("button.mic").click();
+  await expect(page.locator("body")).toHaveAttribute("data-cancel", "all");
+  await page.locator("button.settings").click();
+  const head = page.locator(".pitch-trace circle");
+  await expect(head).toHaveAttribute("visibility", "visible");
+  const y = Number(await head.getAttribute("cy"));
+  const x = Number(await head.getAttribute("cx"));
+  await page.evaluate(() => window.dispatchEvent(new Event("piano")));
+  await expect.poll(async () => Number(await head.getAttribute("cx"))).toBeGreaterThan(x + 16);
+  expect(Math.abs(Number(await head.getAttribute("cy")) - y)).toBeLessThan(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("swap")));
+  await expect.poll(async () => Number(await head.getAttribute("cy"))).toBeLessThan(y - 5);
+  await page.evaluate(() => window.dispatchEvent(new Event("rest")));
+  await expect(head).toHaveAttribute("visibility", "hidden", { timeout: 1000 });
+});
+
+test("concert leakage stays hidden until a louder singer joins on the same note", async ({ page }) => {
+  await page.addInitScript(() => {
+    const audio = new AudioContext();
+    const tone = audio.createOscillator(), gain = audio.createGain();
+    const backing = audio.createMediaStreamDestination(), input = audio.createMediaStreamDestination();
+    tone.frequency.value = 196;
+    tone.connect(backing);
+    gain.gain.value = .04;
+    tone.connect(gain).connect(input);
+    tone.start();
+    Object.defineProperty(HTMLMediaElement.prototype, "captureStream", { value() {
+      document.body.dataset.reference = "live";
+      return backing.stream;
+    } });
+    navigator.mediaDevices.getUserMedia = async () => {
+      await audio.resume();
+      return input.stream;
+    };
+    window.addEventListener("sing", () => { gain.gain.value = .4; });
+    window.addEventListener("check", () => {
+      document.body.dataset.reference = backing.stream.getAudioTracks()[0]!.readyState;
+    });
+  });
+  await page.goto("/c/public/kokeilu");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const settings = page.locator("button.settings");
+  await settings.click();
+  await page.getByRole("button", { name: "Konsertti", exact: true }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.locator("details.advanced summary").click();
+  await page.locator("button.mic").click();
+  await settings.click();
+  await page.locator("button.play").click();
+  await expect(page.locator("body")).toHaveAttribute("data-reference", "live");
+  await expect.poll(async () => Number(await page.locator("input.progress").inputValue())).toBeGreaterThan(1.5);
+  const head = page.locator(".pitch-trace circle");
+  await expect(head).toHaveAttribute("visibility", "hidden");
+  await page.evaluate(() => window.dispatchEvent(new Event("sing")));
+  await expect(head).toHaveAttribute("visibility", "visible");
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new Event("check"));
+  });
+  await expect(page.locator("body")).toHaveAttribute("data-reference", "ended");
+});
+
+test("a missing hint file leaves the live microphone working and is requested only once on activation", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext();
+      const output = audio.createMediaStreamDestination();
+      const tone = audio.createOscillator();
+      tone.frequency.value = 196;
+      tone.connect(output);
+      tone.start();
+      await audio.resume();
+      return output.stream;
+    };
+  });
+  await open(page);
+  await expect(gains(page)).toHaveAttribute("data-player", "midi");
+  let loads = 0;
+  await page.route("**/score.mid*", route => {
+    loads++;
+    return route.fulfill({ status: 404 });
+  });
+  await page.locator("button.play").click();
+  const mic = page.locator("button.mic");
+  expect(loads).toBe(0);
+  await mic.click();
+  await expect.poll(() => loads).toBe(1);
+  const head = page.locator(".pitch-trace circle");
+  await expect(head).toHaveAttribute("visibility", "visible");
+  await mic.click();
+  await expect(head).toHaveAttribute("visibility", "hidden");
+  await mic.click();
+  await expect(head).toHaveAttribute("visibility", "visible");
+  expect(loads).toBe(1);
+});
+
+test("the written tenor breaks a fifth tie but a clear higher note still moves the line", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext();
+      const output = audio.createMediaStreamDestination();
+      const low = audio.createGain();
+      low.connect(output);
+      for (const [hz, volume] of [[330, .22], [495, .4], [660, .16]] as const) {
+        const tone = audio.createOscillator(), gain = audio.createGain();
+        tone.frequency.value = hz;
+        gain.gain.value = volume;
+        tone.connect(gain).connect(hz === 495 ? output : low);
+        tone.start();
+      }
+      window.addEventListener("clear-note", () => { low.gain.value = 0; });
+      await audio.resume();
+      return output.stream;
+    };
+  });
+  await open(page);
+  await page.locator("button.play").click();
+  await page.locator("button.mic").click();
+  await page.locator("button.settings").click();
+  const head = page.locator(".pitch-trace circle");
+  await expect(head).toHaveAttribute("visibility", "visible");
+  const y = Number(await head.getAttribute("cy"));
+  await page.evaluate(() => window.dispatchEvent(new Event("clear-note")));
+  await expect.poll(async () => Number(await head.getAttribute("cy"))).toBeLessThan(y - 5);
+});

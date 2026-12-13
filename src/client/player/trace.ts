@@ -54,9 +54,10 @@ export class PitchTrace {
   }
 
   follow(score: Score, timing: Timing, staff: number, time: number, rate: number,
-    frame: number, read: (() => number | null) | null) {
+    frame: number, read: ((aligned: number, fresh: boolean) => number | null) | null) {
     const run = this.runAt(time);
     if (run !== this.run) {
+      this.pause();
       this.run = run;
       this.redraw(score, timing, staff);
     }
@@ -69,13 +70,14 @@ export class PitchTrace {
     // The singer heard the score 300 ms before the analyser reports the pitch.
     const aligned = time - .3 * rate;
     if (aligned < 0 || this.runAt(aligned) !== run) return;
-    if (!this.drawing || (this.samples.at(-1)?.time ?? 0) > aligned + .05) {
+    const fresh = !this.drawing || (this.samples.at(-1)?.time ?? 0) > aligned + .05;
+    if (fresh) {
       while (this.samples.length && this.samples.at(-1)!.time >= aligned) this.samples.pop();
       this.samples.push({ time: aligned, key: null });
       this.redraw(score, timing, staff);
       this.drawing = true;
     }
-    const sample = { time: aligned, key: read() };
+    const sample = { time: aligned, key: read(aligned, fresh) };
     this.samples.push(sample);
     this.plot(sample, score, timing, staff);
   }
