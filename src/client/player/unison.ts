@@ -89,7 +89,11 @@ export function pitchNotes(midi: BasicMIDI, names: string[]): Notes {
       const kind = e.statusByte & 0xf0;
       if (kind === NOTE_ON || kind === NOTE_OFF) channels.add(e.statusByte & 0x0f);
     }
-    return { index, name: normalize(track.name), channels };
+    // BasicMIDI leaves track zero unnamed even when it contains notes
+    // and a track-name event. Do not infer its identity from track order.
+    const labels = track.events.filter(e => e.statusByte === 0x03);
+    const name = labels.length === 1 ? new TextDecoder().decode(labels[0]!.data).replace(/\0+$/, "") : "";
+    return { index, name: normalize(name), channels };
   }).filter(t => t.channels.size);
   const owners = parts.map(name => {
     if (!name || parts.indexOf(name) !== parts.lastIndexOf(name)) return;
