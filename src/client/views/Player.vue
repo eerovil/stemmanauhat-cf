@@ -257,6 +257,7 @@ const loopGuard = new LoopGuard();
 /** How many times the loop has started over (on the dock for tests: it changes with no frames drawn). */
 const loopStarts = ref(0);
 
+const traceSvg = ref<SVGSVGElement | null>(null);
 const traceLayer = ref<SVGGElement | null>(null);
 const traceHead = ref<SVGCircleElement | null>(null);
 let scoreXml = "";
@@ -1104,8 +1105,7 @@ function scrollTo(t: number) {
     pieces.build(score.version, scoreBox.value?.querySelector("svg:not(.highlights)") ?? null, wrap);
     // Until the pieces are drawn the line moves itself, below.
     if (pieces.ready(score.version)) {
-      if (cursor.value && cursor.value.parentElement !== pieces.movers) pieces.movers.appendChild(cursor.value);
-      if (loopLayer.value && loopLayer.value.parentElement !== pieces.movers) pieces.movers.appendChild(loopLayer.value);
+      moveOverlays(pieces.movers);
       score.highlightInto(pieces.movers);
       wrap.style.transform = "";
       wrap.style.willChange = "auto";
@@ -1114,8 +1114,18 @@ function scrollTo(t: number) {
         t, scoreMoving && !drag?.moved, playRate.value);
       return;
     }
+    // During a rebuild the visible SVG moves with the wrap again.
+    moveOverlays(wrap);
   }
   wrap.style.transform = `translate3d(${-offset}px, ${-vertical}px, 0)`;
+}
+
+/** These overlays all use the same coordinates relative to the drawn score. */
+function moveOverlays(target: HTMLElement) {
+  if (cursor.value?.parentElement === target) return;
+  for (const layer of [loopLayer.value, traceSvg.value, cursor.value]) {
+    if (layer) target.appendChild(layer);
+  }
 }
 
 /** Back from moving pieces to the drawn score (the page view). */
@@ -1124,8 +1134,7 @@ function leavePieces(wrap: HTMLElement | null) {
   pieces.stop();
   score?.highlightInto(null);
   if (wrap) wrap.style.willChange = "";
-  if (wrap && cursor.value && cursor.value.parentElement !== wrap) wrap.appendChild(cursor.value);
-  if (wrap && loopLayer.value && loopLayer.value.parentElement !== wrap) wrap.insertBefore(loopLayer.value, cursor.value ?? null);
+  if (wrap) moveOverlays(wrap);
 }
 
 /**
@@ -2024,7 +2033,7 @@ const pressBubbleStyle = computed(() => {
                 @pointerdown="onHandleDown(w, $event)" @click.stop><span class="grip"></span><span v-if="w === 'mid'" class="arrows">‹ ›</span></div>
             </template>
           </div>
-          <svg class="pitch-trace" width="1" height="1" aria-hidden="true">
+          <svg ref="traceSvg" class="pitch-trace" width="1" height="1" aria-hidden="true">
             <g ref="traceLayer" fill="none" stroke="#dc4a08" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
             <circle ref="traceHead" visibility="hidden" r="4.3" fill="#dc4a08" stroke="white" stroke-width="1.5"/>
           </svg>

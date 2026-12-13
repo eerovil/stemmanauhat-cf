@@ -143,3 +143,46 @@ test("390px phone keeps the newest mic request live through playback and resets 
   await page.locator("details.advanced summary").click();
   await expect(mic).toHaveAttribute("aria-pressed", "false");
 });
+
+test.describe("Firefox on Android with a moving score", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0",
+    viewport: { width: 390, height: 844 } });
+
+  test("the sung line moves with the notes and returns to the page in Oma", async ({ page }) => {
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const audio = new AudioContext();
+        const output = audio.createMediaStreamDestination();
+        const tone = audio.createOscillator();
+        tone.frequency.value = 196;
+        tone.connect(output);
+        tone.start();
+        await audio.resume();
+        return output.stream;
+      };
+    });
+    await open(page);
+    const play = page.locator("button.play");
+    await play.click();
+    await expect(play).toHaveAttribute("data-sounding", "1");
+    await page.locator("button.mic").click();
+    await page.locator("button.settings").click();
+    await expect(page.locator(".pitch-trace path").first()).toHaveAttribute("d", /L/);
+    // Compare the same point on the trace to the first score tile as both slide left.
+    const positions = () => page.evaluate(() => {
+      const tile = document.querySelector(".score-pieces .piece")!.getBoundingClientRect();
+      const svg = document.querySelector(".pitch-trace")!.getBoundingClientRect();
+      return { x: tile.x, delta: svg.x - tile.x };
+    });
+    const start = await positions();
+    await expect.poll(async () => (await positions()).x).toBeLessThan(start.x - 40);
+    expect(Math.abs((await positions()).delta - start.delta)).toBeLessThan(2);
+    await play.click();
+    await page.locator("button.settings").click();
+    const staves = page.getByRole("group", { name: "Viivastot" });
+    await staves.getByRole("button", { name: "Oma" }).click();
+    await expect(page.locator(".score-wrap > .pitch-trace path").first()).toHaveAttribute("d", /L/);
+    await staves.getByRole("button", { name: "Kaikki" }).click();
+    await expect(page.locator(".movers > .pitch-trace path").first()).toHaveAttribute("d", /L/);
+  });
+});
