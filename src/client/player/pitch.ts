@@ -1,6 +1,6 @@
 /** Pick the strongest family of harmonics, so two different notes do not
  * create a third, lower pitch at their common period. Input is Web Audio dB. */
-export function pitch(db: Float32Array, binHz: number, floor = -60): number | null {
+export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: number, level: number) => boolean): number | null {
   const peaks: { hz: number; power: number }[] = [];
   let total = 0;
   for (let i = 1; i < db.length - 1 && i * binHz <= 4200; i++) {
@@ -13,21 +13,35 @@ export function pitch(db: Float32Array, binHz: number, floor = -60): number | nu
     // Interpolate the top of a Blackman-windowed peak between FFT bins.
     const delta = .5 * (left - right) / (left + right - 2 * level);
     const hz = (i + (Number.isFinite(delta) ? delta : 0)) * binHz;
-    if (hz >= 64) peaks.push({ hz, power });
+    if (hz >= 64 && !echo?.(hz, level)) peaks.push({ hz, power });
   }
 
+  // A phone can attenuate the fundamental so much that only its overtones
+  // survive. Test candidate roots below the strongest peaks as well.
   let best = 0, frequency = 0;
-  for (const root of peaks) {
-    if (root.hz > 1050) break;
-    let score = root.power;
-    for (const peak of peaks) {
-      const n = Math.round(peak.hz / root.hz);
-      if (n < 2 || n > 6) continue;
-      if (Math.abs(peak.hz - n * root.hz) > Math.max(binHz * .6, peak.hz * .015)) continue;
-      // A faint subharmonic should not steal a louder note an octave above.
-      score += Math.min(peak.power, root.power * 5) * .8;
+  peaks.sort((a, b) => b.power - a.power);
+  for (const peak of peaks.slice(0, 8)) {
+    for (let divisor = 1; divisor <= 5; divisor++) {
+      const hz = peak.hz / divisor;
+      if (hz < 64 || hz > 1050) continue;
+      let energy = 0, weighted = 0, mask = 0, fundamental = 0, strongest = 0;
+      for (const p of peaks) {
+        if (p.power < peak.power * .008) break;
+        const n = Math.round(p.hz / hz);
+        if (n < 1 || n > 8 || mask & (1 << n)) continue;
+        if (Math.abs(p.hz - n * hz) > Math.max(binHz * .55, p.hz * .016)) continue;
+        mask |= 1 << n;
+        if (n === 1) fundamental = p.power;
+        strongest = Math.max(strongest, p.power);
+        energy += p.power;
+        weighted += p.power * p.hz / n;
+      }
+      // Require consecutive harmonics for an inferred bass note. Two
+      // independent notes a fifth apart also fit harmonics 2 and 3.
+      if (fundamental < strongest * .015 && !(mask & (mask >> 1) & (mask >> 2))) continue;
+      const score = energy * (divisor === 1 ? 1 : .94);
+      if (score > best) { best = score; frequency = weighted / energy; }
     }
-    if (score > best) { best = score; frequency = root.hz; }
   }
   // Reject diffuse noise and quiet rooms. A single tone spreads across several bins.
   if (!frequency || best < total * .12 || best < 10 ** (floor / 10)) return null;
@@ -39,16 +53,27 @@ export function pitch(db: Float32Array, binHz: number, floor = -60): number | nu
 export class VoiceLevel {
   private peak = -Infinity;
   private time = 0;
+  private last: number | null = null;
+  private pending: number | null = null;
 
-  read(db: Float32Array, binHz: number, now: number) {
+  read(db: Float32Array, binHz: number, now: number, echo?: (hz: number, level: number) => boolean) {
+    if (now - this.time > .15) this.last = this.pending = null;
     this.peak -= 12 * (now - this.time);
     this.time = now;
-    const key = pitch(db, binHz, Math.max(-60, this.peak - 16));
+    const key = pitch(db, binHz, Math.max(-60, this.peak - 16), echo);
     if (key !== null) {
       for (let i = Math.ceil(64 / binHz); i * binHz <= 1050 && i < db.length; i++) {
         this.peak = Math.max(this.peak, db[i]!);
       }
     }
+    // A single burst of a higher harmonic should not draw a stray dot.
+    if (key !== null && this.last !== null && Math.abs(key - this.last) > 8 &&
+        (this.pending === null || Math.abs(key - this.pending) > 1)) {
+      this.pending = key;
+      return null;
+    }
+    this.pending = null;
+    this.last = key;
     return key;
   }
 }

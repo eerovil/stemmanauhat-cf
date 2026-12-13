@@ -47,7 +47,7 @@ export class FilePlayer {
     this.request();
   }
   private remix: number | undefined;
-  private readonly audio = new Audio();
+  readonly audio = new Audio();
 
   private constructor(private readonly worker: Worker, private readonly count: number) {
     this.audio.preload = "auto";

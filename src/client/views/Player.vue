@@ -267,7 +267,7 @@ watch([myPart, passes], () => trace?.reset(passes.value));
 
 let entrances: MidiPlayer["entrances"] = [];
 let cue: { position: number; end: number; deadline: number } | null = null;
-const mic = useMicrophone(() => mixer?.audioContext ?? null, enableMic, () => {
+const mic = useMicrophone(() => mixer?.audioContext ?? null, () => mixer && ("meter" in mixer ? mixer.meter : mixer.audio), enableMic, () => {
   finishCue();
   trace?.pause();
 });

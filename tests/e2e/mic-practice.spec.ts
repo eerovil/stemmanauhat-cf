@@ -234,3 +234,50 @@ test("the louder of two simultaneous tones drives the line with local playback c
   await page.evaluate(() => window.dispatchEvent(new Event("rest")));
   await expect(head).toHaveAttribute("visibility", "hidden", { timeout: 1000 });
 });
+
+test("concert leakage stays hidden until a louder singer joins on the same note", async ({ page }) => {
+  await page.addInitScript(() => {
+    const audio = new AudioContext();
+    const tone = audio.createOscillator(), gain = audio.createGain();
+    const backing = audio.createMediaStreamDestination(), input = audio.createMediaStreamDestination();
+    tone.frequency.value = 196;
+    tone.connect(backing);
+    gain.gain.value = .04;
+    tone.connect(gain).connect(input);
+    tone.start();
+    Object.defineProperty(HTMLMediaElement.prototype, "captureStream", { value() {
+      document.body.dataset.reference = "live";
+      return backing.stream;
+    } });
+    navigator.mediaDevices.getUserMedia = async () => {
+      await audio.resume();
+      return input.stream;
+    };
+    window.addEventListener("sing", () => { gain.gain.value = .4; });
+    window.addEventListener("check", () => {
+      document.body.dataset.reference = backing.stream.getAudioTracks()[0]!.readyState;
+    });
+  });
+  await page.goto("/c/public/kokeilu");
+  await choosePartIfAsked(page, "Tenori");
+  await page.getByRole("button", { name: "Selvä" }).click();
+  const settings = page.locator("button.settings");
+  await settings.click();
+  await page.getByRole("button", { name: "Konsertti", exact: true }).click();
+  await expect(gains(page)).toHaveAttribute("data-player", "concert");
+  await page.locator("details.advanced summary").click();
+  await page.locator("button.mic").click();
+  await settings.click();
+  await page.locator("button.play").click();
+  await expect(page.locator("body")).toHaveAttribute("data-reference", "live");
+  await expect.poll(async () => Number(await page.locator("input.progress").inputValue())).toBeGreaterThan(1.5);
+  const head = page.locator(".pitch-trace circle");
+  await expect(head).toHaveAttribute("visibility", "hidden");
+  await page.evaluate(() => window.dispatchEvent(new Event("sing")));
+  await expect(head).toHaveAttribute("visibility", "visible");
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new Event("check"));
+  });
+  await expect(page.locator("body")).toHaveAttribute("data-reference", "ended");
+});

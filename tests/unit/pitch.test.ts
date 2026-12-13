@@ -44,3 +44,21 @@ it("places key signature notes on the same step, including across octaves", () =
   expect(degree(59, scaleOf(-7))).toBe(28);
   expect(degree(60, scaleOf(7))).toBe(27);
 });
+
+it("finds a bass fundamental behind stronger overtones even when playback hides the root", () => {
+  const bass = spectrum([110, -48], [220, -20], [330, -25], [440, -26]);
+  expect(pitch(bass, 2, -60, hz => hz < 150)).toBeCloseTo(45, 1);
+  expect(pitch(bass, 2, -60, () => true)).toBeNull();
+  expect(pitch(spectrum([220, -20], [330, -26]), 2)).toBeCloseTo(57, 1);
+});
+
+it("drops a brief octave spike but follows a sustained leap and a fresh start", () => {
+  const voice = new VoiceLevel();
+  const low = spectrum([110, -20]), high = spectrum([220, -20]);
+  expect(voice.read(low, 2, 0)).toBeCloseTo(45, 1);
+  expect(voice.read(high, 2, .04)).toBeNull();
+  expect(voice.read(low, 2, .08)).toBeCloseTo(45, 1);
+  expect(voice.read(high, 2, .12)).toBeNull();
+  expect(voice.read(high, 2, .16)).toBeCloseTo(57, 1);
+  expect(voice.read(low, 2, 2)).toBeCloseTo(45, 1);
+});

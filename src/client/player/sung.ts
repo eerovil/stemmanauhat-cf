@@ -44,7 +44,7 @@ export class SungPlayer {
   private balance: { octaveDb: number; pivot: Pivot } = { octaveDb: OCTAVE_DB, pivot: DEFAULT_PIVOT };
   private volumes: number[] = [];
   private readonly count: number;
-  private readonly meter: AnalyserNode;
+  readonly meter: AnalyserNode;
   private readonly samples = new Float32Array(1024);
   readonly duration: number;
 

@@ -9,7 +9,7 @@ export class ConcertPlayer {
   private wanted = false;
   /** The recording position while paused or before it has loaded. */
   private position = 0;
-  private readonly audio = new Audio();
+  readonly audio = new Audio();
   private clock: AudioContext | null = null;
 
   private constructor(private readonly parts: number) {
