@@ -189,3 +189,16 @@ it("does not recover a quiet family below 12 percent or fade into playback", asy
   rig.peaks = [[196, -65], [392, -78]];
   for (let i = 5; i < 15; i++) expect(read(i * .04, 67)).toBeNull();
 });
+
+it("recovers a steady quiet voice under a louder excluded playback peak", async () => {
+  for (const concert of [true, false]) {
+    const { rig, read } = await setup(concert);
+    const hz = concert ? 146 : 262;
+    rig.backing = [[220, -20]];
+    rig.peaks = [[220, -63], [hz, -70]];
+    expect(read(0)).toBeNull();
+    for (let i = 1; i < 8; i++) expect(read(i * .04)).toBeCloseTo(69 + 12 * Math.log2(hz / 440), 2);
+    rig.peaks = [[220, -63]];
+    expect(read(.32)).toBeNull();
+  }
+});

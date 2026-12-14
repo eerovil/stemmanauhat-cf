@@ -302,3 +302,16 @@ it("allows a real bass descent even when the previous octave remains audible", (
     expect(bass.read(key, t, mix, 2, -55, spectrum([146, -62]), 2, () => null, () => false)).toBe(key);
   }
 });
+
+it("checks quiet peaks at their interpolated frequency and needs a sharp survivor", () => {
+  const db = spectrum([144, -88], [146, -70], [148, -76]);
+  const level = new VoiceLevel();
+  const voice = new QuietVoice();
+  const echo = (hz: number) => hz <= 146;
+  const read = (t: number) => voice.read(null, t, level, db, 2, echo, () => pitch(db, 2, level.quietFloor, echo));
+  expect(read(0)).toBeNull();
+  expect(read(.04)).toBeCloseTo(69 + 12 * Math.log2(146.5 / 440), 3);
+  db[75] = -75; db[76] = -75; db[77] = -75;
+  expect(pitch(db, 2, level.quietFloor, echo)).not.toBeNull();
+  expect(read(.08)).toBeNull();
+});

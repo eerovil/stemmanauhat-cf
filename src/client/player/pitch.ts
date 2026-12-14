@@ -195,15 +195,16 @@ export class QuietVoice {
     this.previous = quiet;
     this.time = now;
     if (quiet === null || this.count < 2) return null;
-    let peak = 0;
-    for (let i = 1; i < db.length && i * bin <= 4200; i++) {
-      if (db[i]! > db[peak]!) peak = i;
+    let strongest = -Infinity;
+    for (let i = 2; i + 2 < db.length && i * bin <= 4200; i++) {
+      const value = db[i]!;
+      if (!(value > strongest && value > db[i-1]! && value >= db[i+1]! &&
+          value >= Math.max(db[i-2]!, db[i+2]!) + 6)) continue;
+      const hz = peakHz(db, i, bin);
+      if (hz >= 64 && !echo(hz, value) && !echo(hz, value, true, true)) strongest = value;
     }
-    const sharp = (i: number) => i >= 2 && i + 2 < db.length &&
-      db[i]! > db[i-1]! && db[i]! >= db[i+1]! &&
-      db[i]! >= Math.max(db[i-2]!, db[i+2]!) + 6 && !echo(i * bin, db[i]!, true, true);
-    if (this.count === 2 && db[peak]! < level.quietFloor + 12) return null;
-    if (db[peak]! >= level.baseline || !sharp(peak) || echo(peak * bin, db[peak]!)) return null;
+    if (strongest === -Infinity || strongest >= level.baseline) return null;
+    if (this.count === 2 && strongest < level.quietFloor + 12) return null;
     return quiet;
   }
 }
