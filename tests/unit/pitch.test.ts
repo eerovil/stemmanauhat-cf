@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { SustainedBass, followPair, ConcertBleed, concertPitch, degree, FadingNote, playbackLeak, pitch, QuietVoice, SoftPartials, scaleOf, VoiceLevel } from "../../src/client/player/pitch";
+import { SustainedBass, ConcertBleed, degree, FadingNote, playbackLeak, pitch, QuietVoice, SoftPartials, scaleOf, VoiceLevel } from "../../src/client/player/pitch";
 
 // Web Audio spectra in dB. The browser test also exercises the FFT with real oscillators.
 function spectrum(...peaks: [number, number][]) {
@@ -115,48 +115,19 @@ it("keeps raw playback in both level gates and never lets one burst confirm a fa
   expect(level.read(db, 2, 1.16, undefined, () => 43)).toBeCloseTo(43, 1);
 });
 
-it("can hear a filtered octave from quiet odd partials without snapping to the score", () => {
-  const db = spectrum([178,-76], [356,-45], [534,-71]);
-  const measured = 69 + 12 * Math.log2(178 / 440);
-  expect(pitch(db, 2, -60, undefined, () => 53)).toBeCloseTo(measured, 2);
-  expect(pitch(db, 2, -60, undefined, () => 50)).toBeCloseTo(measured + 12, 2);
-  expect(pitch(db, 2, -60, hz => hz === 178, () => 53)).toBeCloseTo(measured + 12, 2);
-  expect(pitch(db, 2, -60, () => true, () => 53)).toBeNull();
-  const voice = new VoiceLevel();
-  expect(voice.read(db, 2, 0, undefined, () => 53)).toBeCloseTo(measured, 2);
-  const sparse = spectrum([356,-45], [534,-71]);
-  expect(voice.read(sparse, 2, .04, undefined, () => 53)).toBeNull();
-  expect(voice.read(sparse, 2, .08, undefined, () => 53)).toBeCloseTo(measured + 12, 2);
-  expect(voice.read(sparse, 2, .24, undefined, () => 53)).toBeCloseTo(measured + 12, 2);
-  const clear = spectrum([356,-45]);
-  expect(voice.read(db, 2, 1, undefined, () => 53)).toBeCloseTo(measured, 2);
-  expect(voice.read(clear, 2, 1.04, undefined, () => 53)).toBeNull();
-  expect(voice.read(clear, 2, 1.08, undefined, () => 53)).toBeCloseTo(measured + 12, 2);
-});
-
-it("keeps the playback veto for notes but needs a recurring peak to veto a quiet octave clue", () => {
-  const db = spectrum([178,-76], [356,-45], [534,-71]);
-  const history = [0, .04, .08].map(time => ({ time, db: spectrum([180,-28], [532,-32]) }));
-  const echo = (hz: number, level: number, quiet?: boolean) =>
-    playbackLeak(history, 2, .08, hz, level, quiet);
-  expect(echo(178, -76)).toBe(true);
-  expect(pitch(db, 2, -60, echo, () => 53)).toBeCloseTo(53.33, 1);
-  for (const frame of history) frame.db = spectrum([178,-28]);
-  expect(pitch(db, 2, -60, echo, () => 53)).toBeCloseTo(65.33, 1);
-  expect(playbackLeak(history, 2, .4, 178, -76, true)).toBe(false);
-  expect(playbackLeak(history, 2, .4, 178, -76)).toBe(true);
-  expect(pitch(spectrum([178,-60]), 2, -60, echo, () => 53)).toBeNull();
-});
-
-it("keeps the measured bass when concert suppression leaves its second or third harmonic", () => {
-  expect(concertPitch(63.9, 51.9, 52)).toBe(51.9);
-  expect(concertPitch(70.9, 51.9, 52)).toBe(51.9);
-  expect(concertPitch(null, 51.9, 52)).toBeNull();
-  expect(concertPitch(64, null, 52)).toBe(64);
-  expect(concertPitch(64, 64, 52)).toBe(64);
-  expect(concertPitch(64, 52, null)).toBe(64);
-  expect(concertPitch(64, 52, 64)).toBe(64);
-  expect(concertPitch(59, 52, 52)).toBe(59);
+it("never lets weak odd peaks turn a clear upper note into written bass", () => {
+  for (const hint of [53, 50, null]) for (const odd of [-71, -68]) {
+    const db = spectrum([178,-76], [356,-45], [534,odd]);
+    const measured = 69 + 12 * Math.log2(356 / 440);
+    const written = () => hint;
+    expect(pitch(db, 2, -60, undefined, written)).toBeCloseTo(measured, 2);
+    expect(pitch(db, 2, -60, hz => hz === 178, written)).toBeCloseTo(measured, 2);
+    expect(pitch(db, 2, -60, () => true, written)).toBeNull();
+    const voice = new VoiceLevel();
+    for (const t of [0, .04, .08, .24]) {
+      expect(voice.read(db, 2, t, undefined, written)).toBeCloseTo(measured, 2);
+    }
+  }
 });
 
 it("follows a fading pitch for at most 250 ms and never starts from quiet sound", () => {
@@ -192,8 +163,8 @@ it("recovers a steady weak voice, rejecting silence, gaps and sustained playback
   const voice = new VoiceLevel();
   const stable = (db: Float32Array, echo: Parameters<typeof pitch>[3], hint: number | null, end = .08) => {
     const q = new QuietVoice();
-    for (const time of [0, .04]) expect(q.read(null, time, voice, db, 2, echo, hint)).toBeNull();
-    return q.read(null, end, voice, db, 2, echo, hint);
+    for (const time of [0, .04]) expect(q.read(null, time, voice, db, 2, echo, () => pitch(db, 2, voice.quietFloor, echo, () => hint))).toBeNull();
+    return q.read(null, end, voice, db, 2, echo, () => pitch(db, 2, voice.quietFloor, echo, () => hint));
   };
   const faint = spectrum([110, -79], [220, -83]);
   expect(stable(faint, () => false, 50)).toBeCloseTo(45, 1);
@@ -214,7 +185,7 @@ it("adapts to mic gain and raises the quiet cutoff immediately when noise rises"
     const db = spectrum().fill(noise);
     db[98] = peak;
     const key = voice.read(db, 2, t, () => false);
-    return quiet.read(key, t, voice, db, 2, () => false, 55);
+    return quiet.read(key, t, voice, db, 2, () => false, () => pitch(db, 2, voice.quietFloor));
   };
   expect(read(0, -122, -92)).toBeNull();
   expect(read(.04, -122, -92)).toBeCloseTo(55, 1);
@@ -235,33 +206,33 @@ it("vetoes a matching playback onset even before playback peaks recur", () => {
 it("recovers a measured quiet pitch across changing partials, never from the score alone", () => {
   const part = new SoftPartials();
   const read = (time: number, db: Float32Array, hint: number | null = 55) =>
-    part.read(null, time, db, 2, [{ time, db: spectrum([210, -40]) }], 2, -82, hint);
+    part.read(null, time, db, 2, [{ time, db: spectrum([210, -40]) }], 2, -82, () => pitch(db, 2, -82, undefined, () => hint));
   const target = 69 + 12 * Math.log2(198 / 440);
   expect(read(0, spectrum([198, -77]))).toBeNull();
-  expect(read(.04, spectrum([396, -70], [594, -79]))).toBeCloseTo(target, 2);
-  expect(read(.08, spectrum([396, -70]))).toBeNull();
+  expect(read(.04, spectrum([396, -70], [594, -79]))).toBeNull();
+  expect(read(.08, spectrum([396, -70]))).toBeCloseTo(target + 12, 2);
   expect(read(.12, spectrum())).toBeNull();
   expect(read(.16, spectrum([198, -77]), null)).toBeNull();
   expect(read(.2, spectrum([198, -77]))).toBeCloseTo(target, 2);
   expect(read(.4, spectrum([198, -77]))).toBeNull();
   expect(read(.44, spectrum([198, -77]), 44)).toBeCloseTo(target, 2);
-  expect(part.read(49, .48, spectrum(), 2, [], 0, -82, 55)).toBe(49);
+  expect(part.read(49, .48, spectrum(), 2, [], 0, -82, () => null)).toBe(49);
 });
 
-it("qualifies quiet tones without a score and only breaks equal acoustic scores with it", () => {
+it("qualifies quiet tones without a score and ignores hints outside missing-root ambiguity", () => {
   for (const hint of [55, 57, null]) {
     const recover = (db: Float32Array) => {
       const part = new SoftPartials();
-      const read = (time: number) => part.read(null, time, db, 2, [{ time, db: spectrum() }], 2, -82, hint);
+      const read = (time: number) => part.read(null, time, db, 2, [{ time, db: spectrum() }], 2, -82, () => pitch(db, 2, -82, undefined, () => hint));
       expect(read(0)).toBeNull();
       return read(.04);
     };
     expect(recover(spectrum([220,-77]))).toBeCloseTo(57, 1);
     expect(recover(spectrum([196,-79], [220,-77]))).toBeCloseTo(57, 1);
-    expect(recover(spectrum([196,-77], [220,-77]))).toBeCloseTo(hint ?? 55, 1);
-    expect(recover(spectrum([440,-74], [660,-78]))).toBeCloseTo(57, 1);
+    expect(recover(spectrum([196,-77], [220,-77]))).toBeCloseTo(55, 1);
+    expect(recover(spectrum([440,-74], [660,-78]))).toBeCloseTo(69, 1);
     const voice = new QuietVoice(), level = new VoiceLevel();
-    const read = (t: number) => voice.read(null, t, level, spectrum([220,-72]), 2, () => false, hint);
+    const read = (t: number) => voice.read(null, t, level, spectrum([220,-72]), 2, () => false, () => pitch(spectrum([220,-72]), 2, level.quietFloor, undefined, () => hint));
     expect(read(0)).toBeNull();
     expect(read(.04)).toBeCloseTo(57, 1);
   }
@@ -271,8 +242,8 @@ it("rejects a delayed copy of the previous concert chord even after a matching s
   const part = new SoftPartials();
   const history = [{ time: 0, db: spectrum([196,-40], [392,-41]) },
     { time: .1, db: spectrum([220,-40]) }];
-  part.read(55, .06, spectrum(), 2, history, 2, -85, 55);
-  expect(part.read(null, .1, spectrum([196,-66], [392,-67]), 2, history, 2, -85, 55)).toBeNull();
+  part.read(55, .06, spectrum(), 2, history, 2, -85, () => 55);
+  expect(part.read(null, .1, spectrum([196,-66], [392,-67]), 2, history, 2, -85, () => 55)).toBeNull();
 });
 
 it("hears a louder singer joining a single backing tone after quiet leakage", () => {
@@ -303,31 +274,20 @@ it("releases the concert veto after sustained moderate excess and resets it acro
   expect(read(.6, 9)).toBeUndefined();
 });
 
-it("follows a nearby measured voice when its octave rises above the backing chord", () => {
-  const backing = spectrum([668, -38], [834, -42], [1000, -44], [362, -58]);
-  const mix = spectrum([668, -49], [834, -42], [1000, -49], [182, -50], [362, -44]);
-  const read = (key: number | null, floor = -70, ref = backing) =>
-    followPair(key, mix, 2, floor, ref, 2);
-  expect(read(52.2)).toBeCloseTo(69 + 12 * Math.log2(181.5 / 440), 3);
-  expect(read(null)).toBeNull();
-  expect(read(52.2, -49)).toBe(52.2);
-  expect(read(52.2, -70, spectrum([364, -47]))).toBe(52.2);
-  expect(read(42)).toBe(42);
-  expect(followPair(52.2, spectrum([182, -50], [340, -44]), 2, -70, backing, 2)).toBe(52.2);
-});
-
 it("bridges brief dropouts only while two independent bass peaks continue", () => {
   const pair = spectrum([164, -34], [328, -42]);
   const bass = new SustainedBass();
   const read = (t: number, key: number | null, mic = pair, ref = spectrum([164, -50])) =>
-    bass.read(key, t, mic, 2, -48, ref, 2);
+    bass.read(key, t, mic, 2, -48, ref, 2, () => pitch(mic, 2, -48), () => false);
   expect(read(0, 52)).toBe(52);
   expect(read(.033, 40)).toBe(40);
-  expect(read(.066, 40)).toBeCloseTo(52, 0);
+  expect(read(.066, 40)).toBe(40);
+  read(.07, 52);
+  expect(read(.08, null)).toBeNull();
   expect(read(.1, null)).toBeCloseTo(52, 0);
   expect(read(.133, null, spectrum([164, -34]))).toBeNull();
   expect(read(.15, null)).toBeNull();
-  expect(read(.18, null)).toBeNull();
+  expect(read(.24, null)).toBeNull();
   read(.3, 52);
   read(.33, null);
   expect(read(.36, null, pair, spectrum([164, -35]))).toBeNull();
@@ -339,6 +299,6 @@ it("allows a real bass descent even when the previous octave remains audible", (
   const mix = spectrum([146, -45], [292, -48], [584, -32]);
   for (const t of [0, .033, .066, .1, .133, .166, .2]) {
     const key = t === 0 ? 50 : 38;
-    expect(bass.read(key, t, mix, 2, -55, spectrum([146, -62]), 2)).toBe(key);
+    expect(bass.read(key, t, mix, 2, -55, spectrum([146, -62]), 2, () => null, () => false)).toBe(key);
   }
 });

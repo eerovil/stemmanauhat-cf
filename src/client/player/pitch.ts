@@ -16,50 +16,10 @@ export function playbackLeak(history: { time: number; db: Float32Array }[], step
   return false;
 }
 
-// Only resolve a disagreement about the same harmonic series. The concert
-// veto still decides whether to draw anything, and both pitches are measured.
-export function concertPitch(filtered: number | null, mic: number | null, hint: number | null) {
-  if (filtered === null || mic === null || hint === null || Math.abs(mic - hint) > .75) return filtered;
-  const interval = filtered - mic;
-  return Math.abs(interval - 12) <= .5 || Math.abs(interval - 12 * Math.log2(3)) <= .5
-    ? mic : filtered;
-}
-
 function peakHz(db: Float32Array, i: number, bin: number) {
   const left = db[i-1]!, right = db[i+1]!;
   const delta = .5 * (left - right) / (left + right - 2 * db[i]!);
   return (i + (Number.isFinite(delta) ? delta : 0)) * bin;
-}
-
-// A backing chord can pin the estimate while the singer moves nearby.
-// Only refine an existing reading with a matching pair of measured peaks.
-export function followPair(key: number | null, db: Float32Array, bin: number, floor: number,
-  ref: Float32Array, step: number) {
-  if (key === null) return null;
-  const center = 440 * 2 ** ((key - 69) / 12) / bin;
-  const peak = (i: number) => db[i]! > db[i-1]! && db[i]! >= db[i+1]!;
-  let top = floor;
-  for (let i = 1; i < db.length && i * bin <= 1200; i++) top = Math.max(top, db[i]!);
-  let result = key, best = -Infinity;
-  for (let i = Math.floor(center * .84); i <= Math.ceil(center * 1.19); i++) {
-    if (!peak(i) || db[i]! < Math.max(floor, top - 12)) continue;
-    const root = peakHz(db, i, bin);
-    const octave = Math.round(2 * root / bin);
-    for (let j = octave - 1; j <= octave + 1; j++) {
-      if (!peak(j) || db[j]! < Math.max(floor, top - 6)) continue;
-      const hz = peakHz(db, j, bin);
-      if (Math.abs(hz / (2 * root) - 1) > .03) continue;
-      const r = Math.round(hz / step);
-      if (!(db[j]! >= Math.max(ref[r-1]!, ref[r]!, ref[r+1]!) + 6)) continue;
-      const measured = 69 + 12 * Math.log2((root + hz / 2) / 880);
-      const power = db[i]! + db[j]!;
-      if (power > best && Math.abs(measured - key) <= 3) {
-        best = power;
-        result = measured;
-      }
-    }
-  }
-  return Math.abs(result - key) > .35 ? result : key;
 }
 
 /** Pick the strongest family of harmonics, so two different notes do not
@@ -123,32 +83,7 @@ export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: 
   const passes = (f: NonNullable<typeof winner>, score: number) =>
     f.frequency >= 64 && f.frequency <= 1050 && score >= threshold;
   if (!winner || !passes(winner, best)) return null;
-  if (!winner.ambiguous) {
-    // A loud second harmonic can bury the root below the family cutoff.
-    // Look for independent, quieter odd harmonics of the lower octave.
-    const root = winner.frequency / 2;
-    if (root >= 64 && written) {
-      const lower = winner.key - 12;
-      const thresholdDb = Math.max(-95, 10 * Math.log10(winner.energy) - 40);
-      let support = 0;
-      for (const n of [1, 3, 5, 7]) {
-        const center = root * n / binHz;
-        const radius = Math.max(.8, center * .014);
-        for (let i = Math.max(2, Math.ceil(center - radius)); i <= Math.min(db.length - 3, center + radius); i++) {
-          const level = db[i]!;
-          if (!Number.isFinite(level) || level < thresholdDb ||
-              level <= db[i-1]! || level < db[i+1]! ||
-              level < Math.max(db[i-2]!, db[i+2]!) + 6 || echo?.(i * binHz, level, true)) continue;
-          support++;
-          break;
-        }
-      }
-      if (support >= 2 && Math.abs(lower - (written() ?? -Infinity)) <= .75) {
-        return lower;
-      }
-    }
-    return winner.key;
-  }
+  if (!winner.ambiguous) return winner.key;
 
   // A written note can break a tie, but cannot lend power to a weak voice.
   const audible = [family(winner.second), family(winner.third)]
@@ -230,7 +165,7 @@ export class FadingNote {
       const floor = Math.max(level.quietFloor, level.floor - 9);
       const quiet = pitch(db, bin, floor, echo, written);
       if (quiet !== null && Math.abs(quiet - last.key) < 1) {
-        const direct = echo ? pitch(db, bin, floor, undefined, written) : quiet;
+        const direct = echo ? pitch(db, bin, floor) : quiet;
         if (direct !== null && Math.abs(direct - quiet) < .5) return quiet;
       }
     }
@@ -247,14 +182,14 @@ export class QuietVoice {
   private count = 0;
 
   read(key: number | null, now: number, level: VoiceLevel, db: Float32Array, bin: number,
-    echo: Parameters<typeof pitch>[3], hint: number | null) {
+    echo: Parameters<typeof pitch>[3], measure: () => number | null) {
     if (!echo || level.floor > level.baseline || level.candidate !== null || key !== null) {
       this.previous = key;
       this.time = now;
       this.count = key === null ? 0 : 1;
       return key;
     }
-    const quiet = pitch(db, bin, level.quietFloor, undefined, () => hint);
+    const quiet = measure();
     this.count = now - this.time < .09 && this.previous !== null && quiet !== null &&
       Math.abs(quiet - this.previous) < 1 ? this.count + 1 : 1;
     this.previous = quiet;
@@ -315,7 +250,7 @@ export function pitchMap(xml: string) {
 export class SoftPartials {
   private last?: { time: number; key: number };
   read(key: number | null, now: number, data: Float32Array, bin: number,
-    history: { time: number; db: Float32Array }[], step: number, floor: number, hint: number | null) {
+    history: { time: number; db: Float32Array }[], step: number, floor: number, measure: () => number | null) {
     const prev = this.last;
     this.last = undefined;
     const ref = history.at(-1)?.db;
@@ -323,6 +258,8 @@ export class SoftPartials {
       if (key !== null) this.last = { time: now, key };
       return key;
     }
+    const qualified = measure();
+    if (qualified === null) return null;
     const peaks = [];
     let top = -Infinity;
     for (let i = 2; i * bin <= 3200 && i < data.length - 2; i++) {
@@ -350,29 +287,24 @@ export class SoftPartials {
       }
       if (matching >= strong.length * .8) return null;
     }
-    let best = -Infinity, measured: number | null = null;
-    for (const p of peaks) {
+    const independent = peaks.filter(p => p.independent && !playbackLeak(history, step, now, p.hz, p.db));
+    for (const p of independent) {
       if (p.db < top - 8 || p.db < floor - 2) continue;
       for (let n = 1; n <= 3; n++) {
         const root = p.hz / n;
         if (root < 64 || root > 1050) continue;
-        const other = peaks.find(q => {
+        if (Math.abs(69 + 12 * Math.log2(root / 440) - qualified) > .5) continue;
+        const other = independent.find(q => {
           const m = Math.round(q.hz / root);
           return m >= 1 && m <= 5 && m !== n && (n === 1 || m % n !== 0) &&
-            Math.abs(q.hz - root * m) < Math.max(bin * .7, q.hz * .025) && q.db >= p.db - 21 && q.independent;
+            Math.abs(q.hz - root * m) < Math.max(bin * .7, q.hz * .025) && q.db >= p.db - 21;
         });
-        if (!other && (!p.independent || n !== 1 || p.db < top - 3)) continue;
-        const score = p.db + (other ? 5 : 0);
-        const note = 69 + 12 * Math.log2(root / 440);
-        if (score > best || (score === best && hint !== null && Math.abs(note - hint) <= .5)) {
-          best = score;
-          measured = note;
-        }
+        if (!other && (n !== 1 || p.db < top - 3)) continue;
+        this.last = { time: now, key: qualified };
+        return prev && now - prev.time < .09 && Math.abs(qualified - prev.key) < 1 ? qualified : null;
       }
     }
-    if (measured === null) return null;
-    this.last = { time: now, key: measured };
-    return prev && now - prev.time < .09 && Math.abs(measured - prev.key) < 1 ? measured : null;
+    return null;
   }
 }
 
@@ -445,72 +377,43 @@ export class ConcertBleed {
   }
 }
 
-// A louder chord can win the harmonic vote even as a distinct, previously
-// measured low fundamental continues. Follow that peak only while it lasts.
+// Two peaks can corroborate a quiet measurement during a short dropout.
 export class SustainedBass {
   private anchor?: { key: number; now: number };
   private pair?: { key: number; now: number };
 
   // Bridge brief disagreements only. A continuing octave can also belong
   // to a new, lower note, so recovered samples cannot extend this window.
-  private bridge(key: number | null, now: number, db: Float32Array, bin: number, floor: number,
-    ref: Float32Array, step: number) {
+  read(key: number | null, now: number, db: Float32Array, bin: number, floor: number,
+    ref: Float32Array, step: number, measure: () => number | null, echo: NonNullable<Parameters<typeof pitch>[3]>) {
     const prev = this.pair;
     this.pair = undefined;
     const a = this.anchor;
-    if (!a || now - a.now > .16 || (key !== null && Math.abs(key - a.key) < 6)) {
+    if (key !== null) {
       if (key !== null) this.anchor = key <= 55 ? { key, now } : undefined;
       return key;
     }
-    // A lower estimate may be real bass with a strong octave. Require the
-    // continuing peak to dominate the mic before overriding a downward leap.
-    let minimum = floor;
-    if (key !== null && key < a.key) {
-      for (let i = 1; i < db.length && i * bin <= 1200; i++) minimum = Math.max(minimum, db[i]! - 3);
-    }
+    if (!a || now - a.now > .16) return null;
+    const qualified = measure();
+    if (qualified === null) return null;
     const center = Math.round(440 * 2 ** ((a.key - 69) / 12) / bin);
     for (let i = center - 1; i <= center + 1; i++) {
       const value = db[i]!;
-      if (!(value >= minimum && value > db[i-1]! && value >= db[i+1]!)) continue;
+      if (!(value >= floor && value > db[i-1]! && value >= db[i+1]!)) continue;
       const hz = peakHz(db, i, bin);
       const measured = 69 + 12 * Math.log2(hz / 440);
-      if (Math.abs(measured - a.key) > 1.5) continue;
+      if (Math.abs(measured - a.key) > 1.5 || Math.abs(measured - qualified) > .5 || echo(hz, value)) continue;
       const j = Math.round(hz / step);
       if (!(value >= Math.max(ref[j-1]!, ref[j]!, ref[j+1]!) + 10)) continue;
       const octave = Math.round(2 * hz / bin);
       for (let k = octave - 1; k <= octave + 1; k++) {
         if (db[k]! >= value - 14 && db[k]! > db[k-1]! && db[k]! >= db[k+1]! &&
+            !echo(peakHz(db, k, bin), db[k]!) &&
             Math.abs(peakHz(db, k, bin) / (2 * hz) - 1) < .035) {
-          this.pair = { key: measured, now };
-          if (prev && now - prev.now < .09 && Math.abs(prev.key - measured) < 1) return measured;
+          this.pair = { key: qualified, now };
+          if (prev && now - prev.now < .09 && Math.abs(prev.key - qualified) < 1) return qualified;
         }
       }
-    }
-    return key;
-  }
-
-  private last?: { key: number; now: number; start: number };
-  read(key: number | null, now: number, db: Float32Array, bin: number, floor: number,
-    ref: Float32Array, step: number) {
-    key = this.bridge(key, now, db, bin, floor, ref, step);
-    const prev = this.last;
-    this.last = undefined;
-    const continuing = prev && now - prev.now < .09;
-    const target = continuing ? prev.key : key;
-    if (target === null || target > 49) return key;
-    const center = Math.round(440 * 2 ** ((target - 69) / 12) / bin);
-    for (let i = center - 1; i <= center + 1; i++) {
-      const left = db[i-1]!, value = db[i]!, right = db[i+1]!;
-      if (!Number.isFinite(value) || value < floor || value <= left || value < right) continue;
-      const hz = (i + .5 * (left - right) / (left + right - 2 * value)) * bin;
-      const measured = 69 + 12 * Math.log2(hz / 440);
-      if (!Number.isFinite(measured) || Math.abs(measured - target) > 1) continue;
-      const j = Math.round(hz / step);
-      if (value < Math.max(ref[j-1]!, ref[j]!, ref[j+1]!) + 3) continue;
-      const start = continuing ? prev.start : now;
-      this.last = { key: measured, now, start };
-      if (now - start >= .1 && (key === null || key > measured + 8)) return measured;
-      break;
     }
     return key;
   }
