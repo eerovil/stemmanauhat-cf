@@ -471,6 +471,18 @@ export class ConcertBleed {
       if (similarity > match) { match = similarity; lag = delay; }
     }
     const backing = envelope("ref", lag);
+    // A single tone keeps exactly the same shape when a singer joins it.
+    // Leave it to playbackLeak unless another peak outside the main lobe
+    // gives us independent evidence for the room gain.
+    const loudest = Math.max(...backing.slice(6, 90));
+    const center = backing.indexOf(loudest, 6);
+    const independent = backing.some((v, i) => i >= 6 && i < 90 && Math.abs(i - center) > 3 &&
+      v > loudest - 30 && v > backing[i - 1]! && v >= backing[i + 1]!);
+    if (!independent) {
+      this.blocked = false;
+      this.matches = this.excessFrames = 0;
+      return null;
+    }
     const gain = input.map((v, i) => v - backing[i]!);
     const typical = gain.slice(6, 50).sort((a, b) => a - b)[22]!;
     const top = Math.max(...input.slice(6));

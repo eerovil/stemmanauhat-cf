@@ -275,6 +275,21 @@ it("rejects a delayed copy of the previous concert chord even after a matching s
   expect(part.read(null, .1, spectrum([196,-66], [392,-67]), 2, history, 2, -85, 55)).toBeNull();
 });
 
+it("hears a louder singer joining a single backing tone after quiet leakage", () => {
+  const filter = new ConcertBleed();
+  const tone = (db: number) => Object.assign(new Float32Array(110).fill(-128), { 18: db });
+  const ref = tone(-14);
+  const read = (frame: number, db: number) => {
+    const mic = tone(db);
+    const leaked = playbackLeak([{ time: frame * .04, db: ref }], 11, frame * .04, 198, db);
+    const concert = filter.read(mic, 11, ref, 11, frame * .04);
+    return leaked || !!concert?.reject;
+  };
+  for (let i = 0; i < 10; i++) expect(read(i, -42)).toBe(true);
+  for (let i = 10; i < 20; i++) read(i, -22);
+  expect(read(20, -22)).toBe(false);
+});
+
 it("releases the concert veto after sustained moderate excess and resets it across gaps", () => {
   const filter = new ConcertBleed();
   const ref = new Float32Array(110).fill(-80);
