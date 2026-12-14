@@ -25,42 +25,6 @@ export function concertPitch(filtered: number | null, mic: number | null, hint: 
     ? mic : filtered;
 }
 
-// A quiet gap can hide the bass while its second harmonic remains continuous.
-// Require two agreeing bass readings with that peak already present. A
-// corrected reading never renews the evidence or fills a silent frame.
-export class BassContinuity {
-  private anchor?: { key: number; time: number; confirmed: boolean };
-  private previous = -Infinity;
-
-  read(db: Float32Array, bin: number, now: number, key: number | null,
-    hint: number | null, agreed: boolean) {
-    if (now - this.previous > .09) this.anchor = undefined;
-    this.previous = now;
-    const low = key !== null && hint !== null && Math.abs(key - hint) <= .75;
-    const a = this.anchor;
-    const expected = low ? key : hint;
-    if (expected === null || (!low && (!a || now - a.time > .75 ||
-        Math.abs(a.key - expected) > 1.5 || (key !== null && Math.abs(key - expected - 12) > .75)))) {
-      this.anchor = undefined;
-      return key;
-    }
-    const center = Math.round(880 * 2 ** ((expected - 69) / 12) / bin);
-    let peak = false;
-    for (let i = center - 1; i <= center + 1; i++) {
-      if (db[i]! >= -76 && db[i]! > db[i-1]! && db[i]! >= db[i+1]!) peak = true;
-    }
-    if (!peak || (low && !agreed)) {
-      this.anchor = undefined;
-      return key;
-    }
-    if (low) {
-      this.anchor = { key, time: now, confirmed: !!a && now - a.time <= .09 && Math.abs(a.key - key) < .75 };
-      return key;
-    }
-    return a?.confirmed && key !== null ? key - 12 : key;
-  }
-}
-
 function peakHz(db: Float32Array, i: number, bin: number) {
   const left = db[i-1]!, right = db[i+1]!;
   const delta = .5 * (left - right) / (left + right - 2 * db[i]!);
@@ -100,7 +64,7 @@ export function followPair(key: number | null, db: Float32Array, bin: number, fl
 
 /** Pick the strongest family of harmonics, so two different notes do not
  * create a third, lower pitch at their common period. Input is Web Audio dB. */
-export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: number, level: number, quiet?: boolean, onset?: boolean) => boolean, written?: () => number | null, recent?: number): number | null {
+export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: number, level: number, quiet?: boolean, onset?: boolean) => boolean, written?: () => number | null): number | null {
   const peaks: { hz: number; power: number }[] = [];
   let total = 0;
   for (let i = 1; i < db.length - 1 && i * binHz <= 4200; i++) {
@@ -179,9 +143,7 @@ export function pitch(db: Float32Array, binHz: number, floor = -60, echo?: (hz: 
           break;
         }
       }
-      const distance = Math.abs((recent ?? -Infinity) - lower);
-      if ((support >= 2 || (support === 1 && distance < 3.5)) &&
-          Math.abs(lower - (written() ?? -Infinity)) <= .75) {
+      if (support >= 2 && Math.abs(lower - (written() ?? -Infinity)) <= .75) {
         return lower;
       }
     }
@@ -208,8 +170,6 @@ export class VoiceLevel {
   baseline = -60;
   quietFloor = -86;
   private noise?: number;
-  private recent?: number;
-  private heard = -Infinity;
   private peak = -Infinity;
   private time = 0;
   private last: number | null = null;
@@ -218,7 +178,6 @@ export class VoiceLevel {
   read(db: Float32Array, binHz: number, now: number, echo?: (hz: number, level: number, quiet?: boolean, onset?: boolean) => boolean, written?: () => number | null) {
     if (now - this.time > .15) {
       this.last = this.pending = null;
-      this.recent = undefined;
     }
     this.peak -= 12 * (now - this.time);
     this.time = now;
@@ -232,8 +191,7 @@ export class VoiceLevel {
       this.quietFloor = this.noise + 12;
     }
     this.floor = Math.max(this.baseline, this.peak - 16);
-    const key = this.candidate = pitch(db, binHz, this.floor, echo, written,
-      now - this.heard < .25 ? this.recent : undefined);
+    const key = this.candidate = pitch(db, binHz, this.floor, echo, written);
     if (key !== null) {
       for (let i = Math.ceil(64 / binHz); i * binHz <= 1050 && i < db.length; i++) {
         this.peak = Math.max(this.peak, db[i]!);
@@ -246,7 +204,6 @@ export class VoiceLevel {
       return null;
     }
     this.pending = null;
-    if (key !== null) { this.recent = key; this.heard = now; }
     this.last = key;
     return key;
   }
@@ -271,9 +228,9 @@ export class FadingNote {
     if (last && last.count >= 3 && now - last.time < .25 &&
         level.floor === level.baseline && level.candidate === null) {
       const floor = Math.max(level.quietFloor, level.floor - 9);
-      const quiet = pitch(db, bin, floor, echo, written, last.key);
+      const quiet = pitch(db, bin, floor, echo, written);
       if (quiet !== null && Math.abs(quiet - last.key) < 1) {
-        const direct = echo ? pitch(db, bin, floor, undefined, written, last.key) : quiet;
+        const direct = echo ? pitch(db, bin, floor, undefined, written) : quiet;
         if (direct !== null && Math.abs(direct - quiet) < .5) return quiet;
       }
     }
@@ -310,22 +267,9 @@ export class QuietVoice {
     const sharp = (i: number) => i >= 2 && i + 2 < db.length &&
       db[i]! > db[i-1]! && db[i]! >= db[i+1]! &&
       db[i]! >= Math.max(db[i-2]!, db[i+2]!) + 6 && !echo(i * bin, db[i]!, true, true);
-    if (this.count === 2 && (hint === null || Math.abs(quiet - hint) > 1.5 || db[peak]! < level.quietFloor + 12)) return null;
-    if (db[peak]! >= level.baseline || !sharp(peak)) return null;
-    if (!echo(peak * bin, db[peak]!)) return quiet;
-    // Uncertain source. Require score agreement, never substitute the score.
-    if (hint === null) return null;
-    if (Math.abs(quiet - hint) < 1.5) return quiet;
-    if (Math.abs(quiet - hint - 12) < .9) {
-      const root = 440 * 2 ** ((quiet - 12 - 69) / 12);
-      for (const n of [1, 3, 5, 7]) {
-        const center = Math.round(root * n / bin);
-        for (let j = center - 1; j <= center + 1; j++) {
-          if (db[j]! > level.quietFloor - 12 && sharp(j)) return quiet - 12;
-        }
-      }
-    }
-    return null;
+    if (this.count === 2 && db[peak]! < level.quietFloor + 12) return null;
+    if (db[peak]! >= level.baseline || !sharp(peak) || echo(peak * bin, db[peak]!)) return null;
+    return quiet;
   }
 }
 
@@ -375,7 +319,7 @@ export class SoftPartials {
     const prev = this.last;
     this.last = undefined;
     const ref = history.at(-1)?.db;
-    if (!ref || !step || hint === null || key !== null) {
+    if (!ref || !step || key !== null) {
       if (key !== null) this.last = { time: now, key };
       return key;
     }
@@ -411,8 +355,7 @@ export class SoftPartials {
       if (p.db < top - 8 || p.db < floor - 2) continue;
       for (let n = 1; n <= 3; n++) {
         const root = p.hz / n;
-        const note = 69 + 12 * Math.log2(root / 440);
-        if (Math.abs(note - hint) > 1.6) continue;
+        if (root < 64 || root > 1050) continue;
         const other = peaks.find(q => {
           const m = Math.round(q.hz / root);
           return m >= 1 && m <= 5 && m !== n && (n === 1 || m % n !== 0) &&
@@ -420,7 +363,11 @@ export class SoftPartials {
         });
         if (!other && (!p.independent || n !== 1 || p.db < top - 3)) continue;
         const score = p.db + (other ? 5 : 0);
-        if (score > best) { best = score; measured = note; }
+        const note = 69 + 12 * Math.log2(root / 440);
+        if (score > best || (score === best && hint !== null && Math.abs(note - hint) <= .5)) {
+          best = score;
+          measured = note;
+        }
       }
     }
     if (measured === null) return null;

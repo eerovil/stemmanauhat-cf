@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { SustainedBass, followPair, BassContinuity, ConcertBleed, concertPitch, degree, FadingNote, playbackLeak, pitch, QuietVoice, SoftPartials, scaleOf, VoiceLevel } from "../../src/client/player/pitch";
+import { SustainedBass, followPair, ConcertBleed, concertPitch, degree, FadingNote, playbackLeak, pitch, QuietVoice, SoftPartials, scaleOf, VoiceLevel } from "../../src/client/player/pitch";
 
 // Web Audio spectra in dB. The browser test also exercises the FFT with real oscillators.
 function spectrum(...peaks: [number, number][]) {
@@ -125,7 +125,8 @@ it("can hear a filtered octave from quiet odd partials without snapping to the s
   const voice = new VoiceLevel();
   expect(voice.read(db, 2, 0, undefined, () => 53)).toBeCloseTo(measured, 2);
   const sparse = spectrum([356,-45], [534,-71]);
-  expect(voice.read(sparse, 2, .04, undefined, () => 53)).toBeCloseTo(measured, 2);
+  expect(voice.read(sparse, 2, .04, undefined, () => 53)).toBeNull();
+  expect(voice.read(sparse, 2, .08, undefined, () => 53)).toBeCloseTo(measured + 12, 2);
   expect(voice.read(sparse, 2, .24, undefined, () => 53)).toBeCloseTo(measured + 12, 2);
   const clear = spectrum([356,-45]);
   expect(voice.read(db, 2, 1, undefined, () => 53)).toBeCloseTo(measured, 2);
@@ -156,26 +157,6 @@ it("keeps the measured bass when concert suppression leaves its second or third 
   expect(concertPitch(64, 52, null)).toBe(64);
   expect(concertPitch(64, 52, 64)).toBe(64);
   expect(concertPitch(59, 52, 52)).toBe(59);
-});
-
-it("tracks a continuous second harmonic across quiet frames without inventing notes", () => {
-  const peak = spectrum([350, -55]);
-  const start = () => {
-    const tracker = new BassContinuity();
-    tracker.read(peak, 2, 0, 53, 53, true);
-    tracker.read(peak, 2, .04, 53, 53, true);
-    return tracker;
-  };
-  const t = start();
-  for (let i = 2; i < 9; i++) expect(t.read(spectrum([350,-70]), 2, i*.04, null, 53, false)).toBeNull();
-  expect(t.read(peak, 2, .36, 65.2, 53, true)).toBeCloseTo(53.2);
-  for (let i = 10; i <= 20; i++) t.read(peak, 2, i*.04, 65, 53, true);
-  expect(t.read(peak, 2, .84, 65, 53, true)).toBe(65);
-  expect(start().read(peak, 2, .3, 65, 53, true)).toBe(65);
-  expect(start().read(peak, 2, .08, 65, 65, true)).toBe(65);
-  const gap = start();
-  gap.read(spectrum(), 2, .08, null, 53, false);
-  expect(gap.read(peak, 2, .12, 65, 53, true)).toBe(65);
 });
 
 it("follows a fading pitch for at most 250 ms and never starts from quiet sound", () => {
@@ -220,9 +201,9 @@ it("recovers a steady weak voice, rejecting silence, gaps and sustained playback
   expect(stable(faint, () => false, 45, .3)).toBeNull();
   expect(stable(spectrum(), () => false, 45)).toBeNull();
   const adjacent = (_hz: number, _db: number, narrow?: boolean) => !narrow;
-  expect(stable(faint, adjacent, 45)).toBeCloseTo(45, 1);
+  expect(stable(faint, adjacent, 45)).toBeNull();
   expect(stable(spectrum([220,-76]), adjacent, 45)).toBeNull();
-  expect(stable(spectrum([220,-76],[110,-96]), adjacent, 45)).toBeCloseTo(45, 1);
+  expect(stable(spectrum([220,-76],[110,-96]), adjacent, 45)).toBeNull();
   expect(stable(faint, adjacent, null)).toBeNull();
 });
 
@@ -261,10 +242,29 @@ it("recovers a measured quiet pitch across changing partials, never from the sco
   expect(read(.08, spectrum([396, -70]))).toBeNull();
   expect(read(.12, spectrum())).toBeNull();
   expect(read(.16, spectrum([198, -77]), null)).toBeNull();
-  expect(read(.2, spectrum([198, -77]))).toBeNull();
+  expect(read(.2, spectrum([198, -77]))).toBeCloseTo(target, 2);
   expect(read(.4, spectrum([198, -77]))).toBeNull();
-  expect(read(.44, spectrum([198, -77]), 44)).toBeNull();
+  expect(read(.44, spectrum([198, -77]), 44)).toBeCloseTo(target, 2);
   expect(part.read(49, .48, spectrum(), 2, [], 0, -82, 55)).toBe(49);
+});
+
+it("qualifies quiet tones without a score and only breaks equal acoustic scores with it", () => {
+  for (const hint of [55, 57, null]) {
+    const recover = (db: Float32Array) => {
+      const part = new SoftPartials();
+      const read = (time: number) => part.read(null, time, db, 2, [{ time, db: spectrum() }], 2, -82, hint);
+      expect(read(0)).toBeNull();
+      return read(.04);
+    };
+    expect(recover(spectrum([220,-77]))).toBeCloseTo(57, 1);
+    expect(recover(spectrum([196,-79], [220,-77]))).toBeCloseTo(57, 1);
+    expect(recover(spectrum([196,-77], [220,-77]))).toBeCloseTo(hint ?? 55, 1);
+    expect(recover(spectrum([440,-74], [660,-78]))).toBeCloseTo(57, 1);
+    const voice = new QuietVoice(), level = new VoiceLevel();
+    const read = (t: number) => voice.read(null, t, level, spectrum([220,-72]), 2, () => false, hint);
+    expect(read(0)).toBeNull();
+    expect(read(.04)).toBeCloseTo(57, 1);
+  }
 });
 
 it("rejects a delayed copy of the previous concert chord even after a matching sung note", () => {

@@ -1,6 +1,6 @@
 import { onBeforeUnmount, ref } from "vue";
 import { t } from "../i18n";
-import { followPair, SustainedBass, ConcertBleed, BassContinuity, concertPitch, FadingNote, playbackLeak, QuietVoice, SoftPartials, VoiceLevel } from "./pitch";
+import { followPair, SustainedBass, ConcertBleed, concertPitch, FadingNote, playbackLeak, QuietVoice, SoftPartials, VoiceLevel } from "./pitch";
 
 /** Local analysis only. A pending permission request can outlive the page or a second tap. */
 export function useMicrophone(context: () => AudioContext | null, playback: () => AnalyserNode | HTMLAudioElement | null, enabled: () => void, disabled: () => void) {
@@ -11,7 +11,6 @@ export function useMicrophone(context: () => AudioContext | null, playback: () =
   let partials = new SoftPartials();
   let quiet = new QuietVoice();
   let fade = new FadingNote();
-  let continuity = new BassContinuity();
   let level = new VoiceLevel(), comparison = new VoiceLevel();
   let meter: AnalyserNode | undefined, data: Float32Array<ArrayBuffer>;
 
@@ -91,7 +90,6 @@ export function useMicrophone(context: () => AudioContext | null, playback: () =
     history = [];
     level = new VoiceLevel();
     comparison = new VoiceLevel();
-    continuity = new BassContinuity();
     fade = new FadingNote();
     quiet = new QuietVoice();
     partials = new SoftPartials();
@@ -139,12 +137,10 @@ export function useMicrophone(context: () => AudioContext | null, playback: () =
 
     const hint = reference ? hintForFrame() : null;
     const measured = concertPitch(filteredKey, withoutFilter, hint);
-    const tracked = reference ? continuity.read(data, bin, now, measured, hint,
-      filteredKey !== null && withoutFilter !== null && Math.abs(filteredKey - withoutFilter) < .5) : measured;
-    const normal = fade.read(tracked, now, level, data, bin, echo, hintForFrame);
+    const normal = fade.read(measured, now, level, data, bin, echo, hintForFrame);
     const steady = quiet.read(normal, now, level, data, bin, echo, hint);
-    const beforeBleed = partials.read(steady, now, data, bin, history, step, level.quietFloor,
-      level.candidate === null ? hint : null);
+    const beforeBleed = partials.read(steady, now, data, bin, history,
+      level.candidate === null ? step : 0, level.quietFloor, hint);
     const concert = reference && player instanceof HTMLAudioElement && !player.muted && player.volume > 0
       ? bleed.read(data, bin, history.at(-1)!.db, step, now) : null;
     if (!concert || concert.reject) {
