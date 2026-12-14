@@ -71,8 +71,8 @@ export class PitchTrace {
     }
     if (frame - this.lastFrame < 32) return;
     this.lastFrame = frame;
-    // The singer heard the score 400 ms before the analyser reports the pitch.
-    const aligned = time - .4 * rate;
+    // The singer heard the score 350 ms before the analyser reports the pitch.
+    const aligned = time - .35 * rate;
     if (aligned < 0 || this.runAt(aligned) !== run) return;
     const fresh = !this.drawing || (this.samples.at(-1)?.time ?? 0) > aligned + .05;
     if (fresh) {

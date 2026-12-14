@@ -15,17 +15,17 @@ it("delivers the aligned time and a single reset after a seek, loop or skipped r
   const read = vi.fn((_aligned: number, _fresh: boolean) => null);
   const step = (time: number, frame: number) => trace.follow(score, timing, 0, time, 1, frame, read);
   step(1, 40);
-  expect(read).toHaveBeenLastCalledWith(.6, true);
+  expect(read).toHaveBeenLastCalledWith(.65, true);
   trace.redraw(score, timing, 0);
   trace.follow(score, timing, 0, 1.04, .5, 80, read);
-  expect(read.mock.lastCall![0]).toBeCloseTo(.84);
+  expect(read.mock.lastCall![0]).toBeCloseTo(.865);
   trace.pause();
   step(1.6, 90);
   step(1.64, 120);
   step(.5, 160);
   step(2.01, 200);
-  step(2.41, 240);
-  step(2.45, 280);
+  step(2.36, 240);
+  step(2.40, 280);
   expect(read.mock.calls.map(c => c[1])).toEqual([true, false, true, true, true, false]);
 });
 
@@ -40,7 +40,7 @@ it("waits out brief jumps over an octave and restores a sustained leap at its or
   function play(keys: (number | null)[]) {
     for (const key of keys) {
       frame += 34;
-      trace.follow(score, timing, 0, .4 + frame / 1000, 1, frame, () => key);
+      trace.follow(score, timing, 0, .35 + frame / 1000, 1, frame, () => key);
     }
   }
   play([48]);
