@@ -79,6 +79,12 @@ alone is not a test. Use the AgentDeck job queue for test runs as the poller bri
   $CLOUDFLARE_ACCOUNT_ID/d1/database/<database_id from wrangler.jsonc>/query` with
   `Authorization: Bearer $CLOUDFLARE_API_TOKEN` and a `{"sql": …}` body. Both values come from
   `~/.local/share/stemmanauhat/cloudflare.env`, and reach the container only with `scripts/run.sh --cloudflare`.
+- A full run that fails on a score-loading timeout is not "unrelated": rerun it and read the
+  trace before pushing: a slow disk can push the load past the test's wait.
+- Inside the `scripts/run.sh` container make scratch folders with
+  `mktemp -d -p <dir> NAME.XXXXXX`; `mktemp -dt <path/with/slash>` fails.
+- Verify an audio change by measuring the signal at the final output, after the volume control,
+  not before it.
 
 ## Building a feature
 
@@ -92,6 +98,11 @@ alone is not a test. Use the AgentDeck job queue for test runs as the poller bri
 - For a credential or session change (`src/client/api.ts`, `src/worker/session.ts`), list every
   race between sign-out, restore and a second tab before the first push, and name one rule
   every write path checks.
+- When adding a mode or button to an existing page (`src/client/views/Player.vue`), keep every
+  existing control and gesture; diff against `git show HEAD:<file>` before showing it.
+- Before the first push of gating in `src/client/player/pitch.ts` or `microphone.ts`, list every
+  gate order and input shape (a score hint against a real octave change, quiet off-score notes)
+  and test each.
 
 ## Checking the live site as a singer
 
