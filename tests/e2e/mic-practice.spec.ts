@@ -191,7 +191,7 @@ test("the louder of two simultaneous tones drives the line with local playback c
   await page.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = async options => {
       const constraints = options?.audio as MediaTrackConstraints;
-      if (constraints?.echoCancellation !== true || !constraints.noiseSuppression || constraints.autoGainControl) throw Error();
+      if (constraints?.echoCancellation !== true || constraints.noiseSuppression !== false || constraints.autoGainControl) throw Error();
       const audio = new AudioContext();
       const output = audio.createMediaStreamDestination();
       const add = (frequency: number, volume: number) => {
@@ -235,17 +235,25 @@ test("the louder of two simultaneous tones drives the line with local playback c
   await expect(head).toHaveAttribute("visibility", "hidden", { timeout: 1000 });
 });
 
-test("concert leakage stays hidden until a louder singer joins on the same note", async ({ page }) => {
-  await page.addInitScript(() => {
+for (const missing of [false, true]) test(missing
+  ? "concert playback advances without capture and the line resumes on retry"
+  : "concert leakage stays hidden until a louder singer joins on the same note", async ({ page }) => {
+  await page.addInitScript(missing => {
+    let unavailable = missing;
+    window.addEventListener("restore", () => { unavailable = false; });
     const audio = new AudioContext();
     const tone = audio.createOscillator(), gain = audio.createGain();
     const backing = audio.createMediaStreamDestination(), input = audio.createMediaStreamDestination();
     tone.frequency.value = 196;
     tone.connect(backing);
-    gain.gain.value = .04;
+    gain.gain.value = missing ? .4 : .04;
     tone.connect(gain).connect(input);
     tone.start();
     Object.defineProperty(HTMLMediaElement.prototype, "captureStream", { value() {
+      if (unavailable) {
+        document.body.dataset.reference = "missing";
+        throw new Error("capture unavailable");
+      }
       document.body.dataset.reference = "live";
       return backing.stream;
     } });
@@ -257,7 +265,7 @@ test("concert leakage stays hidden until a louder singer joins on the same note"
     window.addEventListener("check", () => {
       document.body.dataset.reference = backing.stream.getAudioTracks()[0]!.readyState;
     });
-  });
+  }, missing);
   await page.goto("/c/public/kokeilu");
   await choosePartIfAsked(page, "Tenori");
   await page.getByRole("button", { name: "Selvä" }).click();
@@ -269,11 +277,11 @@ test("concert leakage stays hidden until a louder singer joins on the same note"
   await page.locator("button.mic").click();
   await settings.click();
   await page.locator("button.play").click();
-  await expect(page.locator("body")).toHaveAttribute("data-reference", "live");
+  await expect(page.locator("body")).toHaveAttribute("data-reference", missing ? "missing" : "live");
   await expect.poll(async () => Number(await page.locator("input.progress").inputValue())).toBeGreaterThan(1.5);
   const head = page.locator(".pitch-trace circle");
   await expect(head).toHaveAttribute("visibility", "hidden");
-  await page.evaluate(() => window.dispatchEvent(new Event("sing")));
+  await page.evaluate(event => window.dispatchEvent(new Event(event)), missing ? "restore" : "sing");
   await expect(head).toHaveAttribute("visibility", "visible");
   await page.evaluate(() => {
     window.dispatchEvent(new Event("pagehide"));

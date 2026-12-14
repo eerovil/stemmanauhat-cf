@@ -280,7 +280,7 @@ function readPitch(aligned: number, fresh: boolean) {
     if (!hints || !timing || !scoreTiming) return null;
     const time = hintTime(timing, passes.value, scoreTiming, scorePasses, aligned);
     return time === null ? null : writtenKey(hints, myPart.value, time);
-  });
+  }, playerKind.value === "concert" && playingConcert.value !== null);
 }
 
 function enableMic() {
