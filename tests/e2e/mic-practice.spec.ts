@@ -191,7 +191,7 @@ test("the louder of two simultaneous tones drives the line with local playback c
   await page.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = async options => {
       const constraints = options?.audio as MediaTrackConstraints;
-      if (constraints?.echoCancellation !== true || !constraints.noiseSuppression || constraints.autoGainControl) throw Error();
+      if (constraints?.echoCancellation !== true || constraints.noiseSuppression !== false || constraints.autoGainControl) throw Error();
       const audio = new AudioContext();
       const output = audio.createMediaStreamDestination();
       const add = (frequency: number, volume: number) => {

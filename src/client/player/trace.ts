@@ -9,6 +9,8 @@ export class PitchTrace {
   private readonly map;
   private samples: Sample[] = [];
   private run = 0;
+  private accepted?: { key: number; frame: number };
+  private pending: { sample: Sample; frame: number }[] = [];
   private starts: number[] = [];
   private drawing = false;
   private lastFrame = 0;
@@ -28,6 +30,8 @@ export class PitchTrace {
   }
 
   pause() {
+    this.accepted = undefined;
+    this.pending = [];
     this.drawing = false;
     this.head.setAttribute("visibility", "hidden");
   }
@@ -67,17 +71,44 @@ export class PitchTrace {
     }
     if (frame - this.lastFrame < 32) return;
     this.lastFrame = frame;
-    // The singer heard the score 300 ms before the analyser reports the pitch.
-    const aligned = time - .3 * rate;
+    // The singer heard the score 400 ms before the analyser reports the pitch.
+    const aligned = time - .4 * rate;
     if (aligned < 0 || this.runAt(aligned) !== run) return;
     const fresh = !this.drawing || (this.samples.at(-1)?.time ?? 0) > aligned + .05;
     if (fresh) {
+      this.accepted = undefined;
+      this.pending = [];
       while (this.samples.length && this.samples.at(-1)!.time >= aligned) this.samples.pop();
       this.samples.push({ time: aligned, key: null });
       this.redraw(score, timing, staff);
       this.drawing = true;
     }
-    const sample = { time: aligned, key: read(aligned, fresh) };
+    const key = read(aligned, fresh);
+    // Hold only abrupt jumps. Keep a real leap at its original score time
+    // once the new pitch settles, without delaying the rest of the line.
+    const last = this.pending.at(-1);
+    if (key === null || (last && (frame - last.frame > 90 || Math.abs(key - last.sample.key!) > 2))) {
+      this.pending = [];
+    }
+    const sample = { time: aligned, key };
+    if (key !== null && this.accepted && (this.pending.length || frame - this.accepted.frame < 240) &&
+        Math.abs(key - this.accepted.key) >= 6) {
+      const first = this.pending[0];
+      // Concert peaks can dominate for ~100 ms while the lower voice continues.
+      const leap = Math.abs((first?.sample.key ?? key) - this.accepted.key);
+      const settleMs = leap > 12 ? 150 : 60;
+      if (!first || this.pending.length < 2 || frame - first.frame < settleMs) {
+        this.pending.push({ sample, frame });
+        this.head.setAttribute("visibility", "hidden");
+        return;
+      }
+      for (const held of this.pending) {
+        this.samples.push(held.sample);
+        this.plot(held.sample, score, timing, staff);
+      }
+    }
+    this.pending = [];
+    if (key !== null) this.accepted = { key, frame };
     this.samples.push(sample);
     this.plot(sample, score, timing, staff);
   }
@@ -96,7 +127,7 @@ export class PitchTrace {
     const y = top + (clef.top - degree(key, clef.scale)) * gap / 2;
     const prev = this.previous;
     const join = prev && x >= prev.x && Math.abs(top - prev.top) < 1
-      && time - prev.time < .14 && Math.abs(y - prev.y) < gap * 3;
+      && time - prev.time < .14 && Math.abs(y - prev.y) < gap * 1.5;
     // Bound the SVG work per frame even on long recordings.
     if (!this.segment || this.path.length > 2000) {
       this.segment = document.createElementNS("http://www.w3.org/2000/svg", "path");
